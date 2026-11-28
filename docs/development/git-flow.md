@@ -109,6 +109,8 @@ Cuando TypeScript, tests y build estén saneados, se habilitarán status checks 
 
 Los PRs que tocan `Backend/` ejecutan el workflow **Backend CI** (typecheck, build, tests unitarios y de integración sobre PostgreSQL 17 descartable). Todavía no es un check obligatorio. Ver [CI del backend](ci-backend.md).
 
+Los PRs que tocan `frontend/` o `firebase.json` ejecutan **Frontend CI**: ESLint sin errores nuevos respecto del baseline heredado, tests de preparación, build y build de Hosting con una API ficticia. Tampoco es obligatorio todavía. Ver [CI del frontend](ci-frontend.md).
+
 ## Experimentos
 
 `experiment/*` es excepcional y temporal. Sirve para probar una hipótesis técnica sin afirmar que sea arquitectura final. Ejemplo: `experiment/cloud-run-poc`.

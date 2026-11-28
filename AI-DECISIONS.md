@@ -3375,6 +3375,17 @@ Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, n
 - Validación local: Windows con 114 suites y 4155 tests en verde. En Linux con 4 CPUs y sin egress, migraciones (69) e integración (4 suites, 21 tests) OK. En cada corrida unitaria un test distinto venció el timeout de 5 s y pasó aislado; se atribuye a la contención de CPU local (el runner corrió la suite en 12 s). No se modificaron timeouts ni workers.
 - Pendiente: la ejecución remota del workflow actualizado y la revisión humana.
 
+#### Seguimiento B3 — 2026-11-28
+
+- Se agregó `Frontend CI` (`.github/workflows/frontend-ci.yml`) para el criterio de #291 "frontend lint/build según baseline acordado sin lint masivo". Es un workflow aparte del backend, con concurrencia propia y la misma base de seguridad. Pasos: `npm ci`, ESLint sin errores nuevos, `test:preparation`, `build`, comprobación de que el guard de Hosting rechaza un build sin URL, `build:hosting` con `https://api.example.invalid/api` y verificación del bundle.
+- El lint global sigue con 112 errores y 50 warnings heredados de main. Se tomó como criterio la práctica ya usada en los PRs y en G4/T2 (sin hallazgos nuevos respecto de `main`, comparando por archivo, regla y mensaje) y se automatizó con `frontend/scripts/lint-baseline.js` y `frontend/eslint-baseline.json`, sin dependencias nuevas. Se descartaron:
+  - las supresiones nativas de ESLint: cuentan por archivo y regla, y en la prueba un error nuevo pasó al corregir otro del mismo archivo y regla;
+  - el lint solo de archivos modificados: falla por la deuda previa de esos archivos;
+  - el `continue-on-error`: oculta el resultado.
+- Las pruebas sintéticas del baseline cubrieron 11 casos: error nuevo, compensado en el mismo archivo o en otro, mensaje repetido, `--prune`, sintaxis, configuración rota y baseline inválido. Todos dieron el resultado esperado y los cambios se revirtieron.
+- Validación local: Windows y Linux (`--network none` después de `npm ci`, checkout LF). Los `run` del workflow pasaron todos, `test:preparation` dio 9 de 9 y un `.env.local` plantado no llegó al bundle de Hosting. Se borró el `frontend/dist` local para no dejar un artefacto publicable con la API ficticia. Ese `dist` era preexistente y estaba ignorado por Git, así que se reemplazó al hacer el primer build.
+- Pendiente: la ejecución remota y la revisión humana del mecanismo de baseline.
+
 #### Evidencia / archivos relacionados
 
 - `.github/workflows/backend-ci.yml`
@@ -3383,6 +3394,7 @@ Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, n
 - `docs/development/setup-local.md`
 - `docs/00-introduccion.md`
 - `Backend/tests/unit/routes/reportes.resumen.routes.test.ts` (B2)
+- `.github/workflows/frontend-ci.yml`, `docs/development/ci-frontend.md`, `frontend/scripts/lint-baseline.js`, `frontend/eslint-baseline.json`, `frontend/package.json`, `frontend/README.md`, `CONTRIBUTING.md` (B3)
 - `AI-DECISIONS.md`
 
 
