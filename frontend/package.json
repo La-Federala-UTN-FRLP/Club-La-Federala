@@ -8,6 +8,7 @@
     "build": "vite build",
     "build:hosting": "vite build --mode hosting",
     "lint": "eslint .",
+    "lint:baseline": "node scripts/lint-baseline.js",
     "test:preparation": "node --test tests/preparation.test.mjs",
     "preview": "vite preview"
   },
