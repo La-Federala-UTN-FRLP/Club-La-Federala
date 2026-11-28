@@ -46,7 +46,8 @@ jobs:
       CI_DATABASE_URL: postgresql://federala_ci:federala_ci@fed-ci-pg:5432/federala_ci?schema=public
 
     steps:
-      - uses: actions/checkout@v7
+      # Fijada por SHA del repositorio oficial; el comentario indica la release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -109,10 +110,17 @@ jobs:
       - name: Contenido de migrate
         run: |
           expected=$(find Backend/prisma/migrations -mindepth 1 -maxdepth 1 -type d | wc -l)
+          [ "$expected" -gt 0 ] || { echo "::error::no hay migraciones en el repositorio"; exit 1; }
           docker run --rm --network none -e CHECKPOINT_DISABLE=1 -e EXPECTED="$expected" "$MIGRATE_IMAGE" sh -euc '
             echo "usuario: $(id -un) ($(id -u))"
             [ "$(id -u)" != 0 ]
-            ./node_modules/.bin/prisma --version | grep -E "^(prisma|@prisma/client) "
+            versions=$(./node_modules/.bin/prisma --version)
+            cli=$(echo "$versions" | sed -n "s/^prisma  *: *//p")
+            client=$(echo "$versions" | sed -n "s/^@prisma\/client  *: *//p")
+            echo "prisma CLI: ${cli:-ausente}; @prisma/client: ${client:-ausente}"
+            # Un CLI distinto del cliente generaría migraciones con otro engine (ver AI-023).
+            [ -n "$cli" ]
+            [ "$cli" = "$client" ]
             [ -f prisma/schema.prisma ]
             count=$(find prisma/migrations -mindepth 1 -maxdepth 1 -type d | wc -l)
             echo "migraciones en la imagen: $count (repositorio: $EXPECTED)"
@@ -171,16 +179,18 @@ jobs:
 
       # Sin red: valores ficticios que pasan la validación de producción. El arranque no se conecta a la
       # base ni al storage; /health no los usa. JWT_SECRET es aleatorio y solo vive en este contenedor.
+      # PORT=8080 como lo inyecta Cloud Run: comprueba que el servidor escucha donde indica PORT.
       - name: Arranque del servidor y /health
         run: |
           docker run -d --name "$CI_WEB" --network none \
+            -e PORT=8080 \
             -e JWT_SECRET="$(openssl rand -hex 32)" \
             -e FRONTEND_URL=https://frontend.example.invalid \
             -e DATABASE_URL=postgresql://ci:ci@db.example.invalid:5432/ci \
             -e STORAGE_PROVIDER=gcs -e GCS_BUCKET=federala-ci-dummy \
             "$RUNTIME_IMAGE"
-          for i in $(seq 1 30); do
-            body=$(docker exec "$CI_WEB" node -e "fetch('http://127.0.0.1:3000/health').then(async r => { console.log(r.status, r.headers.get('cache-control'), await r.text()); }).catch(() => process.exit(1))" 2>/dev/null) && break
+          for _ in $(seq 1 30); do
+            body=$(docker exec "$CI_WEB" node -e "fetch('http://127.0.0.1:8080/health').then(async r => { console.log(r.status, r.headers.get('cache-control'), await r.text()); }).catch(() => process.exit(1))" 2>/dev/null) && break
             [ "$(docker inspect -f '{{.State.Running}}' "$CI_WEB")" = true ] || break
             sleep 1
           done
