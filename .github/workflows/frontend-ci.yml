@@ -1,0 +1,80 @@
+# CI del frontend: valida cada PR hacia main sin desplegar ni llamar servicios reales.
+# No publica en Firebase, no accede a GCP y no usa secretos. Documentación: docs/development/ci-frontend.md
+name: Frontend CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      # Los tests de preparación verifican la configuración de Hosting.
+      - 'firebase.json'
+      - '.github/workflows/frontend-ci.yml'
+
+permissions:
+  contents: read
+
+# Un push nuevo al mismo PR cancela la ejecución anterior. Grupo independiente del Backend CI.
+concurrency:
+  group: frontend-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (lint, tests, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    env:
+      # API ficticia para el build de Hosting: el dominio .invalid nunca resuelve (RFC 6761).
+      # No es la URL de staging y no se usa para llamar a nada.
+      HOSTING_TEST_API_BASE_URL: https://api.example.invalid/api
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      # El lint global arrastra deuda heredada: falla solo si aparecen errores que no están en eslint-baseline.json.
+      - name: ESLint (sin errores nuevos)
+        run: npm run lint:baseline
+
+      # Guard de Hosting, firebase.json y transporte HTTP con fetch simulado, sin red.
+      - name: Tests de preparación
+        run: npm run test:preparation
+
+      - name: Build
+        run: npm run build
+
+      # El guard debe rechazar el build de Hosting cuando falta la URL de la API.
+      - name: Guard de Hosting sin URL
+        run: |
+          if out=$(npm run build:hosting 2>&1); then
+            echo "$out"
+            echo "::error::build:hosting compiló sin VITE_API_BASE_URL"
+            exit 1
+          fi
+          echo "$out" | grep -F "Hosting requiere VITE_API_BASE_URL"
+
+      - name: Build de Hosting (API ficticia)
+        env:
+          VITE_API_BASE_URL: ${{ env.HOSTING_TEST_API_BASE_URL }}
+        run: npm run build:hosting
+
+      - name: Verificar artefacto de Hosting
+        run: |
+          grep -rqF "$HOSTING_TEST_API_BASE_URL" dist/assets
+          test -f dist/index.html
