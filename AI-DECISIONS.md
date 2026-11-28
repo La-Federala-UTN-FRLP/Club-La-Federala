@@ -2782,58 +2782,6 @@ Una sola reserva vigente por lote, garantizada dentro de la transacción con un 
 - `Backend/tests/support/mocks/prisma.ts`
 - `AI-DECISIONS.md`
 
-### AI-039 — Integración continua del backend con GitHub Actions
-
-**Fecha:** 2026-11-26
-**Área:** CI/CD / Backend / Testing / Seguridad
-**Herramientas:** Claude Code (VS Code) + Docker Desktop
-
-#### Problema
-
-El repositorio no tenía workflows: las validaciones del backend dependían de que cada integrante las corriera a mano antes del PR, y los tests de integración (constraints, locks y carreras sobre PostgreSQL real) casi nunca se ejecutaban. Con varias líneas de trabajo en paralelo (frontend, reportes, QA), hacía falta un control automático en cada PR sin tocar la infraestructura de GCP.
-
-#### Prompt / intención
-
-Implementar G5.2: un workflow que valide los PRs hacia `main` con `npm ci`, `typecheck`, `build`, `npm test` y `test:integration` sobre PostgreSQL 17 descartable, aplicando las migraciones existentes con `prisma migrate deploy`. Sin despliegues, sin GCP, sin secretos, sin `pull_request_target`, permisos mínimos, sin actions de terceros innecesarias y sin modificar `package.json`, el lockfile ni el código de negocio. Tomar como referencia el CI de MAPS sin replicar su complejidad. Sin commits ni PR.
-
-#### Propuesta generada por IA
-
-- Un solo job en `ubuntu-24.04` con Node 24 (`actions/setup-node@v7`, cache npm) y un service `postgres:17-alpine` con health check `pg_isready`. Del CI de MAPS se tomaron el health check entre comillas, `timeout-minutes` y el cache por `cache-dependency-path`. Se agregaron `permissions: contents: read`, `concurrency` por PR y `persist-credentials: false`.
-- Orden: `npm ci` → `typecheck` → `build` → `npm test` → `prisma migrate deploy` → `test:integration`. Los pasos sin base fallan primero. Las migraciones van justo antes de la integración y reciben `DATABASE_URL`/`DIRECT_URL` solo en su step. `tests/integration/setup.ts` ya deriva ambas de `TEST_DATABASE_URL`.
-- Filtro `paths` (`Backend/**` y el workflow) para no correr en PRs de frontend o documentación.
-- Un único usuario dueño de la base descartable, porque los tests de integración usan `TRUNCATE`. No se reproducen los roles de staging.
-- Actions oficiales por tag de major, sin fijarlas por SHA, para mantener la simplicidad.
-- Alinear `docs/development/setup-local.md` a `postgres:17-alpine` y documentar el CI en `docs/development/ci-backend.md`.
-
-#### Validación humana
-
-- El alcance y las restricciones los fijó la persona responsable antes de la implementación.
-- Pendiente: revisión del workflow y primera ejecución real en un PR hacia `main`.
-
-Validaciones que ejecutó la IA durante la sesión:
-
-- Host (Windows, Node 24.13.0) sobre `f44c287`: `npm ci`, `typecheck` y `build` OK; `npm test` con 99 suites y 3522 tests en verde.
-- Parseo del YAML con chequeos estructurales: trigger, permisos, concurrency, PostgreSQL 17, health check, Node 24, solo actions oficiales y sin secretos ni GCP.
-- `actionlint` no se pudo correr: la descarga de su imagen Docker fue bloqueada por la política de permisos de la sesión.
-- Emulación del job en contenedores limpios (`git archive` del commit, `node:24-bookworm-slim` y `postgres:17-alpine` con el mismo health check), ejecutando los `run` extraídos del YAML:
-  - Con los 8 CPUs de la VM (7 workers de Jest), varias suites vencieron el timeout por defecto de 5 s por saturación (885 % de CPU).
-  - Limitado a 4 CPUs, como el runner (`--cpuset-cpus`, 3 workers): `npm ci`, `typecheck` y `build` OK; `npm test` con 98 de 99 suites (3521 de 3522 tests). Falló por timeout `files.errors.routes.test.ts` › `LIMIT_FILE_SIZE`, que sube 20 MB en memoria; el mismo archivo aislado pasó (9 de 9).
-  - En otra corrida limpia: `prisma migrate deploy` aplicó las 69 migraciones desde cero y `test:integration` pasó 4 suites y 21 tests.
-- No se modificaron tests: el riesgo de timeout queda documentado para contrastarlo con la primera ejecución real en GitHub.
-
-#### Decisión adoptada
-
-Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, no obligatorio para merge hasta comprobar ejecuciones estables en GitHub.
-
-#### Evidencia / archivos relacionados
-
-- `.github/workflows/backend-ci.yml`
-- `docs/development/ci-backend.md`
-- `docs/development/git-flow.md`
-- `docs/development/setup-local.md`
-- `docs/00-introduccion.md`
-- `AI-DECISIONS.md`
-
 
 ### AI-038 — Ventas y pagos concurrentes, lote con venta en curso y reglas de venta con reserva y venta cancelada
 
@@ -3120,6 +3068,314 @@ Limitaciones conocidas:
 - `frontend/.env.example`
 - AI-035
 - `AI-DECISIONS.md`
+
+### AI-042 — Política JWT y minimización del logger para preparar G4
+
+**Fecha:** 2026-11-27
+**Área:** Backend / seguridad / G4
+**Herramientas:** Codex, Orca, Git, Jest y TypeScript
+
+#### Problema
+
+La preparación de staging necesitaba contrastar las rutas montadas con autenticación y reducir datos de entrada retenidos por el logger, sin confundir pruebas locales con seguridad operativa de Cloud Run.
+
+#### Prompt / intención
+
+Auditar JWT, RBAC, tenant, CORS y rate limiting; implementar correcciones acotadas en una rama independiente, preservar cambios al actualizar main y preparar una propuesta revisable sin publicar ni desplegar.
+
+#### Propuesta generada por IA
+
+Explicitar HS256 en emisión y verificación, exigir exp finito, registrar plantillas de ruta y probar las fronteras HTTP con fixtures sintéticos. Mantener la identidad y autorización vigentes desde DB; documentar por separado las limitaciones de IP y del store en memoria.
+
+**Actualización P1 (2026-11-27):** preparar un helper puro exclusivo del login con modo explícito
+`legacy|cloud-run-direct`, `legacy` predeterminado, candidato derecho XFF condicionado a H1 y
+bucket constante `unverified` separado. Clasificar XFF duplicados como ambiguos, no cambiar
+globalmente `trust proxy` y retirar IP/subred/key del log del limiter. Las solicitudes legítimas
+clasificadas `unverified` impiden aprobar la activación; sin H1, el candidato puede ser manipulable.
+
+**Actualización P2 (2026-11-27):** observador shadow exclusivo del login, desactivado por defecto,
+igualdad completa en memoria contra egreso independiente precargado por operador y capacidad opaca
+de un solo uso por caso. No aceptar esperado/compromiso/match del cliente ni inventar protocolo
+criptográfico. Ocho campos categóricos, cupo y caducidad absoluta; no alterar limiter/extractor.
+
+#### Validación humana
+
+**Estado histórico de preparación T1, antes de integrar #375:** El coordinador autorizó auditoría, correcciones y commits locales. No aprobó todavía el código, C1, C3 ni exposición pública. C2 se aprobó por separado para reutilizar Firebase existente. La revisión cruzada de T1 queda propuesta para Nicolas, con contraste QA de Justina.
+
+**Actualización P1 (2026-11-27):** el coordinador autorizó implementación, pruebas y commits locales;
+revisó el patch favorablemente con observaciones y autorizó ajustes documentales/de verificación.
+Esto no acredita H1 ni aprueba C1, publicación, despliegue, instrumentación o activación. La PR #375
+fue integrada por el equipo en `16a278b60556bb027b90d76556656686224bb063`; el estado histórico
+anterior de T1 no se traslada al nuevo experimento, cuya revisión/publicación siguen pendientes.
+
+**Actualización P2 (2026-11-27):** PR #377 integrada en `4e1338ec6b5f425db8460a376327851c18d92211`.
+El coordinador autorizó solo desarrollo y pruebas locales de observación, no push, PR, merge,
+despliegue, configuración remota, fase O ni activación. H1 sigue siendo hipótesis; una coincidencia
+local no acredita ingreso real. Revisión humana de publicación/despliegue permanece pendiente.
+
+#### Decisión adoptada
+
+**Estado histórico de preparación T1, antes de integrar #375:** Preparado en fix/g4-security sobre el canónico 7f5597b, con implementación revisable en 7ec446c. La aceptación JWT se endurece; se preservan rutas y roles, sin prometer compatibilidad con tokens fuera de la nueva política. Se corrigió la descripción de localhost explícito en FRONTEND_URL, sin cambiar CORS runtime.
+Build, typecheck y 103 suites/3789 pruebas locales pasaron. No se ejecutó QA staging. C1 permanece bloqueado por identidad IP/topología, alcance operativo del rate limit y evidencia de plataforma. No se cambió trust proxy, IAM ni infraestructura. El código todavía no está integrado ni aprobado humanamente.
+
+**Actualización P1 (2026-11-27):** implementación local `13ce4e700a0a0a87b00ba63a1cbd5e2d6446a67d`
+en `fix/g4-login-client-ip`, desde `058a648a5d8d0f4456b43fdfaeab35e0a0449735`; documentación
+en `7f0b8a60491297bad6ea24d7a0891ecf53611182`. Build/typecheck en Node v24.22.3 PASS;
+105 suites/3837 pruebas PASS, 0 fallidas y 0 omitidas, con 82 focalizadas incluidas y L01–L21 locales.
+No se observaron regresiones en esa selección; no hubo invocaciones ni modificaciones de staging.
+Se conserva la política de 10 fallos/15min, MemoryStore y 429. H1 sigue sin acreditarse, el fallback
+no acredita identidad y el estado en memoria no es persistente ni agregado entre procesos/revisiones.
+No se acepta por inferencia ese riesgo operativo. C1 BLOQUEADO, C3 pendiente y T5 no iniciado.
+Este seguimiento amplía AI-042 sin crear/reservar numeración nueva; PR #373/G5 no se modifica.
+
+**Actualización P2 (2026-11-27):** implementado localmente desde `4e1338ec6b5f425db8460a376327851c18d92211`
+en `feat/g4-login-ip-observer`, commit local `5c26092e8e51ec08ab6e285d7da4c839a7231eca`, sin nuevas dependencias ni recursos. Build/typecheck Node v24.22.3 PASS;
+regresión 108 suites/4026 PASS, 0 FAIL y 0 SKIPPED, incluyendo 271 focalizadas P1/P2 y 189 nuevas P2.
+La revisión detectó y corrigió un falso reconocimiento IPv4-mapped; 23 nuevas regresiones con
+oráculos independientes reprodujeron 16 fallos antes de corregir /96. Los 4003 PASS previos son
+históricos, no prueba de corrección. Seguridad ejecutó independientemente 189 P2 PASS.
+QA verificó ese commit y los resultados post-fix, cerró el defecto y confirmó el mapeo de los
+21 requisitos actuales sin repetir tests; no identificó otro bloqueante de implementación.
+La revisión de agentes no constituye aprobación humana de integración ni de H1/campaña.
+Se conserva legacy y la política de 10 fallos/15min. Capacidades/cupos solo por proceso, sink no
+durable, posible retención de configuración y operador/harness de confianza son límites explícitos.
+Sin eventos con IP/key/token/selector/hash; logging administrado de Run es frontera independiente.
+No hubo validaciones remotas. H1 NO acreditada, C1 BLOQUEADO, C3 pendiente y T5 no iniciado.
+Los riesgos de campaña, privacidad/retención, SHA/digest, IAM, costos y rollback no se aceptan por
+inferencia. Este seguimiento conserva numeración y registros G5; no se crea otra decisión duplicada.
+
+#### Evidencia / archivos relacionados
+
+- Rama fix/g4-security; commit de implementación/verificación 7ec446cc3fdbe762786f8f2bdea0dd2b6cb3a365.
+- Backend/src/middlewares/auth.middleware.ts, logger.middleware.ts; Backend/src/services/auth.service.ts.
+- Pruebas JWT, rutas montadas, CORS, logger y fixtures; docs/cloud/g4/t1-security.md, propuestos en la rama T1.
+- Refs #290 y #302; no se cierran por esta preparación.
+- Seguimiento P1: Backend/src/utils/loginClientIp.ts, loginRateLimit.middleware.ts, config/env.ts y pruebas asociadas.
+- docs/cloud/g4/c1-login-ip-experiment.md y docs/cloud/g4/ai/C1-IP.md; revisión previa a publicación, no prueba de ingreso real.
+- P2: Backend/src/config/loginObservation.ts, middlewares/loginObservation.middleware.ts, routes/auth.routes.ts y pruebas de config/seguridad/HTTP.
+- docs/cloud/g4/p2-observation-local.md y p2-observation-design.md; protocolo O propuesto, no ejecutado.
+
+
+### AI-043 — Preparación Hosting y transporte HTTP del frontend para G4
+
+**Fecha:** 2026-11-27
+**Área:** Frontend / build / integración G4
+**Herramientas:** Codex, Orca, Git, Vite, Node test runner, ESLint y npm audit
+
+#### Problema
+
+El frontend requería una configuración de Hosting reproducible y transporte coherente para JSON, multipart y descargas, preservando las llamadas de Reportes reales incorporadas en main.
+
+#### Prompt / intención
+
+Actualizar la preparación sobre main vigente, incorporar solo el sitio verificado, corregir observaciones, clasificar lint/audit y preparar commits/PR sin generar publicación con una API no aprobada.
+
+#### Propuesta generada por IA
+
+Configurar dist/fallback SPA y build:hosting con guardas, normalizar la base API y reutilizar HTTP autenticado para multipart y emisión de URLs firmadas. Mantener la descarga de almacenamiento fuera del transporte Bearer de API.
+
+#### Validación humana
+
+El coordinador autorizó correcciones/commits locales y aprobó reutilizar el sitio la-federala-staging-utn; mantuvo pendientes el contrato de acceso API, C1 y C3. No autorizó deploy, nueva app Firebase, clave Browser en el frontend ni PR/push. Revisión humana propuesta para Nicolas.
+
+#### Decisión adoptada
+
+Preparado en chore/g4-frontend-preparation sobre 7f5597b, con implementación verificada en 0630260. firebase.json fija únicamente el sitio existente, frontend/dist y fallback a index.html, sin rewrite de API ni endpoint inventado.
+Nueve pruebas y build ordinario pasaron; build:hosting sin base API falló como guard esperado. Lint global conserva 112 errores/50 advertencias preexistentes y cero mensajes nuevos frente al canónico; audit reportó 15 paquetes de desarrollo afectados y cero al omitir desarrollo. No se aplicó audit fix ni se alteró el lockfile. Estos resultados no certifican cadena de suministro, navegación real ni QA staging. El código sigue pendiente de revisión e integración.
+
+#### Evidencia / archivos relacionados
+
+- Rama chore/g4-frontend-preparation; commit de implementación/verificación 0630260bd34df2083c0d86526279fcb2008f4d94.
+- firebase.json; frontend/config/hosting.js, vite.config.js, src/lib/http/http.js, src/lib/api/archivos.js y tests/preparation.test.mjs.
+- docs/cloud/g4/t2-frontend.md, propuesto en T2; evidencia detallada de lint/audit privada.
+- Refs #290; sin cierre ni publicación.
+
+### AI-044 — Asociación Firebase, inventario C2 y reutilización del sitio existente
+
+**Fecha:** 2026-11-27
+**Área:** Cloud / arquitectura G4 / gobernanza
+**Herramientas:** Codex, Google Cloud SDK, APIs REST de control, Cloud Audit Logs, documentación oficial y GitHub CLI
+
+#### Problema
+
+Firebase no podía inventariarse con sus APIs deshabilitadas. La asociación posterior podía generar efectos automáticos adicionales y no tenía una reversión completa; debía distinguirse de autorización de despliegue.
+
+#### Prompt / intención
+
+Preparar checkpoints humanos, habilitar únicamente las dos APIs inicialmente autorizadas, realizar intentos únicos de asociación cuando se autorizaron y auditar en lectura el resultado final completado por el responsable desde consola.
+
+#### Propuesta generada por IA
+
+Capturar baselines sanitizados y operaciones, comparar IAM/APIs/claves/labels/billing, evaluar la creación implícita del sitio y separar los controles C1/C2/C3. Preferir la arquitectura original Hosting → API HTTPS Cloud Run con JWT/RBAC → PostgreSQL privado, condicionada por seguridad.
+
+#### Validación humana
+
+El responsable autorizó las dos APIs, luego los efectos automáticos de asociación, incluido eventual sitio implícito, y aceptó la falta de reversión completa. Dos solicitudes REST autorizadas separadamente fueron rechazadas por términos; no hubo reintentos automáticos.
+El responsable completó después la asociación en Firebase Console con Analytics desactivado. El coordinador validó C2 y aprobó reutilizar proyecto/sitio la-federala-staging-utn, mantener billing y Blaze y no crear sitios/apps innecesarios. No aprobó exposición Run, despliegue, C1/C3 ni cambios manuales de IAM.
+
+#### Decisión adoptada
+
+Auditoría independiente confirmó FirebaseProject ACTIVE y mismos ID/número/billing; APIs 57→67, cuenta Admin SDK nueva, dos vinculaciones administradas, Browser key con restricciones por API y labels. El sitio DEFAULT_SITE coincide con el preferido y tiene solo live, sin versiones/releases/apps/dominios personalizados; no se encontró vínculo Analytics. No se habilitaron las dos APIs de la previsión documental que siguieron DISABLED.
+Reutilización del sitio aprobada humanamente; revisión de alcance de roles y restricciones de la clave pendiente, sin remediación automática ni uso de valores de claves. T3 actualizó el inventario sin nuevas llamadas Cloud. La propuesta de desactivar Invoker IAM check solo tras C1/C3 y autorización de exposición sigue pendiente; no se adoptó ni implementó como acceso actual.
+
+#### Evidencia / archivos relacionados
+
+- docs/cloud/g4/t3-platform.md; auditorías sanitizadas y metadatos detallados bajo custodia privada del coordinador.
+- Rama docs/g4-platform-proposal; entrega T3 99b42ce06c091928b05eda584db97cc28454abed, anterior a esta consolidación.
+- Proyecto la-federala-staging-utn, número 28822223940. Auditoría de asociación finalizada el 27/11/2026 18:24 UTC.
+- Refs #290; asociación y sitio vacío no cumplen login, navegación ni recarga SPA.
+
+### AI-045 — Matriz QA de G4 alineada con contratos vigentes
+
+**Fecha:** 2026-11-27
+**Área:** QA / contratos / documentación G4
+**Herramientas:** Codex, Orca, GitHub CLI en lectura y validación documental Python
+
+#### Problema
+
+La preparación de #302 debía distinguir escenarios futuros de pruebas ejecutadas, corregir discrepancias documentales y reflejar las reglas comerciales y Reportes reales del main vigente.
+
+#### Prompt / intención
+
+Actualizar matriz/escenarios y dependencias, corregir la fila RBAC de sustitución de archivos y preparar commits revisables sin fixtures ni ejecución sobre staging.
+
+#### Propuesta generada por IA
+
+Conservar 52 casos parametrizados por rol/tenant, separar UI/API/transporte/persistencia, incorporar variantes concurrentes y definir evidencia/autorización por caso. Resolver DOC-06 según servicio/OpenAPI y REP-03 según el contrato de XLSX vacío.
+
+#### Validación humana
+
+El coordinador autorizó correcciones documentales y commits locales, incluida la fila RBAC, sin cambiar permisos/runtime ni ejecutar QA. Propuso revisión de Justina y coordinación de Santiago. #302 y sus cinco bloqueadores abiertos no fueron cerrados por esta preparación.
+
+#### Decisión adoptada
+
+Preparado en docs/g4-qa-matrix sobre 7f5597b, con entrega aed01a0. Se corrigió sustitución a BOLETO/ESCRITURA/OTRO/PLANO, TECNICO solo PLANO, sin permitir IMAGEN por inferencia. Se documentó XLSX vacío válido y variantes actuales de reservas/promociones/ventas/pagos/lotes y Reportes 39.6.
+Validación documental pasó: 52 IDs, 10 columnas completas y 49 enlaces. Todos los casos siguen PREPARADO / NO EJECUTADO, con cero PASS funcionales. C1/C3, autorizaciones y ejecución integrada siguen pendientes. No se ejecutaron scripts de aplicación ni se modificaron datos o infraestructura. La observación upstream reemplazo-plan/pago no se declara corregida.
+
+#### Evidencia / archivos relacionados
+
+- Rama docs/g4-qa-matrix; entrega documental aed01a0fc7d9e9d5213c82f7ba8fcccdc876c95d.
+- docs/qa/g4/matriz-g4.md, escenarios-g4.md y docs/architecture/matriz-rbac.md, propuestos en T4.
+- Refs #290 y #302; evidencia documental privada, sin inferir cumplimiento staging.
+
+
+#### Seguimiento local T4 final — 28/11/2026
+
+Recuperación selectiva de la preparación histórica 4f274f083099e86186bcd653a4d70182880259a4 (base 52a1d3), preservada sin modificaciones. Nueva rama exclusiva test/g4-qa-preparation inicialmente sobre f6fea9415c6cb100b4e9abe1f0cb8bb80b097c1c; al integrarse #378, coordinación autorizó respaldar 3150091539fd41caa1096dd7c3cf7b475ab34d5f en backup/g4-t4-preparation-3150091 y rebasar solo el commit documental sobre main 6db0d42114af9fa515858f1155cb93d40898fb17, confirmado en GitHub; T1/T2 y P1/P2 integrados. Se conservan los 52 IDs, se agregan clasificación/criticidad/automatización y estados separados, variante 429, JWT HS256/exp finito y transporte ya integrado. Se porta solo la corrección RBAC establecida por código/OpenAPI, sin cambios runtime ni nuevos permisos.
+
+Documentos: docs/qa/g4/matriz-g4.md, escenarios-g4.md y auditoria-preparacion.md. La auditoría enlaza automatización existente parcial y gaps; no se agregan tests espejo ni fixtures ejecutables. Validación local exclusivamente documental; aplicación/build/typecheck/suites SKIP por docs-only. 52 PREPARADO / NO EJECUTADO; staging BLOQUEADO C1/C3, cero PASS funcionales. C2 completo, C4 ejecución pendiente; O y T5 fuera del alcance. #373 sigue externo/OPEN, sin importar código. #378 ya integrado: delta contractual/servicio/ruta/limiter y tests inspeccionados; 7 variantes adicionales de resumen ligadas a los IDs previos y contadas aparte, todas P/NE, sin IA real ni staging. AI-046 preservado íntegro y sin duplicar IDs.
+
+La instrucción de coordinación autoriza preparación/commits/borrador local, no aprobación técnica humana ni publicación. Justina propuesta como revisora distinta del autor; sin asignación/review solicitado. Refs #302 y #290; sin cierre, push, PR, merge, despliegue ni cambios Projects. Se conserva íntegro el registro histórico de AI-045 y las demás entradas, incluida AI-042; este seguimiento no atribuye aprobación humana al nuevo diff.
+
+### AI-046 — Endpoint POST /api/reportes/resumen: entrada, validación de cifras, límite diario y log (40.3, CCLF-37)
+
+**Fecha:** 2026-11-27
+**Área:** Backend / Reportes + IA / OpenAPI
+**Herramientas:** Claude Code
+
+#### Problema
+
+La 40.2 (AI-039, #370) dejó el servicio `aiSummary`, que llama a Gemini y solo garantiza un objeto JSON. Faltaba el "Resumen para la reunión" de la V4: el endpoint, el armado de la entrada con los 3 reportes, la validación del esquema y de que cada cifra de la salida esté en la entrada, el límite de 20 resúmenes por usuario por día, el log de tokens y latencia, y el status del 502 `AI_UNAVAILABLE` en la OpenAPI (AI-033 lo dejó pendiente para esta tarea).
+
+#### Prompt / intención
+
+Tarea 40.3: `POST /api/reportes/resumen` con body Zod estricto `{ desde, hasta, fraccion?, moneda }`, entrada solo con agregados (sin filas ni datos personales), validación de la salida (esquema, cifras, sin porcentajes ni emails) con 502 si falla, límite de 20 por usuario por día de Buenos Aires sin depender de la IP (AI-042, #377), una línea de log JSON por resumen sin contenido y la operación en la OpenAPI. Tests sin red con el cliente de `@google/genai` mockeado y los fakes de Prisma (REP-A6 y REP-A7). Sin tocar el frontend, `trust proxy` ni el rate limit del login.
+
+#### Propuesta generada por IA
+
+- **Body** (`bodyResumenSchema`): `z.strictObject` con las reglas del período de ventas (las dos reglas pasaron a `conReglasDePeriodo`, compartida con `queryReporteVentasSchema`, sin cambiar sus mensajes), `fraccion` con `idDelBody` y `moneda` con `z.enum(Moneda)`. Una clave desconocida da 400 `VALIDATION_ERROR` con `field: ''`.
+- **Entrada** (`armarEntradaResumen`): los 3 services en paralelo con los filtros del body. `corte` y `periodo` salen de ventas. `porFraccion` suma `saldoPendiente` de las filas de cuotas vencidas por número visible de fracción, en `Prisma.Decimal`, con 2 decimales y claves en orden numérico.
+- **Validación de la salida** (`reporteResumen.salida.ts`): esquema Zod (`texto` y `detalle` no vacíos, `tema` del enum, `enlace` que matchea `^/reportes([/?#]…)?$` sin `//`, `\`, `..` ni espacios, `datosFaltantes[]` de strings). Las cifras se revisan en `texto`, `puntos[].detalle` y `datosFaltantes[]`. Primero se reconocen las fechas completas (`2026-11-20`, `20/11/2026`), que tienen que ser fechas de la entrada. Después cada número se normaliza a su forma canónica sin ceros sobrantes (`255000.00` = `255.000,00` = `255000`) y se compara con el conjunto de números de la entrada (valores, montos, claves de `porFraccion` y partes de fechas). Rechaza `%`, "por ciento" y emails. El resultado da solo el motivo (`esquema`, `email`, `porcentaje` o `cifras`) y la cantidad de cifras rechazadas, nunca cuáles.
+- **Límite diario** (`resumenDailyLimit.middleware.ts`): store en memoria con key `req.user.id` y el día de `fechaCorte` (Buenos Aires). Va después de `validate`, así un 400 no consume cupo. Reserva el cupo antes de seguir, así dos pedidos simultáneos no pasan el límite. Si fallan los reportes antes de llamar a la IA, el controller lo devuelve con `liberarCupoResumen`. Al superar el límite responde 429 `TOO_MANY_REQUESTS` con `Retry-After` en segundos hasta las 00:00 de Argentina. Tiene `reset()` para los tests.
+- **Log** (`reporteResumen.service.ts`): una línea JSON por resumen (`severity`, `message: '[AI_SUMMARY] resumen'`, `resultado`, `motivo`, `cifrasRechazadas`, `rol`, `modelo`, `versionModelo`, `tokens`, `latenciaMs`, `latenciaIaMs`), en `console.log` (INFO) o `console.error` (ERROR). Logger, reloj, generador y armado de la entrada se inyectan. Si la IA falla, el motivo técnico ya lo registra `aiSummary` (40.2) y no se duplica. Una falla inesperada de la IA que no sea `AiUnavailableError` también responde 502.
+- **OpenAPI**: operación `resumenReportes` con `x-roles`, `security`, `requestBody` (`ReporteResumenRequest`), 200 (`ReporteResumenResponse`, con un ejemplo que pasa la validación de cifras con la entrada de la V4), 400 (`ReporteResumenBadRequest`), 401, 403, 413, 429 (`ReporteResumenTooManyRequests` con `Retry-After`), 500 y 502 con el ejemplo `AiUnavailable`. Se actualizaron las descripciones de `ErrorCode` y de `AiUnavailable`. Conteo de operaciones de 84 a 85 en `openapi.contract.test.ts` y `mounted-routes.auth.test.ts`.
+
+#### Validación humana
+
+La autora revisó el diff antes de commitear y está de acuerdo con las decisiones adoptadas (key por usuario, store en memoria, día de Buenos Aires, qué cuenta para el cupo y reglas de cifras). Queda pendiente la revisión cruzada en la PR.
+
+#### Decisión adoptada
+
+- **Key por usuario, no por IP:** la identidad por IP no está validada en Cloud Run (AI-042, C1 bloqueado) y el resumen siempre tiene `req.user`. No se tocó `trust proxy` ni `loginRateLimit.middleware.ts`.
+- **Store en memoria:** misma limitación que el login (AI-042). Se pierde al reiniciar y no se comparte entre instancias ni revisiones: con N instancias, el máximo real es 20 × N. Alcanza para acotar costo y abuso en el uso previsto; un store compartido queda fuera de alcance.
+- **Día de Buenos Aires:** el cupo se reinicia a las 00:00 de Argentina (`fechaCorte`), el mismo día de corte de los reportes. Solo se guardan los contadores del día en curso.
+- **Qué cuenta para el cupo:** cada pedido que llega a la IA, salga bien o mal (también un 502 por salida inválida o por timeout). No cuentan el 400 del body, el 401, el 403 ni un 500 de los reportes antes de llamar a la IA.
+- **Reglas de cifras:** fechas completas contra las fechas de la entrada. Números en los dos formatos, comparados en forma canónica. Un número con un solo separador y 3 dígitos después (`7.200`, `1,500`) es ambiguo y se acepta si cualquiera de las dos lecturas está en la entrada. **Se aceptan día, mes y año sueltos** de las fechas de la entrada ("del 1 al 20 de noviembre de 2026"), porque es como se escribe un período en una oración. Costo asumido: un número inventado que coincida con uno de esos (por ejemplo 20) pasa. Sin porcentajes ni emails.
+
+#### Resultado
+
+- Backend, Node v22.16.0: `npm run build` OK (`prisma generate`, `tsc` y copia del cliente; sin el EPERM de AI-037/AI-039) y `npm run typecheck` OK.
+- `npx jest` en paralelo: 111 suites y 3966 tests PASS, sin fallos preexistentes ni timeouts. No hizo falta `--runInBand`.
+- Tests nuevos: 100 en 3 suites. La suite HTTP del resumen (33 tests) pasó en 4 corridas, incluida la suite completa y el caso de timeout con `setTimeout` simulado.
+- Paridad OpenAPI y contratos de reportes PASS con 85 operaciones.
+- Prueba manual local de la autora desde Postman contra Vertex AI real (ADC): el endpoint respondió correctamente. REP-A6 y REP-A7 en staging con datos sintéticos siguen pendientes.
+
+#### Evidencia / archivos relacionados
+
+- `Backend/src/validations/reporte.validation.ts`
+- `Backend/src/services/reporteResumen.service.ts`, `Backend/src/services/reporteResumen.salida.ts`
+- `Backend/src/middlewares/resumenDailyLimit.middleware.ts`
+- `Backend/src/controllers/reporte.controller.ts`, `Backend/src/routes/reportes.routes.ts`
+- `Backend/documents/documentacionApi.yaml`
+- `Backend/tests/unit/routes/reportes.resumen.routes.test.ts` (REP-A6, REP-A7, permisos, body y límite)
+- `Backend/tests/unit/services/reporteResumen.salida.test.ts`, `Backend/tests/unit/services/reporteResumen.service.test.ts`
+- `Backend/tests/unit/openapi/openapi.contract.test.ts`, `Backend/tests/unit/security/mounted-routes.auth.test.ts`
+- `AI-DECISIONS.md`
+
+
+### AI-047 — Integración continua del backend con GitHub Actions
+
+**Fecha:** 2026-11-26
+**Área:** CI/CD / Backend / Testing / Seguridad
+**Herramientas:** Claude Code (VS Code) + Docker Desktop
+
+#### Problema
+
+El repositorio no tenía workflows: las validaciones del backend dependían de que cada integrante las corriera a mano antes del PR, y los tests de integración (constraints, locks y carreras sobre PostgreSQL real) casi nunca se ejecutaban. Con varias líneas de trabajo en paralelo (frontend, reportes, QA), hacía falta un control automático en cada PR sin tocar la infraestructura de GCP.
+
+#### Prompt / intención
+
+Implementar G5.2: un workflow que valide los PRs hacia `main` con `npm ci`, `typecheck`, `build`, `npm test` y `test:integration` sobre PostgreSQL 17 descartable, aplicando las migraciones existentes con `prisma migrate deploy`. Sin despliegues, sin GCP, sin secretos, sin `pull_request_target`, permisos mínimos, sin actions de terceros innecesarias y sin modificar `package.json`, el lockfile ni el código de negocio. Tomar como referencia el CI de MAPS sin replicar su complejidad. Sin commits ni PR.
+
+#### Propuesta generada por IA
+
+- Un solo job en `ubuntu-24.04` con Node 24 (`actions/setup-node@v7`, cache npm) y un service `postgres:17-alpine` con health check `pg_isready`. Del CI de MAPS se tomaron el health check entre comillas, `timeout-minutes` y el cache por `cache-dependency-path`. Se agregaron `permissions: contents: read`, `concurrency` por PR y `persist-credentials: false`.
+- Orden: `npm ci` → `typecheck` → `build` → `npm test` → `prisma migrate deploy` → `test:integration`. Los pasos sin base fallan primero. Las migraciones van justo antes de la integración y reciben `DATABASE_URL`/`DIRECT_URL` solo en su step. `tests/integration/setup.ts` ya deriva ambas de `TEST_DATABASE_URL`.
+- Filtro `paths` (`Backend/**` y el workflow) para no correr en PRs de frontend o documentación.
+- Un único usuario dueño de la base descartable, porque los tests de integración usan `TRUNCATE`. No se reproducen los roles de staging.
+- Actions oficiales por tag de major, sin fijarlas por SHA, para mantener la simplicidad.
+- Alinear `docs/development/setup-local.md` a `postgres:17-alpine` y documentar el CI en `docs/development/ci-backend.md`.
+
+#### Validación humana
+
+- El alcance y las restricciones los fijó la persona responsable antes de la implementación.
+- Pendiente: revisión del workflow y primera ejecución real en un PR hacia `main`.
+
+Validaciones que ejecutó la IA durante la sesión:
+
+- Host (Windows, Node 24.13.0) sobre `f44c287`: `npm ci`, `typecheck` y `build` OK; `npm test` con 99 suites y 3522 tests en verde.
+- Parseo del YAML con chequeos estructurales: trigger, permisos, concurrency, PostgreSQL 17, health check, Node 24, solo actions oficiales y sin secretos ni GCP.
+- `actionlint` no se pudo correr: la descarga de su imagen Docker fue bloqueada por la política de permisos de la sesión.
+- Emulación del job en contenedores limpios (`git archive` del commit, `node:24-bookworm-slim` y `postgres:17-alpine` con el mismo health check), ejecutando los `run` extraídos del YAML:
+  - Con los 8 CPUs de la VM (7 workers de Jest), varias suites vencieron el timeout por defecto de 5 s por saturación (885 % de CPU).
+  - Limitado a 4 CPUs, como el runner (`--cpuset-cpus`, 3 workers): `npm ci`, `typecheck` y `build` OK; `npm test` con 98 de 99 suites (3521 de 3522 tests). Falló por timeout `files.errors.routes.test.ts` › `LIMIT_FILE_SIZE`, que sube 20 MB en memoria; el mismo archivo aislado pasó (9 de 9).
+  - En otra corrida limpia: `prisma migrate deploy` aplicó las 69 migraciones desde cero y `test:integration` pasó 4 suites y 21 tests.
+- No se modificaron tests: el riesgo de timeout queda documentado para contrastarlo con la primera ejecución real en GitHub.
+
+#### Decisión adoptada
+
+Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, no obligatorio para merge hasta comprobar ejecuciones estables en GitHub.
+
+#### Evidencia / archivos relacionados
+
+- `.github/workflows/backend-ci.yml`
+- `docs/development/ci-backend.md`
+- `docs/development/git-flow.md`
+- `docs/development/setup-local.md`
+- `docs/00-introduccion.md`
+- `AI-DECISIONS.md`
+
+
 
 ## Plantilla para entradas nuevas
 
