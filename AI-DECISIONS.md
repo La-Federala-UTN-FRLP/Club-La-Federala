@@ -3323,6 +3323,44 @@ La autora revisó el diff antes de commitear y está de acuerdo con las decision
 - `AI-DECISIONS.md`
 
 
+### AI-048 — Estado de QA local al 27/11 y regresión sobre main
+
+**Fecha:** 2026-11-27
+**Área:** QA / documentación
+**Herramientas:** Claude (chat) para consolidar el registro de QA (Excel), correr la regresión en el navegador y armar el prompt; Claude Code para redactar el documento.
+
+#### Problema
+
+Falta un registro versionado del estado de QA local antes de staging.
+
+#### Prompt / intención
+
+Documentar el estado de QA funcional en local al 27/11 (métricas del registro por módulo, regresión por API y en el navegador, bugs y pendientes de staging) y dejar listo un PR que cierre los issues #299 y #300 y referencie, sin cerrarlos, los issues #301 y #302. Solo documentación, con el formato de los documentos de QA existentes.
+
+#### Propuesta generada por IA
+
+Documento de estado con métricas, bugs y pendientes de staging (`docs/qa/estado-qa-local-2026-11-27.md`):
+- Registro de la guía (341 casos): 187 PASS, 0 FAIL y 154 sin ejecutar, con el detalle por módulo.
+- Regresión del 27/11: `qa:api` 38/38 PASS con restauración OK, y prueba en el navegador de acceso, archivos y reportes.
+- Bugs: 28 registrados; 23 corregidos o validados, 3 descartados por decisión del equipo y 2 abiertos (bug 13 y bug 28, ambos P3).
+- Pendiente en staging: casos con storage real (#301), recorridos E2E-01 a E2E-16 (#302) y cuatro observaciones a verificar.
+- Base de código verificada con el reflog: `main` local pasó a `4e1338e` (incluye #375, #376 y #377) a las 20:38 del 27/11, antes de la corrida de `qa:api` (resultados generados a las 20:54).
+
+#### Validación humana
+
+Justina comparó los números con el Excel de QA y con la corrida de `qa:api` del 27/11 (38/38), y aprobó los re-tests de los bugs 8, 10, 12 y 16. Confirmó que el backend QA se reinició después del pull, así que la corrida incluye la #377.
+
+#### Decisión adoptada
+
+Se versiona el estado de QA local en un documento con métricas, bugs y pendientes. El PR cierra los issues 299 y 300, y los issues 301 y 302 quedan abiertos hasta verificar con storage real y los recorridos E2E en staging.
+
+#### Evidencia / archivos relacionados
+
+- `docs/qa/estado-qa-local-2026-11-27.md`
+- `docs/qa/resultados/api-permisos-2026-11-27.md` y `docs/qa/resultados/api-permisos-2026-11-27.csv`
+- `docs/qa/preparacion-entorno-qa.md`
+- `AI-DECISIONS.md`
+
 
 ## Plantilla para entradas nuevas
 
