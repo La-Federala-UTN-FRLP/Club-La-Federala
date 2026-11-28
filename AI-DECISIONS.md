@@ -3366,6 +3366,15 @@ Validaciones que ejecutó la IA durante la sesión:
 
 Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, no obligatorio para merge hasta comprobar ejecuciones estables en GitHub.
 
+#### Seguimiento B2 — 2026-11-28
+
+- Primera ejecución real: el workflow original pasó en GitHub sobre `2d289ba` ([run 46054271291](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/46054271291)). Fue antes de integrar main `6cc1887`.
+- Al integrar main, `npm run typecheck` falló con TS2550 en `tests/unit/routes/reportes.resumen.routes.test.ts` (`.at(-1)` con target ES2020). `npm test` no lo detectaba porque ts-jest transpila sin chequear tipos (`isolatedModules`). Se reemplazó por indexado con `length - 1`, que mantiene la semántica y las aserciones, sin cambiar el target ni el código de negocio.
+- El issue #291 pide Prisma generate y validate explícitos. Se agregaron como pasos visibles: el `postinstall` de `@prisma/client` oculta su salida y no corta `npm ci` si falla. `validate` usa la URL ficticia del runner. El `prisma generate` que repite `npm run build` se conserva porque es el contrato del build. Se agregó `CHECKPOINT_DISABLE=1` para que Prisma CLI no consulte su servicio de versiones.
+- Los cambios de JWT, observación de IP y Vertex AI que trajo main no agregan variables al CI. Los tests mockean `@google/genai`, `@google-cloud/storage` y `@supabase/supabase-js`, y toda la secuencia corrió en una red Docker sin salida a Internet.
+- Validación local: Windows con 114 suites y 4155 tests en verde. En Linux con 4 CPUs y sin egress, migraciones (69) e integración (4 suites, 21 tests) OK. En cada corrida unitaria un test distinto venció el timeout de 5 s y pasó aislado; se atribuye a la contención de CPU local (el runner corrió la suite en 12 s). No se modificaron timeouts ni workers.
+- Pendiente: la ejecución remota del workflow actualizado y la revisión humana.
+
 #### Evidencia / archivos relacionados
 
 - `.github/workflows/backend-ci.yml`
@@ -3373,6 +3382,7 @@ Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, n
 - `docs/development/git-flow.md`
 - `docs/development/setup-local.md`
 - `docs/00-introduccion.md`
+- `Backend/tests/unit/routes/reportes.resumen.routes.test.ts` (B2)
 - `AI-DECISIONS.md`
 
 
