@@ -1,0 +1,200 @@
+# CI de las imágenes Docker del backend: construye runtime y migrate, las inspecciona, aplica las
+# migraciones con la imagen sobre PostgreSQL 17 descartable y arranca el servidor sin red.
+# No publica imágenes, no accede a GCP y no usa secretos. Documentación: docs/development/ci-docker.md
+name: Docker CI
+
+on:
+  pull_request:
+    branches: [main]
+    # Entradas reales del build (contexto Backend/, ver COPY del Dockerfile) y el propio workflow.
+    paths:
+      - 'Backend/Dockerfile'
+      - 'Backend/.dockerignore'
+      - 'Backend/package.json'
+      - 'Backend/package-lock.json'
+      - 'Backend/tsconfig.json'
+      - 'Backend/prisma/**'
+      - 'Backend/scripts/copy-prisma-generated.cjs'
+      - 'Backend/src/**'
+      - '.github/workflows/docker-ci.yml'
+
+permissions:
+  contents: read
+
+# Un push nuevo al mismo PR cancela la ejecución anterior. Grupo independiente de Backend y Frontend CI.
+concurrency:
+  group: docker-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  images:
+    name: Docker (runtime y migrate)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    env:
+      # Etiquetas solo locales del runner: nunca se publican.
+      RUNTIME_IMAGE: federala-ci/backend:runtime
+      MIGRATE_IMAGE: federala-ci/backend:migrate
+      # Cloud Run ejecuta linux/amd64 (las imágenes de staging lo son).
+      PLATFORM: linux/amd64
+      # Recursos exclusivos de esta prueba. La red es --internal: sin salida a Internet.
+      CI_NET: fed-ci-net
+      CI_PG: fed-ci-pg
+      CI_WEB: fed-ci-web
+      # Base descartable del job, con credenciales sin valor fuera del CI.
+      CI_DATABASE_URL: postgresql://federala_ci:federala_ci@fed-ci-pg:5432/federala_ci?schema=public
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Versiones de Docker
+        run: |
+          docker version --format 'Docker {{.Server.Version}} ({{.Server.Os}}/{{.Server.Arch}})'
+          docker buildx version
+
+      - name: Build runtime
+        run: docker build --platform "$PLATFORM" --target runtime --tag "$RUNTIME_IMAGE" Backend
+
+      # Reutiliza del caché local los stages compartidos con runtime.
+      - name: Build migrate
+        run: docker build --platform "$PLATFORM" --target migrate --tag "$MIGRATE_IMAGE" Backend
+
+      - name: Metadatos de las imágenes
+        run: |
+          check() { # imagen, campo, esperado
+            actual=$(docker image inspect "$1" --format "$2")
+            echo "$1 $2 = $actual"
+            [ "$actual" = "$3" ] || { echo "::error::$1: se esperaba $3"; exit 1; }
+          }
+          for image in "$RUNTIME_IMAGE" "$MIGRATE_IMAGE"; do
+            check "$image" '{{.Os}}/{{.Architecture}}' "$PLATFORM"
+            check "$image" '{{.Config.User}}' node
+            echo "$image: $(docker image inspect "$image" --format '{{.Size}}') bytes"
+            if docker image inspect "$image" --format '{{json .Config.Env}}' | grep -Eiq 'secret|password|token|_key|database_url|direct_url|google_application_credentials'; then
+              echo "::error::$image declara variables sensibles en ENV"; exit 1
+            fi
+            if docker history --no-trunc "$image" | grep -q 'build:build'; then
+              echo "::error::$image conserva las URLs dummy del stage build"; exit 1
+            fi
+          done
+          check "$RUNTIME_IMAGE" '{{json .Config.Cmd}}' '["node","dist/server.js"]'
+          check "$MIGRATE_IMAGE" '{{json .Config.Cmd}}' '["./node_modules/.bin/prisma","migrate","deploy"]'
+
+      - name: Contenido de runtime
+        run: |
+          docker run --rm --network none "$RUNTIME_IMAGE" sh -euc '
+            echo "usuario: $(id -un) ($(id -u))"
+            [ "$(id -u)" != 0 ]
+            node -e "if (!process.version.startsWith(\"v24.\")) process.exit(1); console.log(\"node\", process.version)"
+            [ "$NODE_ENV" = production ]
+            for f in dist/server.js dist/jobs/runExpirations.js dist/generated/prisma/index.js \
+                     dist/generated/prisma/libquery_engine-debian-openssl-3.0.x.so.node; do
+              [ -f "$f" ] || { echo "falta $f"; exit 1; }
+            done
+            node -e "require(\"./dist/generated/prisma\"); console.log(\"cliente Prisma: carga\")"
+            # Decisión vigente (AI-023): el runtime no lleva Prisma CLI.
+            for p in node_modules/prisma node_modules/@prisma/config node_modules/.bin/prisma src tests prisma; do
+              [ ! -e "$p" ] || { echo "no debería existir: $p"; exit 1; }
+            done
+            found=$(find /app /home /tmp -xdev \( -name ".env" -o -name ".env.*" -o -name "*.pem" -o -name "*.key" \
+              -o -name "*.p12" -o -name "id_rsa*" -o -name ".npmrc" -o -name ".git-credentials" -o -name "*credentials*.json" \
+              -o -name "*service-account*.json" -o -name ".git" \) 2>/dev/null)
+            [ -z "$found" ] || { echo "archivos sensibles: $found"; exit 1; }
+            echo "sin Prisma CLI, sin fuentes y sin archivos sensibles"
+          '
+
+      - name: Contenido de migrate
+        run: |
+          expected=$(find Backend/prisma/migrations -mindepth 1 -maxdepth 1 -type d | wc -l)
+          docker run --rm --network none -e CHECKPOINT_DISABLE=1 -e EXPECTED="$expected" "$MIGRATE_IMAGE" sh -euc '
+            echo "usuario: $(id -un) ($(id -u))"
+            [ "$(id -u)" != 0 ]
+            ./node_modules/.bin/prisma --version | grep -E "^(prisma|@prisma/client) "
+            [ -f prisma/schema.prisma ]
+            count=$(find prisma/migrations -mindepth 1 -maxdepth 1 -type d | wc -l)
+            echo "migraciones en la imagen: $count (repositorio: $EXPECTED)"
+            [ "$count" = "$EXPECTED" ]
+            found=$(find /app /home /tmp -xdev \( -name ".env" -o -name ".env.*" -o -name "*.pem" -o -name "*.key" \
+              -o -name "*.p12" -o -name "id_rsa*" -o -name ".npmrc" -o -name ".git-credentials" -o -name "*credentials*.json" \
+              -o -name "*service-account*.json" -o -name ".git" \) 2>/dev/null)
+            [ -z "$found" ] || { echo "archivos sensibles: $found"; exit 1; }
+          '
+
+      - name: PostgreSQL 17 descartable
+        run: |
+          docker network create --internal "$CI_NET"
+          internal=$(docker network inspect -f '{{.Internal}}' "$CI_NET")
+          echo "$CI_NET internal=$internal"
+          [ "$internal" = true ]
+          docker run -d --name "$CI_PG" --network "$CI_NET" \
+            -e POSTGRES_USER=federala_ci -e POSTGRES_PASSWORD=federala_ci -e POSTGRES_DB=federala_ci \
+            postgres:17-alpine
+          # Espera al servidor definitivo, no al temporal del init (escucha solo por socket).
+          for i in $(seq 1 60); do
+            docker exec "$CI_PG" pg_isready -h 127.0.0.1 -U federala_ci -d federala_ci >/dev/null 2>&1 && break
+            [ "$i" = 60 ] && { docker logs "$CI_PG"; exit 1; }
+            sleep 1
+          done
+          docker exec "$CI_PG" psql -U federala_ci -d federala_ci -tAc \
+            "select version(); select 'tablas en public: ' || count(*) from pg_tables where schemaname = 'public'"
+          tables=$(docker exec "$CI_PG" psql -U federala_ci -d federala_ci -tAc "select count(*) from pg_tables where schemaname = 'public'")
+          [ "$tables" = 0 ] || { echo "::error::la base no está vacía"; exit 1; }
+
+      - name: Migraciones con la imagen migrate
+        run: |
+          docker run --rm --network "$CI_NET" -e CHECKPOINT_DISABLE=1 \
+            -e DATABASE_URL="$CI_DATABASE_URL" -e DIRECT_URL="$CI_DATABASE_URL" "$MIGRATE_IMAGE"
+          find Backend/prisma/migrations -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | LC_ALL=C sort > "$RUNNER_TEMP/expected.txt"
+          docker exec "$CI_PG" psql -U federala_ci -d federala_ci -tAc \
+            "select migration_name from _prisma_migrations where finished_at is not null and rolled_back_at is null order by migration_name collate \"C\"" > "$RUNNER_TEMP/applied.txt"
+          diff "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/applied.txt"
+          echo "aplicadas = repositorio ($(wc -l < "$RUNNER_TEMP/applied.txt"))"
+
+      - name: Reejecución de migraciones
+        run: |
+          out=$(docker run --rm --network "$CI_NET" -e CHECKPOINT_DISABLE=1 \
+            -e DATABASE_URL="$CI_DATABASE_URL" -e DIRECT_URL="$CI_DATABASE_URL" "$MIGRATE_IMAGE")
+          echo "$out"
+          echo "$out" | grep -q 'No pending migrations to apply'
+          docker exec "$CI_PG" psql -U federala_ci -d federala_ci -tAc \
+            "select count(*) || ' filas, ' || count(distinct migration_name) || ' distintas' from _prisma_migrations"
+          dups=$(docker exec "$CI_PG" psql -U federala_ci -d federala_ci -tAc \
+            "select count(*) from (select migration_name from _prisma_migrations group by 1 having count(*) > 1) d")
+          [ "$dups" = 0 ] || { echo "::error::migraciones duplicadas"; exit 1; }
+
+      # Misma imagen runtime con el comando del Cloud Run Job, contra la base descartable migrada.
+      - name: Job de vencimientos con la imagen runtime
+        run: docker run --rm --network "$CI_NET" -e DATABASE_URL="$CI_DATABASE_URL" "$RUNTIME_IMAGE" node dist/jobs/runExpirations.js
+
+      # Sin red: valores ficticios que pasan la validación de producción. El arranque no se conecta a la
+      # base ni al storage; /health no los usa. JWT_SECRET es aleatorio y solo vive en este contenedor.
+      - name: Arranque del servidor y /health
+        run: |
+          docker run -d --name "$CI_WEB" --network none \
+            -e JWT_SECRET="$(openssl rand -hex 32)" \
+            -e FRONTEND_URL=https://frontend.example.invalid \
+            -e DATABASE_URL=postgresql://ci:ci@db.example.invalid:5432/ci \
+            -e STORAGE_PROVIDER=gcs -e GCS_BUCKET=federala-ci-dummy \
+            "$RUNTIME_IMAGE"
+          for i in $(seq 1 30); do
+            body=$(docker exec "$CI_WEB" node -e "fetch('http://127.0.0.1:3000/health').then(async r => { console.log(r.status, r.headers.get('cache-control'), await r.text()); }).catch(() => process.exit(1))" 2>/dev/null) && break
+            [ "$(docker inspect -f '{{.State.Running}}' "$CI_WEB")" = true ] || break
+            sleep 1
+          done
+          docker logs "$CI_WEB"
+          echo "respuesta: $body"
+          [ "$body" = '200 no-store {"status":"ok"}' ] || { echo "::error::/health no respondió 200"; exit 1; }
+          # Cierre ordenado ante SIGTERM, como en Cloud Run.
+          docker stop --time 15 "$CI_WEB" >/dev/null
+          code=$(docker inspect -f '{{.State.ExitCode}}' "$CI_WEB")
+          echo "exit code tras SIGTERM: $code"
+          [ "$code" = 0 ]
+
+      - name: Limpieza
+        if: always()
+        run: |
+          docker rm -f "$CI_WEB" "$CI_PG" >/dev/null 2>&1 || echo "sin contenedores para borrar"
+          docker network rm "$CI_NET" >/dev/null 2>&1 || echo "sin red para borrar"
