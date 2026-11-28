@@ -47,6 +47,8 @@ jobs:
     env:
       # Base local del runner, se destruye al terminar el job. Credenciales sin valor fuera del CI.
       TEST_DATABASE_URL: postgresql://federala_ci:federala_ci@127.0.0.1:5432/federala_ci?schema=public
+      # Evita que Prisma CLI consulte su servicio de versiones (checkpoint.prisma.io).
+      CHECKPOINT_DISABLE: '1'
 
     steps:
       - uses: actions/checkout@v7
@@ -59,13 +61,26 @@ jobs:
           cache: npm
           cache-dependency-path: Backend/package-lock.json
 
-      # El postinstall de @prisma/client genera el cliente en src/generated/prisma.
       - name: Instalar dependencias
         run: npm ci
 
+      # El postinstall de @prisma/client ya intenta generar el cliente, pero npm oculta su salida y
+      # un fallo ahí no corta la instalación. Este paso lo genera de forma visible y falla si no puede.
+      - name: Prisma generate
+        run: npx prisma generate
+
+      # validate no se conecta, pero el datasource exige DATABASE_URL y DIRECT_URL: usa la URL ficticia del runner.
+      - name: Prisma validate
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+          DIRECT_URL: ${{ env.TEST_DATABASE_URL }}
+        run: npx prisma validate
+
+      # App y tests, sobre el cliente generado en el paso anterior.
       - name: Typecheck
         run: npm run typecheck
 
+      # El script de build vuelve a correr prisma generate: es el contrato productivo y no se modifica.
       - name: Build
         run: npm run build
 
