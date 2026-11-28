@@ -3323,7 +3323,7 @@ La autora revisó el diff antes de commitear y está de acuerdo con las decision
 - `AI-DECISIONS.md`
 
 
-### AI-047 — Integración continua del backend con GitHub Actions
+### AI-049 — Integración continua con GitHub Actions: backend, frontend e imágenes Docker
 
 **Fecha:** 2026-11-26
 **Área:** CI/CD / Backend / Testing / Seguridad
@@ -3394,6 +3394,29 @@ Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, n
 - Al revisar los propios checks se corrigieron dos `[ cond ] && echo` que bajo `-e` no fallaban, y un `order by 1 collate "C"` inválido. Pruebas negativas con imágenes derivadas (root, `.env`, Prisma CLI, credenciales ADC): las cuatro detectadas.
 - Pendiente: la ejecución remota y la revisión humana. Publicación, WIF, escaneo de vulnerabilidades y despliegue corresponden a G5.4.
 
+#### Seguimiento B5 — 2026-11-28 (auditoría)
+
+- Título actualizado para reflejar el alcance real. Antes: "Integración continua del backend con GitHub Actions". El contenido anterior se conserva.
+- Revisión independiente de los tres workflows, con evidencia: `actionlint` 1.7.12 y ShellCheck 0.11.0 (imagen oficial `rhysd/actionlint`), revisión manual de los scripts, pruebas negativas y regresión completa. Correcciones:
+  - **P1, heredado de main:** `tests/integration/setup.ts` protegía la base con una lista de proveedores prohibidos. Aceptaba IPs de Cloud SQL, redes privadas, `?host=/cloudsql/...` y la base de desarrollo local, todas destinos donde los tests ejecutan `TRUNCATE`. Ahora se exige loopback, un nombre de base con `test`/`ci` y solo el parámetro `schema`, con 27 tests sin conexión.
+  - Actions fijadas por SHA, verificados en los repositorios oficiales: `actions/checkout` v7.0.1 y `actions/setup-node` v7.1.0, los mismos commits que el tag `v7`.
+  - Docker CI: hallazgo SC2034 de ShellCheck; smoke test con `PORT=8080` como Cloud Run (antes usaba el 3000 por defecto y no probaba el contrato); versión de Prisma CLI igual a la del cliente; migraciones de la imagen distintas de cero.
+  - Baseline ESLint: validación estricta del archivo (con un `count` inválido aceptaba errores nuevos), directivas sin regla clasificadas por severidad, comparación automática contra el baseline de la rama base (sin romper el PR que lo introduce) y 12 tests versionados.
+- La investigación de los timeouts de Linux no encontró defectos de los tests (5 corridas sin fallos, tests a más de 3 s del límite, sin handles abiertos ni presión de memoria). No se cambiaron timeouts ni workers.
+- Inventario de vulnerabilidades (`npm audit` y Trivy 0.76.2) clasificado en `ci-docker.md` y `ci-frontend.md`. Ninguna bloquea el PR.
+- Pendiente para B6: colisión de IDs con PRs abiertos (#381 usa AI-047, #382 usa AI-048), alcance del PR #373 (la revisión pedía aclarar que solo cubría el backend), ejecución remota y revisión humana.
+
+#### Seguimiento B6.1 — 2026-11-28
+
+- Numeración: esta entrada pasó a **AI-049**. Antes fue AI-039, que chocaba con la de Vertex AI, y AI-047, que chocaba con #381. AI-048 lo usa #382. AI-049 no aparece en main ni en los PRs abiertos al 2026-11-28. El contenido y los seguimientos B2 a B5 se conservan.
+- Alcance: la coordinación aprobó mantener en el PR #373 los tres workflows (backend, frontend y Docker), sin dividirlo. Título y descripción del PR se actualizan para la nueva revisión.
+- Riesgos residuales, sin aceptación formal del equipo todavía:
+  - **Antes de activar checks obligatorios y el CD (G5.4):** los filtros `paths` dejan los checks en Pending (opción B+C en `git-flow.md`); el commit integrado en `main` no se valida; escaneo de imágenes con política, base actualizada y npm fuera del runtime.
+  - **Antes de la exposición pública (G4):** evaluar el fix compatible de Vite y su cadena de build (servidor de desarrollo expuesto por compose).
+  - **Deuda posterior:** `effect` y `deepmerge-ts` del Prisma CLI (alternativas a Prisma 7 en `ci-docker.md`); `uuid` transitivo; imágenes por tag sin digest; protección del mecanismo de baseline por revisión humana (CODEOWNERS recomendado); hallazgos de Debian sin fix publicado (el CRITICAL de zlib está `will_not_fix` y su aplicabilidad a la app sigue sin evaluar).
+  - Los timeouts de Linux observados en B2 no se repitieron en 5 corridas de B5; queda observarlos en el runner.
+  - Ejecución remota de los tres workflows, pendiente.
+
 #### Evidencia / archivos relacionados
 
 - `.github/workflows/backend-ci.yml`
@@ -3404,6 +3427,7 @@ Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, n
 - `Backend/tests/unit/routes/reportes.resumen.routes.test.ts` (B2)
 - `.github/workflows/frontend-ci.yml`, `docs/development/ci-frontend.md`, `frontend/scripts/lint-baseline.js`, `frontend/eslint-baseline.json`, `frontend/package.json`, `frontend/README.md`, `CONTRIBUTING.md` (B3)
 - `.github/workflows/docker-ci.yml`, `docs/development/ci-docker.md` (B4)
+- `Backend/tests/integration/setup.ts`, `Backend/tests/integration/support/testDatabaseUrl.ts`, `Backend/tests/unit/integration-guard/testDatabaseUrl.test.ts`, `frontend/scripts/lint-baseline-lib.js`, `frontend/tests/lint-baseline.test.mjs` (B5)
 - `AI-DECISIONS.md`
 
 

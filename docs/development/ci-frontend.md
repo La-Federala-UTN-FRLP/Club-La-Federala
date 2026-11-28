@@ -14,6 +14,8 @@ Un único job en `ubuntu-24.04` con Node.js 24 (Vite 6 exige `>=22`), desde `fro
 |---|---|---|
 | Instalación reproducible | `npm ci` | Dependencias exactas de `frontend/package-lock.json`. |
 | ESLint sin errores nuevos | `npm run lint:baseline` | Ningún error de ESLint fuera de la deuda heredada (ver abajo). |
+| Baseline sin ampliaciones | `node scripts/lint-baseline.js --compare` contra el baseline de la rama base | El PR no agrega entradas ni aumenta cantidades del baseline. |
+| Tests del baseline | `npm run test:lint-baseline` | El mecanismo de comparación sigue rechazando lo que debe (12 tests). |
 | Tests de preparación | `npm run test:preparation` | Guard de Hosting, `firebase.json` y transporte HTTP con `fetch` simulado, sin red (9 tests). |
 | Build | `npm run build` | El build genérico documentado en CONTRIBUTING y README compila. |
 | Guard de Hosting sin URL | `npm run build:hosting`, sin `VITE_API_BASE_URL` | Tiene que fallar con el mensaje del guard: comprueba que `vite.config.js` sigue conectado a `config/hosting.js`. |
@@ -28,14 +30,18 @@ Se mantienen los dos builds. Usan el mismo compilador, pero validan contratos di
 
 - `frontend/eslint-baseline.json` lista los errores heredados por **archivo + regla + mensaje**, con su cantidad. No incluye la línea, así que editar otras partes del archivo no lo rompe.
 - `scripts/lint-baseline.js` corre ESLint con la configuración del proyecto y falla si alguna combinación archivo + regla + mensaje aparece más veces que en el baseline. Corregir un error heredado no habilita uno nuevo: `'useRef' is defined but never used` y `'b3Unused' is assigned a value but never used` son claves distintas aunque sean del mismo archivo y la misma regla.
-- Los errores fatales (parseo) nunca se aceptan, y una configuración de ESLint rota o un baseline inválido hacen fallar el paso.
-- Los warnings no bloquean, igual que en `npm run lint`.
+- Los errores fatales (parseo) nunca se aceptan, y una configuración de ESLint rota o un baseline inválido hacen fallar el paso. Un baseline es inválido si tiene entradas duplicadas, campos vacíos o cantidades que no son enteros positivos: así no puede aceptar errores por un `count` mal escrito.
+- Los warnings no bloquean, igual que en `npm run lint`. Los reportes del propio ESLint sin regla (por ejemplo, una directiva `eslint-disable` sin uso) se tratan según su severidad, no como errores fatales.
 - Si un PR corrige deuda, el CI pasa y avisa. `npm run lint:baseline -- --prune` quita del baseline lo corregido; nunca agrega entradas y se niega si hay errores nuevos.
-- Agregar entradas al baseline exige editar el JSON a mano: queda visible en el diff y requiere aprobación explícita en la revisión.
+- **Protección automática:** el CI compara el baseline del PR con el de la rama base (el primer padre del merge commit del PR) y falla si agrega una entrada o aumenta una cantidad. El PR que introduce el baseline no tiene contra qué compararse y el paso lo informa con un aviso.
+- **Revisión humana obligatoria:** un PR puede modificar `scripts/lint-baseline*.js`, `eslint.config.js` (desactivar reglas o ignorar archivos) o agregar comentarios `eslint-disable`. El CI corre el código del propio PR, así que esos cambios solo los detecta la revisión. Cualquier cambio en esos archivos o en `eslint-baseline.json` requiere aprobación explícita.
 
 No se usan las supresiones nativas de ESLint (`--suppress-all`): cuentan solo por archivo + regla, así que un error nuevo pasa si en el mismo archivo se corrige otro de la misma regla.
 
-Límite conocido: los mensajes genéricos (`Empty block statement.` de `no-empty`, `no-irregular-whitespace`) no distinguen ocurrencias. Dentro del mismo archivo, uno nuevo de esos se compensa con uno corregido del mismo tipo.
+Límites conocidos:
+
+- Los mensajes genéricos (`Empty block statement.` de `no-empty`, `no-irregular-whitespace`) no distinguen ocurrencias. Dentro del mismo archivo, uno nuevo de esos se compensa con uno corregido del mismo tipo.
+- Un archivo renombrado presenta sus errores heredados como nuevos: hay que corregirlos o justificar el cambio del baseline en la revisión.
 
 ## Build de Hosting sin servicios reales
 
@@ -62,6 +68,7 @@ Con Node.js 24, desde `frontend/`, sin `VITE_*` en el entorno:
 ```bash
 npm ci
 npm run lint:baseline
+npm run test:lint-baseline
 npm run test:preparation
 npm run build
 npm run build:hosting   # debe fallar: falta VITE_API_BASE_URL
@@ -76,12 +83,12 @@ rm -rf dist   # no dejar un artefacto con la API ficticia donde firebase.json lo
    - Windows, Node 24.13.0: `npm ci`; `lint:baseline` con 112 errores (igual al baseline) y 50 warnings; `test:preparation` 9 de 9; los dos builds; guard sin URL rechazado; bundle de Hosting con la URL ficticia y sin URLs de Cloud Run, Firebase ni `localhost:3000`.
    - Pruebas del baseline: acepta la deuda heredada y rechaza un error nuevo, un error nuevo con otro corregido (mismo archivo y regla, o archivos distintos) y un mensaje repetido. También rechaza un error de sintaxis, una configuración rota y un baseline inválido, y `--prune` no agrega entradas. Los cambios sintéticos se revirtieron.
    - Linux (`node:24-bookworm-slim`, checkout LF, `--network none` después de `npm ci`): los `run` extraídos del workflow pasaron todos.
+   - B5: tests versionados del mecanismo (`tests/lint-baseline.test.mjs`); comparación con la rama base; validación estricta del baseline; directivas sin regla clasificadas por severidad. Con los archivos de #381 (PR abierto que modifica Reportes) superpuestos, el baseline sigue pasando: 112 errores en 222 archivos.
 2. **Ejecución remota en GitHub Actions:** pendiente. Recién con esa corrida en el PR se puede afirmar que el workflow pasa en GitHub.
 
 ## Riesgos y limitaciones
 
 - Los tests de preparación no cubren componentes ni navegación: el frontend no tiene una suite general.
-- `npm ci` reporta 15 vulnerabilidades (11 high, entre ellas `vite` y `rollup`), sin corregir en este alcance.
+- `npm audit` reporta 15 vulnerabilidades (11 high, entre ellas `vite` y `rollup`), todas en dependencias de desarrollo y build. Las dependencias de producción no tienen ninguna (`npm audit --omit=dev`). Hay fix compatible, pero no forma parte del CI y queda pendiente para un PR aparte, sin decisión del equipo todavía. No llegan al bundle de Hosting, pero sí afectan al servidor de desarrollo de Vite, que `docker-compose.yml` expone en `0.0.0.0`.
 - El bundle principal supera los 500 kB (aviso de Vite): code splitting fuera de alcance.
-- Las actions se fijan por major (`@v7`), no por SHA.
-- El filtro `paths` va a chocar con los required checks si se activan más adelante.
+- El filtro `paths` y los required checks: ver [validaciones y CI](git-flow.md#validaciones-y-ci).

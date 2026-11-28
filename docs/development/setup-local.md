@@ -103,7 +103,7 @@ El build del backend genera Prisma Client (`prisma generate` no requiere `DATABA
 
 ```bash
 cd Backend && npm run build && npm test
-cd frontend && npm run build && npm run lint
+cd frontend && npm run build && npm run lint:baseline
 ```
 
 ## Tests de integración (PostgreSQL real)
@@ -117,7 +117,7 @@ DATABASE_URL="$TEST_DATABASE_URL" DIRECT_URL="$TEST_DATABASE_URL" npx prisma mig
 npm run test:integration
 ```
 
-Los tests vacían la base en cada caso: nunca apuntar `TEST_DATABASE_URL` a una base con datos reales.
+Los tests vacían la base en cada caso: nunca apuntar `TEST_DATABASE_URL` a una base con datos reales. Por eso `tests/integration/setup.ts` solo acepta una PostgreSQL de loopback (`localhost`, `127.0.0.1`, `[::1]`) con `test` o `ci` como palabra en el nombre de la base y sin otros parámetros que `schema`. Rechaza cualquier otra URL antes de conectarse (detalle en [CI del backend](ci-backend.md#contrato-de-test_database_url)).
 
 Los PRs que tocan `Backend/` corren esta misma secuencia en GitHub Actions: ver [CI del backend](ci-backend.md).
 
