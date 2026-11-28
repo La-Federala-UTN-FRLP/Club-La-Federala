@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "lint:baseline": "node scripts/lint-baseline.js",
     "test:preparation": "node --test tests/preparation.test.mjs",
+    "test:lint-baseline": "node --test tests/lint-baseline.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

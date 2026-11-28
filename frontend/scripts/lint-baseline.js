@@ -4,73 +4,53 @@
 // Se comparan cantidades por esa clave: un error nuevo no se compensa arreglando otro distinto.
 // Los warnings no bloquean, igual que en `npm run lint`. Documentación: docs/development/ci-frontend.md
 //
-//   node scripts/lint-baseline.js           compara contra el baseline (CI)
-//   node scripts/lint-baseline.js --prune   quita del baseline lo que ya se corrigió; nunca agrega
-//   node scripts/lint-baseline.js --init    crea el baseline si no existe
+//   node scripts/lint-baseline.js                    compara ESLint contra el baseline (CI)
+//   node scripts/lint-baseline.js --prune            quita del baseline lo que ya se corrigió; nunca agrega
+//   node scripts/lint-baseline.js --init             crea el baseline si no existe
+//   node scripts/lint-baseline.js --compare <base>   falla si el baseline acepta más que <base> (el de main)
 import { readFile, writeFile, access } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { ESLint } from 'eslint';
+import { baselineIncreases, collect, countFixed, findNew, parseBaseline, toBaseline } from './lint-baseline-lib.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const baselinePath = path.join(root, 'eslint-baseline.json');
-const mode = process.argv[2] ?? 'check';
+const [mode = 'check', modeArg] = process.argv.slice(2);
 const inGitHub = process.env.GITHUB_ACTIONS === 'true';
 
-const keyOf = (e) => `${e.file}\u0000${e.rule}\u0000${e.message}`;
-
-async function lint() {
-  const eslint = new ESLint({ cwd: root });
-  const results = await eslint.lintFiles(['.']);
-  const errors = [];
-  const fatal = [];
-  let warnings = 0;
-  for (const result of results) {
-    const file = path.relative(root, result.filePath).split(path.sep).join('/');
-    for (const m of result.messages) {
-      if (m.fatal || !m.ruleId) fatal.push({ file, line: m.line, column: m.column, message: m.message });
-      else if (m.severity === 2) errors.push({ file, rule: m.ruleId, message: m.message, line: m.line, column: m.column });
-      else warnings++;
-    }
-  }
-  return { errors, fatal, warnings, files: results.length };
-}
-
-function countByKey(entries, weight = () => 1) {
-  const counts = new Map();
-  for (const e of entries) counts.set(keyOf(e), (counts.get(keyOf(e)) ?? 0) + weight(e));
-  return counts;
-}
-
-function toBaseline(errors) {
-  const counts = countByKey(errors);
-  const entries = [...counts].map(([key, count]) => {
-    const [file, rule, message] = key.split('\u0000');
-    return { file, rule, message, count };
-  });
-  entries.sort((a, b) => a.file.localeCompare(b.file) || a.rule.localeCompare(b.rule) || a.message.localeCompare(b.message));
-  return {
-    description: 'Errores de ESLint heredados de main. Agregar entradas requiere revisión explícita en el PR. Ver docs/development/ci-frontend.md.',
-    errors: entries,
-  };
-}
-
-async function readBaseline() {
-  const data = JSON.parse(await readFile(baselinePath, 'utf8'));
-  if (!Array.isArray(data.errors)) throw new Error('eslint-baseline.json no tiene la lista "errors".');
-  return data.errors;
-}
-
+const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'));
 const writeBaseline = (errors) => writeFile(baselinePath, `${JSON.stringify(toBaseline(errors), null, 2)}\n`);
 
+async function compare(baseFile) {
+  if (!baseFile) throw new Error('--compare requiere la ruta del baseline de la rama base.');
+  const increases = baselineIncreases(parseBaseline(await readJson(baseFile)), parseBaseline(await readJson(baselinePath)));
+  if (increases.length) {
+    console.error('El baseline del PR acepta errores que el de la rama base no acepta:');
+    for (const i of increases) {
+      console.error(`  ${i.file}  ${i.rule}  ${i.message}  (${i.base} → ${i.head})`);
+      if (inGitHub) console.log(`::error file=frontend/eslint-baseline.json,title=Baseline ampliado::${i.file} ${i.rule}: ${i.base} → ${i.head}`);
+    }
+    console.error('\nCorregir los errores en el código en lugar de agregarlos al baseline.');
+    process.exitCode = 1;
+    return;
+  }
+  console.log('El baseline no acepta errores nuevos respecto de la rama base.');
+}
+
 async function main() {
-  if (!['check', '--init', '--prune'].includes(mode)) throw new Error(`Opción desconocida: ${mode}`);
-  const { errors, fatal, warnings, files } = await lint();
+  if (!['check', '--init', '--prune', '--compare'].includes(mode)) throw new Error(`Opción desconocida: ${mode}`);
+  if (mode === '--compare') return compare(modeArg);
+
+  // Import diferido: --compare no necesita ESLint.
+  const { ESLint } = await import('eslint');
+  const eslint = new ESLint({ cwd: root });
+  const results = await eslint.lintFiles(['.']);
+  const { errors, fatal, warnings } = collect(results, root);
 
   if (fatal.length) {
     for (const f of fatal) {
-      console.error(`${f.file}:${f.line ?? 0}:${f.column ?? 0}  error de parseo o configuración: ${f.message}`);
+      console.error(`${f.file}:${f.line ?? 0}:${f.column ?? 0}  error de parseo: ${f.message}`);
       if (inGitHub) console.log(`::error file=frontend/${f.file},line=${f.line ?? 1}::${f.message}`);
     }
     console.error(`\n${fatal.length} error(es) fatales de ESLint: no se aceptan por baseline.`);
@@ -90,21 +70,14 @@ async function main() {
     return;
   }
 
-  const baseline = await readBaseline();
-  const allowed = countByKey(baseline, (e) => e.count);
-  const current = countByKey(errors);
-
-  const newKeys = [...current].filter(([key, count]) => count > (allowed.get(key) ?? 0));
-  const fixed = [...allowed].reduce((sum, [key, count]) => sum + Math.max(0, count - (current.get(key) ?? 0)), 0);
+  const allowed = parseBaseline(await readJson(baselinePath));
   const baselineTotal = [...allowed.values()].reduce((a, b) => a + b, 0);
+  console.log(`ESLint: ${results.length} archivos, ${errors.length} errores (baseline: ${baselineTotal}), ${warnings} warnings (no bloquean).`);
 
-  console.log(`ESLint: ${files} archivos, ${errors.length} errores (baseline: ${baselineTotal}), ${warnings} warnings (no bloquean).`);
-
-  if (newKeys.length) {
+  const added = findNew(errors, allowed);
+  if (added.length) {
     console.error('\nErrores nuevos respecto del baseline:');
-    for (const [key, count] of newKeys) {
-      const extra = count - (allowed.get(key) ?? 0);
-      const occurrences = errors.filter((e) => keyOf(e) === key);
+    for (const { extra, occurrences } of added) {
       const [e] = occurrences;
       const lines = occurrences.map((o) => `${o.line}:${o.column}`).join(', ');
       console.error(`  ${e.file}  ${e.rule}  ${e.message}  (+${extra}; aparece en ${lines})`);
@@ -121,11 +94,12 @@ async function main() {
     return;
   }
 
+  const fixed = countFixed(errors, allowed);
   if (fixed) console.log(`${fixed} error(es) del baseline ya no aparecen: reducirlo con \`npm run lint:baseline -- --prune\`.`);
   console.log('Sin errores nuevos de ESLint.');
 }
 
 main().catch((err) => {
-  console.error(err);
+  console.error(err instanceof Error ? `${err.name}: ${err.message}` : err);
   process.exitCode = 2;
 });
