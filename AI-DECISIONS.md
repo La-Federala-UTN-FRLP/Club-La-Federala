@@ -3386,6 +3386,14 @@ Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, n
 - Validación local: Windows y Linux (`--network none` después de `npm ci`, checkout LF). Los `run` del workflow pasaron todos, `test:preparation` dio 9 de 9 y un `.env.local` plantado no llegó al bundle de Hosting. Se borró el `frontend/dist` local para no dejar un artefacto publicable con la API ficticia. Ese `dist` era preexistente y estaba ignorado por Git, así que se reemplazó al hacer el primer build.
 - Pendiente: la ejecución remota y la revisión humana del mecanismo de baseline.
 
+#### Seguimiento B4 — 2026-11-28
+
+- Se agregó `Docker CI` (`.github/workflows/docker-ci.yml`) para el criterio "build backend y Docker" de #291. Construye los targets reales de `Backend/Dockerfile`: `runtime` (servicio web y Job de vencimientos, que reutiliza la imagen con otro comando) y `migrate`. Usa `--platform linux/amd64`, la plataforma de las imágenes de staging, con el Docker del runner, sin actions extra, sin login, sin push y sin OIDC.
+- Valida metadatos (usuario `node`, CMD, sin ENV sensibles, sin las URLs dummy del build en el historial) y contenido: Node 24, cliente Prisma, sin Prisma CLI en runtime según AI-023, mismas migraciones que el repositorio y sin archivos sensibles por nombre. Las migraciones se aplican con la imagen sobre PostgreSQL 17 en una red `--internal`, con reejecución sin pendientes ni duplicados. El Job corre con la imagen runtime contra esa base. El servidor arranca con `--network none` y configuración de producción ficticia, y se comprueban `/health` y el cierre con SIGTERM. Limpieza con `if: always()`.
+- No se modificó el Dockerfile: no se encontró ningún defecto contra el contrato vigente. Las imágenes miden 167,5 MB (runtime) y 211,0 MB (migrate); el build en frío local tarda 263 s y 150 s.
+- Al revisar los propios checks se corrigieron dos `[ cond ] && echo` que bajo `-e` no fallaban, y un `order by 1 collate "C"` inválido. Pruebas negativas con imágenes derivadas (root, `.env`, Prisma CLI, credenciales ADC): las cuatro detectadas.
+- Pendiente: la ejecución remota y la revisión humana. Publicación, WIF, escaneo de vulnerabilidades y despliegue corresponden a G5.4.
+
 #### Evidencia / archivos relacionados
 
 - `.github/workflows/backend-ci.yml`
@@ -3395,6 +3403,7 @@ Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, n
 - `docs/00-introduccion.md`
 - `Backend/tests/unit/routes/reportes.resumen.routes.test.ts` (B2)
 - `.github/workflows/frontend-ci.yml`, `docs/development/ci-frontend.md`, `frontend/scripts/lint-baseline.js`, `frontend/eslint-baseline.json`, `frontend/package.json`, `frontend/README.md`, `CONTRIBUTING.md` (B3)
+- `.github/workflows/docker-ci.yml`, `docs/development/ci-docker.md` (B4)
 - `AI-DECISIONS.md`
 
 

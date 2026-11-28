@@ -111,6 +111,8 @@ Los PRs que tocan `Backend/` ejecutan el workflow **Backend CI** (typecheck, bui
 
 Los PRs que tocan `frontend/` o `firebase.json` ejecutan **Frontend CI**: ESLint sin errores nuevos respecto del baseline heredado, tests de preparación, build y build de Hosting con una API ficticia. Tampoco es obligatorio todavía. Ver [CI del frontend](ci-frontend.md).
 
+Los PRs que cambian entradas del build Docker del backend (`Dockerfile`, dependencias, `prisma/` o `src/`) ejecutan **Docker CI**: construyen las imágenes `runtime` y `migrate` para `linux/amd64` sin publicarlas, aplican las migraciones con la imagen sobre PostgreSQL 17 descartable y arrancan el servidor sin red. No es obligatorio todavía. Ver [CI de imágenes Docker](ci-docker.md).
+
 ## Experimentos
 
 `experiment/*` es excepcional y temporal. Sirve para probar una hipótesis técnica sin afirmar que sea arquitectura final. Ejemplo: `experiment/cloud-run-poc`.
