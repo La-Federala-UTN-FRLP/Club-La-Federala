@@ -3707,6 +3707,64 @@ Pendiente de revisión humana. Mientras las excepciones de `.github/trivy/except
 - `docs/cloud/g5/despliegue-continuo.md`, `docs/development/ci-{backend,frontend,docker}.md`, `docs/00-introduccion.md`
 - `AI-DECISIONS.md`
 
+### AI-052 — Recuperación de staging y consolidación final de G5
+
+**Fecha:** 2026-11-29
+**Área:** Cloud / Recuperación / Documentación
+**Herramientas:** Claude Code (VS Code) + Google Cloud CLI y API de GitHub (solo lectura)
+
+#### Problema
+
+#285 (backup y restore básico), #287 (recuperación de Cloud Storage) y #292 (rollback) necesitaban evidencia y un procedimiento escrito. Las pruebas operativas (restauración de Cloud SQL en una instancia temporal, recuperación de un objeto de GCS por generación y primera ejecución del CD) las hizo la persona responsable. Faltaba documentarlas sin exagerar su alcance, verificar la limpieza y cerrar G5 con una matriz que separe lo implementado de lo validado y de lo pendiente de aceptación.
+
+#### Prompt / intención
+
+Crear `docs/cloud/g5/recuperacion.md` (arquitectura de recuperación, evidencias, RPO/RTO medidos, runbook y matriz final de G5) y actualizar la documentación de CD, observabilidad, el índice y este registro. Solo lecturas en GCP y GitHub, sin modificar código, workflows ni infraestructura, sin nuevas pruebas, sin rollback sobre recursos activos y sin operaciones de Git.
+
+#### Propuesta generada por IA
+
+- **Documento de recuperación** con:
+  - la configuración real de backups (7 retenidos, sin PITR) y de Soft Delete de GCS (7 días);
+  - las revisiones de Cloud Run, digests de Jobs y versiones de Hosting disponibles para volver atrás;
+  - los tiempos medidos como mediciones de una prueba, no como SLA. Restauración 361.77 s, aprovisionamiento 224.96 s, total 586.74 s, GCS 10.29 s. No se midió el RTO completo del sistema;
+  - un runbook de 11 pasos. La verificación de integridad lógica posterior a la restauración queda pendiente.
+- **Correcciones encontradas al verificar:**
+  - la revisión `00002-rsq` muestra el digest `a6ed963f`, mientras que el valor de referencia era `81324d48`. En Artifact Registry, `81324d48` es un índice OCI que contiene `a6ed963f` (linux/amd64) y una atestación: es la misma imagen;
+  - el hash de verificación del runbook pasó de `gcloud storage hash` a `cp` más `sha256sum`, para comparar el mismo SHA-256 registrado en la evidencia.
+- **Compatibilidad del rollback:** no hay migraciones agregadas desde los commits de las imágenes anteriores, así que volver a `00002-rsq` no requiere revertir el esquema. Esa revisión no tiene el logger estructurado ni `GOOGLE_CLOUD_PROJECT`.
+- **Observabilidad:** el logger quedó desplegado en `00005-ney` y Cloud Logging devolvió registros estructurados con `requestId`. No se verificó la coincidencia exacta de los dos request IDs observados con esos registros ni la correlación con Cloud Trace.
+- **Matriz final de G5:** columnas Implementado / Validado localmente / Validado remotamente / Pendiente de aceptación. Los pendientes integrales pasan a G4 y G6.
+
+#### Validación humana
+
+- La restauración de Cloud SQL, la recuperación de GCS y la primera ejecución del CD las ejecutó y registró la persona responsable.
+- Pendiente: revisión del PR y aceptación académica de G5.
+
+Validaciones que ejecutó la IA (solo lectura, 29/11/2026):
+
+- La instancia temporal `federala-restore-test-20261129` ya no existe; solo queda `federala-staging-db`.
+- Estado de Cloud Run, Jobs y Hosting; corridas de CD 46273885379 (preflight) y 46274101516 (deploy).
+- Environment `staging`: existe con revisores y política de rama, pero **Prevent self-review está desactivado**.
+- Issues relacionados por título y criterios: #285, #287, #292, #316 y la épica #268.
+- `git diff --check` y revisión de enlaces y anchors de los documentos modificados.
+
+#### Decisión adoptada
+
+G5 queda implementado y con validación operativa en staging. La aceptación integral queda pendiente. Entre lo que falta:
+
+- activar Prevent self-review;
+- ejecutar un rollback real;
+- verificar la integridad lógica de una restauración;
+- confirmar la correlación con Cloud Trace;
+- probar el disparo individual de las alertas;
+- uptime check y monitoreo de disponibilidad (G4).
+
+#### Evidencia / archivos relacionados
+
+- `docs/cloud/g5/recuperacion.md` (nuevo)
+- `docs/cloud/g5/despliegue-continuo.md`, `docs/cloud/g5/observabilidad-finops.md`, `docs/00-introduccion.md`
+- `AI-DECISIONS.md`
+
 
 
 ## Plantilla para entradas nuevas

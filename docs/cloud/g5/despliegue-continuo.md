@@ -2,7 +2,7 @@
 
 Issue: #292 (CL-11). Workflow: [`.github/workflows/staging-cd.yml`](../../../.github/workflows/staging-cd.yml). Scripts: [`.github/scripts/cd/`](../../../.github/scripts/cd/).
 
-Estado: **implementado y probado localmente; sin ejecución real todavía**. Este documento no registra ningún despliegue hecho por el workflow.
+Estado: **implementado y validado en staging**. PR #384 fusionado el 29/11/2026, con preflight y deploy reales exitosos (ver [Validación operativa](#validación-operativa-29112026)). El rollback está disponible como procedimiento, pero no se ejecutó.
 
 ## Arquitectura
 
@@ -288,13 +288,14 @@ gcloud run jobs update federala-staging-migrate --project=$P --region=$R --image
 npx firebase-tools@15.37.0 hosting:clone la-federala-staging-utn:@<version-anterior> la-federala-staging-utn:live --project $P
 ```
 
-Valores al 2026-11-29, antes del primer despliegue del CD:
+Valores previos al primer despliegue del CD (29/11/2026), que son el destino de un rollback hoy:
 
-- revisión `federala-staging-api-00002-rsq`;
-- API `api@sha256:81324d48…`;
+- revisión `federala-staging-api-00002-rsq`. Su imagen es el manifiesto `linux/amd64` `api@sha256:a6ed963f…`, dentro del índice OCI `api@sha256:81324d48…` publicado en G4: es la misma imagen;
 - migrate `migrate@sha256:bfefaeff…`;
 - expirations `api@sha256:632756ac…`;
 - Hosting versión `312691564072d9f7`.
+
+**El rollback no se ejecutó.** El procedimiento detallado está en [recuperacion.md](recuperacion.md#runbook). No hay migraciones entre los commits de las imágenes anteriores y `0228d6a`, así que hoy volver a `00002-rsq` es compatible con el esquema.
 
 ## Ejecución
 
@@ -331,13 +332,61 @@ Valores al 2026-11-29, antes del primer despliegue del CD:
   - Docker CI completo sobre imágenes reconstruidas;
   - Trivy: migrate pasa de 3 a 0 bloqueantes.
 - **Docker real:** el paso de exportación y la verificación de `scan` aceptan los archivos íntegros y rechazan un `migrate.tar` alterado. La imagen cargada desde el artefacto tiene el ID validado.
-- **No se ejecutó en GitHub ni contra GCP:** WIF real, publicación, migraciones, despliegue y smoke reales quedan para la primera ejecución.
+## Validación operativa (29/11/2026)
+
+**CI del PR #384** (head `4a07172`, fusionado como `0228d6a` el 29/11/2026 a las 14:21 UTC), las tres en *success*:
+
+- [Backend CI 46269836128](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/46269836128)
+- [Frontend CI 46269836133](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/46269836133)
+- [Docker CI 46269836111](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/46269836111)
+
+**Staging CD sobre `0228d6afc6e15515aa5ba5799c347ec347262e71`:**
+
+| Ejecución | Resultado | Duración |
+|---|---|---|
+| [preflight 46273885379](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/46273885379) | success: autenticación WIF real y operaciones mutantes omitidas | 1 min 10 s (14:37:51 → 14:39:01 UTC) |
+| [deploy 46274101516](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/46274101516) | success | 14:40:14 → 14:49:05 UTC |
+
+Jobs del deploy, todos en *success*:
+
+| Job | Duración |
+|---|---|
+| Origen permitido | 15 s |
+| Frontend CI | 31 s |
+| Backend CI | 68 s |
+| Docker CI | 89 s |
+| Build de Hosting | 22 s |
+| Trivy | 32 s |
+| Preflight | 28 s |
+| Publicar imágenes (environment `staging`) | 108 s |
+| Migraciones | 58 s |
+| API | 61 s |
+| Job de vencimientos | 25 s |
+| Firebase Hosting | 37 s |
+| Resumen | 7 s |
+
+**Estado desplegado**, comprobado de forma independiente con `gcloud` y la API de Hosting (solo lectura):
+
+- **API:** revisión `federala-staging-api-00005-ney` con el 100 % del tráfico, sin tag `candidate` residual, con `GOOGLE_CLOUD_PROJECT` configurada.
+- **Digests:**
+  - runtime `api@sha256:2549da0452fb006eeb7c84e284832e23d6aef0b1f1fe84adacab73517df059ef`, usado por la API **y** el Job de vencimientos;
+  - migrate `migrate@sha256:a93e36c8f4b3f795e7d2349fd066efb213eac4d6bfcfbe46e957acf4b2137803`.
+
+  Las dos imágenes llevan el SHA completo del commit como tag.
+- **Migraciones:** ejecución `federala-staging-migrate-k7m2k` (29/11/2026, terminó 14:46:20 UTC), 1 de 1 tareas exitosa, lanzada por la identidad deployer.
+- **Hosting:** versión `fabe54c6d4015de3` publicada a las 14:48:46 UTC, con el mensaje `CD 0228d6afc6e1 run 46274101516`. La anterior es `312691564072d9f7`.
+- **Smoke tests independientes:** `/health` 200 con `{"status":"ok"}`; `/api/lotes` sin JWT 401; `X-Request-Id` presente; Firebase Hosting 200.
+
+**Environment `staging`:** existe, con política de ramas y 5 revisores requeridos. *Prevent self-review* está **desactivado**, contra lo recomendado en [Contrato del workflow](#contrato-del-workflow). Queda como configuración pendiente.
+
+**Rollback:** procedimiento disponible y documentado; **no ejecutado**.
 
 ## Limitaciones y pendientes
 
 - **Vulnerabilidades:** sin bloqueantes ni excepciones. Quedan los hallazgos residuales que no bloquean (ver [Política de escaneo](#política-de-escaneo)) y los overrides de Prisma, hasta que una versión compatible traiga las dependencias corregidas. `deepmerge-ts` 8 cambia el merge de `Map`, lo que importaría solo si se agrega un `prisma.config.*`.
-- **Primera ejecución real:** confirmar la federación (modo `preflight`), los permisos de lectura de ejecuciones y revisiones, y `firebase deploy` con ADC federadas.
-- **Environment `staging`:** crearlo antes del primer `deploy`. Si no existe, GitHub lo crea sin revisores.
+- **Primera ejecución real:** confirmó la federación, los permisos de lectura de ejecuciones y revisiones, y `firebase deploy` con ADC federadas.
+- **Environment `staging`:** activar *Prevent self-review*.
+- **Rollback:** ejecutar una vez el procedimiento sobre staging para medir su tiempo real (no forma parte de G5.5).
 - Las migraciones destructivas requieren aprobación por archivo. El detector por patrones es una protección adicional: no demuestra compatibilidad ni reemplaza la revisión del SQL.
 - **Sin rollback automático:** el CD no revierte tráfico, imágenes ni Hosting por sí solo, solo deja los comandos. La base de datos no se revierte. La prueba integral de recuperación es G5.5.
 - Las imágenes base (`node:24-bookworm-slim`, `postgres:17-alpine`) van por tag. La base de vulnerabilidades de Trivy cambia a diario, así que un CD puede bloquearse por un hallazgo nuevo sin cambios de código.
@@ -354,5 +403,5 @@ Valores al 2026-11-29, antes del primer despliegue del CD:
 | Despliegue de web, Job y frontend | Implementado |
 | Producción no se despliega automáticamente | Cumplido |
 | Sin claves JSON | Cumplido |
-| Smoke tests y rollback | Implementados y documentados |
-| Evidencia: ejecución, revisión desplegada y digest | **Pendiente** de la primera ejecución real |
+| Smoke tests y rollback | Smoke ejecutados en el deploy real; rollback documentado, no ejecutado |
+| Evidencia: ejecución, revisión desplegada y digest | Cumplido: [deploy 46274101516](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/46274101516), revisión `00005-ney`, digests registrados |
