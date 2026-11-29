@@ -53,9 +53,12 @@ Frontend (si el cambio lo toca):
 
 ```bash
 cd frontend
-npm run lint
+npm run lint:baseline
+npm run test:preparation
 npm run build
 ```
+
+`npm run lint:baseline` falla solo con errores de ESLint nuevos respecto de la deuda heredada; `npm run lint` muestra todos los hallazgos. Ver [CI del frontend](docs/development/ci-frontend.md).
 
 Para cambios exclusivamente documentales, revisar enlaces Markdown, coherencia con el comportamiento vigente y la estructura de los documentos afectados.
 

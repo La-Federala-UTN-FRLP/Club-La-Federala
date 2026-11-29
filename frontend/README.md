@@ -10,7 +10,8 @@ El foco del front es: **tablero reutilizable**, **barra de filtros reutilizable*
 - **Cómo ejecutar los tests**
   1. Instalá las dependencias (`npm ci`).
   2. Corré `npm run test:preparation` para configuración de Hosting y transporte HTTP con fetch simulado, sin red.
-  3. Corré `npm run lint` y `npm run build`. No existe un script `npm test` ni una suite general de componentes en este checkout.
+  3. Corré `npm run lint:baseline` y `npm run build`. `lint:baseline` falla solo con errores de ESLint nuevos respecto de la deuda heredada en `eslint-baseline.json`; `npm run lint` muestra todos los hallazgos. No existe un script `npm test` ni una suite general de componentes en este checkout.
+  4. Los PRs que tocan el frontend corren estas validaciones en GitHub Actions: ver [CI del frontend](../docs/development/ci-frontend.md).
 
 - **Alcance de la suite de preparación**
   - Guard de build Hosting, sitio verificado, directorio estático y configuración de fallback SPA; no navegación real en Hosting.

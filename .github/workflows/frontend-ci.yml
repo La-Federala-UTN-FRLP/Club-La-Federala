@@ -1,0 +1,98 @@
+# CI del frontend: valida cada PR hacia main sin desplegar ni llamar servicios reales.
+# No publica en Firebase, no accede a GCP y no usa secretos. Documentación: docs/development/ci-frontend.md
+name: Frontend CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      # Los tests de preparación verifican la configuración de Hosting.
+      - 'firebase.json'
+      - '.github/workflows/frontend-ci.yml'
+
+permissions:
+  contents: read
+
+# Un push nuevo al mismo PR cancela la ejecución anterior. Grupo independiente del Backend CI.
+concurrency:
+  group: frontend-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (lint, tests, build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: frontend
+
+    env:
+      # API ficticia para el build de Hosting: el dominio .invalid nunca resuelve (RFC 6761).
+      # No es la URL de staging y no se usa para llamar a nada.
+      HOSTING_TEST_API_BASE_URL: https://api.example.invalid/api
+
+    steps:
+      # Actions fijadas por SHA del repositorio oficial; el comentario indica la release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # El merge commit del PR y su primer padre (la rama base), para comparar el baseline.
+          fetch-depth: 2
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      # El lint global arrastra deuda heredada: falla solo si aparecen errores que no están en eslint-baseline.json.
+      - name: ESLint (sin errores nuevos)
+        run: npm run lint:baseline
+
+      # Un PR no puede ampliar el baseline para aceptar errores nuevos. Si la rama base todavía no
+      # tiene baseline (el PR que lo introduce), no hay contra qué comparar.
+      - name: Baseline sin ampliaciones respecto de la rama base
+        run: |
+          git rev-parse --verify --quiet HEAD^2 >/dev/null || { echo "::error::se esperaba el merge commit del PR"; exit 1; }
+          if git cat-file -e HEAD^1:frontend/eslint-baseline.json 2>/dev/null; then
+            git show HEAD^1:frontend/eslint-baseline.json > "$RUNNER_TEMP/eslint-baseline.base.json"
+            node scripts/lint-baseline.js --compare "$RUNNER_TEMP/eslint-baseline.base.json"
+          else
+            echo "::notice::La rama base no tiene frontend/eslint-baseline.json: este PR lo introduce."
+          fi
+
+      - name: Tests del baseline de ESLint
+        run: npm run test:lint-baseline
+
+      # Guard de Hosting, firebase.json y transporte HTTP con fetch simulado, sin red.
+      - name: Tests de preparación
+        run: npm run test:preparation
+
+      - name: Build
+        run: npm run build
+
+      # El guard debe rechazar el build de Hosting cuando falta la URL de la API.
+      - name: Guard de Hosting sin URL
+        run: |
+          if out=$(npm run build:hosting 2>&1); then
+            echo "$out"
+            echo "::error::build:hosting compiló sin VITE_API_BASE_URL"
+            exit 1
+          fi
+          echo "$out" | grep -F "Hosting requiere VITE_API_BASE_URL"
+
+      - name: Build de Hosting (API ficticia)
+        env:
+          VITE_API_BASE_URL: ${{ env.HOSTING_TEST_API_BASE_URL }}
+        run: npm run build:hosting
+
+      - name: Verificar artefacto de Hosting
+        run: |
+          grep -rqF "$HOSTING_TEST_API_BASE_URL" dist/assets
+          test -f dist/index.html

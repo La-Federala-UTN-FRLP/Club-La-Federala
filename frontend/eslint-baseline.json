@@ -1,0 +1,629 @@
+{
+  "description": "Errores de ESLint heredados de main. Agregar entradas requiere revisión explícita en el PR. Ver docs/development/ci-frontend.md.",
+  "errors": [
+    {
+      "file": "src/components/Can.jsx",
+      "rule": "react-hooks/rules-of-hooks",
+      "message": "React Hook \"useAuth\" is called conditionally. React Hooks must be called in the exact same order in every component render.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Inmobiliarias/InmobiliariaVerCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'fmtMoney' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Lotes/LoteCrearCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'normNum' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Lotes/LoteCrearCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'success' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Lotes/LoteEditarCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'fracciones' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Lotes/LoteEditarCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'loadingFracciones' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Lotes/LoteEditarCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'setFracciones' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Lotes/LoteEditarCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'setLoadingFracciones' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Lotes/LoteEditarCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'success' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Lotes/LoteEditarCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'useRef' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Lotes/LoteVerCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'fmtMeters' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Lotes/PersonaSearchSelect.jsx",
+      "rule": "no-unused-vars",
+      "message": "'required' is assigned a value but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Lotes/PromocionCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'precioPromocional' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaCrearCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'e' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaCrearCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'err' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaCrearCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'isDuplicateError' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaCrearCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'useRef' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaDesactivarDialog.jsx",
+      "rule": "no-unused-vars",
+      "message": "'loadingDetalle' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaEditarCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'loading' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaEditarCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'useRef' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaEliminarDefinitivoDialog.jsx",
+      "rule": "no-unused-vars",
+      "message": "'loadingDetalle' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaGrupoFamiliarCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'miembro' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaGrupoFamiliarCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'useRef' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaReactivarDialog.jsx",
+      "rule": "no-unused-vars",
+      "message": "'loadingDetalle' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaVerCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'idx' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaVerCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'openEditar' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Personas/PersonaVerCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'setOpenEditar' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Prioridades/PrioridadCrearCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'useRef' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Prioridades/PrioridadEditarCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'puedeEditar' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Cards/Prioridades/PrioridadVerCard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'safe' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/FilterBarBase.jsx",
+      "rule": "no-unused-vars",
+      "message": "'useDebouncedEffect' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/FilterBarInmobiliarias.jsx",
+      "rule": "no-unused-vars",
+      "message": "'q' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/FilterBarLotes.jsx",
+      "rule": "no-unused-vars",
+      "message": "'catalogs' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/FilterBarPersonas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'clienteDe' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/FilterBarPersonas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'estado' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/FilterBarPersonas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'visibilidad' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/FilterBarPrioridades.jsx",
+      "rule": "no-unused-vars",
+      "message": "'q' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/FilterBarReservas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'q' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/FilterBarVentas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'q' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/FilterBarVentas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'userRole' is assigned a value but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/hooks/useDebouncedEffect.js",
+      "rule": "no-unused-vars",
+      "message": "'first' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/utils/inmobiliariasChips.js",
+      "rule": "no-unused-vars",
+      "message": "'catalogs' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/FilterBar/utils/personasChips.js",
+      "rule": "no-unused-vars",
+      "message": "'error' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Layout.jsx",
+      "rule": "no-unused-vars",
+      "message": "'abrirModalCrear' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Layout.jsx",
+      "rule": "no-unused-vars",
+      "message": "'handleApplyPromotion' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Layout.jsx",
+      "rule": "no-unused-vars",
+      "message": "'handleClearFilters' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/LotInfo.jsx",
+      "rule": "no-irregular-whitespace",
+      "message": "Irregular whitespace not allowed.",
+      "count": 1
+    },
+    {
+      "file": "src/components/LotInfo.jsx",
+      "rule": "no-unused-vars",
+      "message": "'useOutletContext' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/LotInfo.jsx",
+      "rule": "no-unused-vars",
+      "message": "'useState' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Mapa/LoteSidePanel.jsx",
+      "rule": "no-unused-vars",
+      "message": "'lot' is defined but never used.",
+      "count": 2
+    },
+    {
+      "file": "src/components/Mapa/LoteSidePanel.jsx",
+      "rule": "no-unused-vars",
+      "message": "'lots' is assigned a value but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Mapa/LoteSidePanel.jsx",
+      "rule": "no-unused-vars",
+      "message": "'navigate' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/ModalGestionLote.jsx",
+      "rule": "react-hooks/rules-of-hooks",
+      "message": "React Hook \"useEffect\" is called conditionally. React Hooks must be called in the exact same order in every component render.",
+      "count": 1
+    },
+    {
+      "file": "src/components/ModalGestionLote.jsx",
+      "rule": "react-hooks/rules-of-hooks",
+      "message": "React Hook \"useState\" is called conditionally. React Hooks must be called in the exact same order in every component render.",
+      "count": 2
+    },
+    {
+      "file": "src/components/SidePanel.jsx",
+      "rule": "no-unused-vars",
+      "message": "'abrirModalEditar' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/SidePanel.jsx",
+      "rule": "no-unused-vars",
+      "message": "'abrirModalEliminar' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/SidePanel.jsx",
+      "rule": "no-unused-vars",
+      "message": "'error' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/SidePanel.jsx",
+      "rule": "no-unused-vars",
+      "message": "'handleRegisterSale' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/SidePanel.jsx",
+      "rule": "no-unused-vars",
+      "message": "'success' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/SidePanel.jsx",
+      "rule": "react-hooks/rules-of-hooks",
+      "message": "React Hook \"useAuth\" is called conditionally. React Hooks must be called in the exact same order in every component render. Did you accidentally call a React Hook after an early return?",
+      "count": 1
+    },
+    {
+      "file": "src/components/SidePanel.jsx",
+      "rule": "react-hooks/rules-of-hooks",
+      "message": "React Hook \"useToast\" is called conditionally. React Hooks must be called in the exact same order in every component render. Did you accidentally call a React Hook after an early return?",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx",
+      "rule": "no-unused-vars",
+      "message": "'fmtCantidadVentas' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx",
+      "rule": "no-unused-vars",
+      "message": "'fmtComxVenta' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx",
+      "rule": "no-unused-vars",
+      "message": "'fmtContacto' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx",
+      "rule": "no-unused-vars",
+      "message": "'inmobiliariaNombre' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx",
+      "rule": "no-unused-vars",
+      "message": "'loading' is assigned a value but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaLotes/presets/lotes.table.jsx",
+      "rule": "no-unused-vars",
+      "message": "'fmtM' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaLotes/TablaLotes.jsx",
+      "rule": "no-empty",
+      "message": "Empty block statement.",
+      "count": 2
+    },
+    {
+      "file": "src/components/Table/TablaLotes/TablaLotes.jsx",
+      "rule": "no-unused-vars",
+      "message": "'onRegistrarVenta' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaLotes/TablaLotes.jsx",
+      "rule": "react-hooks/rules-of-hooks",
+      "message": "React Hook \"useAuth\" cannot be called inside a callback. React Hooks must be called in a React function component or a custom React Hook function.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaPersonas/TablaPersonas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'loading' is assigned a value but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaPersonas/utils/formatters.jsx",
+      "rule": "no-unused-vars",
+      "message": "'error' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaPrioridades/TablaPrioridades.jsx",
+      "rule": "no-unused-vars",
+      "message": "'loteData' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaPrioridades/TablaPrioridades.jsx",
+      "rule": "no-unused-vars",
+      "message": "'roleOverride' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaReservas/presets/reservas.table.jsx",
+      "rule": "no-unused-vars",
+      "message": "'fmtFecha' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaVentas/presets/ventas.table.jsx",
+      "rule": "no-unused-vars",
+      "message": "'cells' is assigned a value but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaVentas/presets/ventas.table.jsx",
+      "rule": "no-unused-vars",
+      "message": "'fmtEstado' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaVentas/TablaVentas.jsx",
+      "rule": "no-empty",
+      "message": "Empty block statement.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaVentas/TablaVentas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'loteData' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaVentas/TablaVentas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'visibleCols' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/components/Table/TablaVentas/TablaVentas.jsx",
+      "rule": "react-hooks/rules-of-hooks",
+      "message": "React Hook \"useAuth\" cannot be called inside a callback. React Hooks must be called in a React function component or a custom React Hook function.",
+      "count": 1
+    },
+    {
+      "file": "src/lib/api/reservas.js",
+      "rule": "no-unused-vars",
+      "message": "'mockFilterSortPage' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/lib/api/ventas.js",
+      "rule": "no-unused-vars",
+      "message": "'toApi' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/lib/auth/rbac.ui.js",
+      "rule": "no-unused-vars",
+      "message": "'_' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Dashboard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'newPrioridad' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Dashboard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'newReserva' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Dashboard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'newVenta' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Dashboard.jsx",
+      "rule": "no-unused-vars",
+      "message": "'reserva' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Inmobiliarias.jsx",
+      "rule": "no-unused-vars",
+      "message": "'saving' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Inmobiliarias.jsx",
+      "rule": "no-unused-vars",
+      "message": "'setSaving' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Inmobiliarias.jsx",
+      "rule": "no-unused-vars",
+      "message": "'success' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Inmobiliarias.jsx",
+      "rule": "no-unused-vars",
+      "message": "'updateInmobiliaria' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Prioridades.jsx",
+      "rule": "no-empty",
+      "message": "Empty block statement.",
+      "count": 2
+    },
+    {
+      "file": "src/pages/Prioridades.jsx",
+      "rule": "no-unused-vars",
+      "message": "'e' is defined but never used.",
+      "count": 4
+    },
+    {
+      "file": "src/pages/Prioridades.jsx",
+      "rule": "no-unused-vars",
+      "message": "'err' is defined but never used.",
+      "count": 2
+    },
+    {
+      "file": "src/pages/Prioridades.jsx",
+      "rule": "no-unused-vars",
+      "message": "'useRef' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Reservas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'e' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Reservas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'labelDocumentoSeleccionado' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Reservas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'updateReserva' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Ventas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'label' is defined but never used.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Ventas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'saving' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/pages/Ventas.jsx",
+      "rule": "no-unused-vars",
+      "message": "'setSaving' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/utils/applyPrioridadFilters.js",
+      "rule": "no-unused-vars",
+      "message": "'ownerName' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
+      "count": 1
+    },
+    {
+      "file": "src/utils/applyVentaFilters.js",
+      "rule": "no-unused-vars",
+      "message": "'e' is defined but never used.",
+      "count": 1
+    }
+  ]
+}

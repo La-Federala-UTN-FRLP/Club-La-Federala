@@ -66,7 +66,8 @@ const entradaEnviada = (i = 0): ResumenEntrada =>
 
 /** Fake del modelo: lee la entrada que recibe y arma un resumen solo con sus cifras. */
 function resumenDesde(e: ResumenEntrada) {
-    const [fraccion, saldoFraccion] = Object.entries(e.cuotasVencidas.porFraccion).at(-1)!;
+    const fracciones = Object.entries(e.cuotasVencidas.porFraccion);
+    const [fraccion, saldoFraccion] = fracciones[fracciones.length - 1];
     return {
         texto:
             `Al ${e.corte} hay ${e.inventario.ofrecibles} lotes ofrecibles. ` +

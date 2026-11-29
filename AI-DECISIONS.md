@@ -3420,6 +3420,114 @@ Se versiona el estado de QA local en un documento con métricas, bugs y pendient
 - `docs/qa/preparacion-entorno-qa.md`
 - `AI-DECISIONS.md`
 
+### AI-049 — Integración continua con GitHub Actions: backend, frontend e imágenes Docker
+
+**Fecha:** 2026-11-26
+**Área:** CI/CD / Backend / Testing / Seguridad
+**Herramientas:** Claude Code (VS Code) + Docker Desktop
+
+#### Problema
+
+El repositorio no tenía workflows: las validaciones del backend dependían de que cada integrante las corriera a mano antes del PR, y los tests de integración (constraints, locks y carreras sobre PostgreSQL real) casi nunca se ejecutaban. Con varias líneas de trabajo en paralelo (frontend, reportes, QA), hacía falta un control automático en cada PR sin tocar la infraestructura de GCP.
+
+#### Prompt / intención
+
+Implementar G5.2: un workflow que valide los PRs hacia `main` con `npm ci`, `typecheck`, `build`, `npm test` y `test:integration` sobre PostgreSQL 17 descartable, aplicando las migraciones existentes con `prisma migrate deploy`. Sin despliegues, sin GCP, sin secretos, sin `pull_request_target`, permisos mínimos, sin actions de terceros innecesarias y sin modificar `package.json`, el lockfile ni el código de negocio. Tomar como referencia el CI de MAPS sin replicar su complejidad. Sin commits ni PR.
+
+#### Propuesta generada por IA
+
+- Un solo job en `ubuntu-24.04` con Node 24 (`actions/setup-node@v7`, cache npm) y un service `postgres:17-alpine` con health check `pg_isready`. Del CI de MAPS se tomaron el health check entre comillas, `timeout-minutes` y el cache por `cache-dependency-path`. Se agregaron `permissions: contents: read`, `concurrency` por PR y `persist-credentials: false`.
+- Orden: `npm ci` → `typecheck` → `build` → `npm test` → `prisma migrate deploy` → `test:integration`. Los pasos sin base fallan primero. Las migraciones van justo antes de la integración y reciben `DATABASE_URL`/`DIRECT_URL` solo en su step. `tests/integration/setup.ts` ya deriva ambas de `TEST_DATABASE_URL`.
+- Filtro `paths` (`Backend/**` y el workflow) para no correr en PRs de frontend o documentación.
+- Un único usuario dueño de la base descartable, porque los tests de integración usan `TRUNCATE`. No se reproducen los roles de staging.
+- Actions oficiales por tag de major, sin fijarlas por SHA, para mantener la simplicidad.
+- Alinear `docs/development/setup-local.md` a `postgres:17-alpine` y documentar el CI en `docs/development/ci-backend.md`.
+
+#### Validación humana
+
+- El alcance y las restricciones los fijó la persona responsable antes de la implementación.
+- Pendiente: revisión del workflow y primera ejecución real en un PR hacia `main`.
+
+Validaciones que ejecutó la IA durante la sesión:
+
+- Host (Windows, Node 24.13.0) sobre `f44c287`: `npm ci`, `typecheck` y `build` OK; `npm test` con 99 suites y 3522 tests en verde.
+- Parseo del YAML con chequeos estructurales: trigger, permisos, concurrency, PostgreSQL 17, health check, Node 24, solo actions oficiales y sin secretos ni GCP.
+- `actionlint` no se pudo correr: la descarga de su imagen Docker fue bloqueada por la política de permisos de la sesión.
+- Emulación del job en contenedores limpios (`git archive` del commit, `node:24-bookworm-slim` y `postgres:17-alpine` con el mismo health check), ejecutando los `run` extraídos del YAML:
+  - Con los 8 CPUs de la VM (7 workers de Jest), varias suites vencieron el timeout por defecto de 5 s por saturación (885 % de CPU).
+  - Limitado a 4 CPUs, como el runner (`--cpuset-cpus`, 3 workers): `npm ci`, `typecheck` y `build` OK; `npm test` con 98 de 99 suites (3521 de 3522 tests). Falló por timeout `files.errors.routes.test.ts` › `LIMIT_FILE_SIZE`, que sube 20 MB en memoria; el mismo archivo aislado pasó (9 de 9).
+  - En otra corrida limpia: `prisma migrate deploy` aplicó las 69 migraciones desde cero y `test:integration` pasó 4 suites y 21 tests.
+- No se modificaron tests: el riesgo de timeout queda documentado para contrastarlo con la primera ejecución real en GitHub.
+
+#### Decisión adoptada
+
+Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, no obligatorio para merge hasta comprobar ejecuciones estables en GitHub.
+
+#### Seguimiento B2 — 2026-11-28
+
+- Primera ejecución real: el workflow original pasó en GitHub sobre `2d289ba` ([run 46054271291](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/46054271291)). Fue antes de integrar main `6cc1887`.
+- Al integrar main, `npm run typecheck` falló con TS2550 en `tests/unit/routes/reportes.resumen.routes.test.ts` (`.at(-1)` con target ES2020). `npm test` no lo detectaba porque ts-jest transpila sin chequear tipos (`isolatedModules`). Se reemplazó por indexado con `length - 1`, que mantiene la semántica y las aserciones, sin cambiar el target ni el código de negocio.
+- El issue #291 pide Prisma generate y validate explícitos. Se agregaron como pasos visibles: el `postinstall` de `@prisma/client` oculta su salida y no corta `npm ci` si falla. `validate` usa la URL ficticia del runner. El `prisma generate` que repite `npm run build` se conserva porque es el contrato del build. Se agregó `CHECKPOINT_DISABLE=1` para que Prisma CLI no consulte su servicio de versiones.
+- Los cambios de JWT, observación de IP y Vertex AI que trajo main no agregan variables al CI. Los tests mockean `@google/genai`, `@google-cloud/storage` y `@supabase/supabase-js`, y toda la secuencia corrió en una red Docker sin salida a Internet.
+- Validación local: Windows con 114 suites y 4155 tests en verde. En Linux con 4 CPUs y sin egress, migraciones (69) e integración (4 suites, 21 tests) OK. En cada corrida unitaria un test distinto venció el timeout de 5 s y pasó aislado; se atribuye a la contención de CPU local (el runner corrió la suite en 12 s). No se modificaron timeouts ni workers.
+- Pendiente: la ejecución remota del workflow actualizado y la revisión humana.
+
+#### Seguimiento B3 — 2026-11-28
+
+- Se agregó `Frontend CI` (`.github/workflows/frontend-ci.yml`) para el criterio de #291 "frontend lint/build según baseline acordado sin lint masivo". Es un workflow aparte del backend, con concurrencia propia y la misma base de seguridad. Pasos: `npm ci`, ESLint sin errores nuevos, `test:preparation`, `build`, comprobación de que el guard de Hosting rechaza un build sin URL, `build:hosting` con `https://api.example.invalid/api` y verificación del bundle.
+- El lint global sigue con 112 errores y 50 warnings heredados de main. Se tomó como criterio la práctica ya usada en los PRs y en G4/T2 (sin hallazgos nuevos respecto de `main`, comparando por archivo, regla y mensaje) y se automatizó con `frontend/scripts/lint-baseline.js` y `frontend/eslint-baseline.json`, sin dependencias nuevas. Se descartaron:
+  - las supresiones nativas de ESLint: cuentan por archivo y regla, y en la prueba un error nuevo pasó al corregir otro del mismo archivo y regla;
+  - el lint solo de archivos modificados: falla por la deuda previa de esos archivos;
+  - el `continue-on-error`: oculta el resultado.
+- Las pruebas sintéticas del baseline cubrieron 11 casos: error nuevo, compensado en el mismo archivo o en otro, mensaje repetido, `--prune`, sintaxis, configuración rota y baseline inválido. Todos dieron el resultado esperado y los cambios se revirtieron.
+- Validación local: Windows y Linux (`--network none` después de `npm ci`, checkout LF). Los `run` del workflow pasaron todos, `test:preparation` dio 9 de 9 y un `.env.local` plantado no llegó al bundle de Hosting. Se borró el `frontend/dist` local para no dejar un artefacto publicable con la API ficticia. Ese `dist` era preexistente y estaba ignorado por Git, así que se reemplazó al hacer el primer build.
+- Pendiente: la ejecución remota y la revisión humana del mecanismo de baseline.
+
+#### Seguimiento B4 — 2026-11-28
+
+- Se agregó `Docker CI` (`.github/workflows/docker-ci.yml`) para el criterio "build backend y Docker" de #291. Construye los targets reales de `Backend/Dockerfile`: `runtime` (servicio web y Job de vencimientos, que reutiliza la imagen con otro comando) y `migrate`. Usa `--platform linux/amd64`, la plataforma de las imágenes de staging, con el Docker del runner, sin actions extra, sin login, sin push y sin OIDC.
+- Valida metadatos (usuario `node`, CMD, sin ENV sensibles, sin las URLs dummy del build en el historial) y contenido: Node 24, cliente Prisma, sin Prisma CLI en runtime según AI-023, mismas migraciones que el repositorio y sin archivos sensibles por nombre. Las migraciones se aplican con la imagen sobre PostgreSQL 17 en una red `--internal`, con reejecución sin pendientes ni duplicados. El Job corre con la imagen runtime contra esa base. El servidor arranca con `--network none` y configuración de producción ficticia, y se comprueban `/health` y el cierre con SIGTERM. Limpieza con `if: always()`.
+- No se modificó el Dockerfile: no se encontró ningún defecto contra el contrato vigente. Las imágenes miden 167,5 MB (runtime) y 211,0 MB (migrate); el build en frío local tarda 263 s y 150 s.
+- Al revisar los propios checks se corrigieron dos `[ cond ] && echo` que bajo `-e` no fallaban, y un `order by 1 collate "C"` inválido. Pruebas negativas con imágenes derivadas (root, `.env`, Prisma CLI, credenciales ADC): las cuatro detectadas.
+- Pendiente: la ejecución remota y la revisión humana. Publicación, WIF, escaneo de vulnerabilidades y despliegue corresponden a G5.4.
+
+#### Seguimiento B5 — 2026-11-28 (auditoría)
+
+- Título actualizado para reflejar el alcance real. Antes: "Integración continua del backend con GitHub Actions". El contenido anterior se conserva.
+- Revisión independiente de los tres workflows, con evidencia: `actionlint` 1.7.12 y ShellCheck 0.11.0 (imagen oficial `rhysd/actionlint`), revisión manual de los scripts, pruebas negativas y regresión completa. Correcciones:
+  - **P1, heredado de main:** `tests/integration/setup.ts` protegía la base con una lista de proveedores prohibidos. Aceptaba IPs de Cloud SQL, redes privadas, `?host=/cloudsql/...` y la base de desarrollo local, todas destinos donde los tests ejecutan `TRUNCATE`. Ahora se exige loopback, un nombre de base con `test`/`ci` y solo el parámetro `schema`, con 27 tests sin conexión.
+  - Actions fijadas por SHA, verificados en los repositorios oficiales: `actions/checkout` v7.0.1 y `actions/setup-node` v7.1.0, los mismos commits que el tag `v7`.
+  - Docker CI: hallazgo SC2034 de ShellCheck; smoke test con `PORT=8080` como Cloud Run (antes usaba el 3000 por defecto y no probaba el contrato); versión de Prisma CLI igual a la del cliente; migraciones de la imagen distintas de cero.
+  - Baseline ESLint: validación estricta del archivo (con un `count` inválido aceptaba errores nuevos), directivas sin regla clasificadas por severidad, comparación automática contra el baseline de la rama base (sin romper el PR que lo introduce) y 12 tests versionados.
+- La investigación de los timeouts de Linux no encontró defectos de los tests (5 corridas sin fallos, tests a más de 3 s del límite, sin handles abiertos ni presión de memoria). No se cambiaron timeouts ni workers.
+- Inventario de vulnerabilidades (`npm audit` y Trivy 0.76.2) clasificado en `ci-docker.md` y `ci-frontend.md`. Ninguna bloquea el PR.
+- Pendiente para B6: colisión de IDs con PRs abiertos (#381 usa AI-047, #382 usa AI-048), alcance del PR #373 (la revisión pedía aclarar que solo cubría el backend), ejecución remota y revisión humana.
+
+#### Seguimiento B6.1 — 2026-11-28
+
+- Numeración: esta entrada pasó a **AI-049**. Antes fue AI-039, que chocaba con la de Vertex AI, y AI-047, que chocaba con #381. AI-048 lo usa #382. AI-049 no aparece en main ni en los PRs abiertos al 2026-11-28. El contenido y los seguimientos B2 a B5 se conservan.
+- Alcance: la coordinación aprobó mantener en el PR #373 los tres workflows (backend, frontend y Docker), sin dividirlo. Título y descripción del PR se actualizan para la nueva revisión.
+- Riesgos residuales, sin aceptación formal del equipo todavía:
+  - **Antes de activar checks obligatorios y el CD (G5.4):** los filtros `paths` dejan los checks en Pending (opción B+C en `git-flow.md`); el commit integrado en `main` no se valida; escaneo de imágenes con política, base actualizada y npm fuera del runtime.
+  - **Antes de la exposición pública (G4):** evaluar el fix compatible de Vite y su cadena de build (servidor de desarrollo expuesto por compose).
+  - **Deuda posterior:** `effect` y `deepmerge-ts` del Prisma CLI (alternativas a Prisma 7 en `ci-docker.md`); `uuid` transitivo; imágenes por tag sin digest; protección del mecanismo de baseline por revisión humana (CODEOWNERS recomendado); hallazgos de Debian sin fix publicado (el CRITICAL de zlib está `will_not_fix` y su aplicabilidad a la app sigue sin evaluar).
+  - Los timeouts de Linux observados en B2 no se repitieron en 5 corridas de B5; queda observarlos en el runner.
+  - Ejecución remota de los tres workflows, pendiente.
+
+#### Evidencia / archivos relacionados
+
+- `.github/workflows/backend-ci.yml`
+- `docs/development/ci-backend.md`
+- `docs/development/git-flow.md`
+- `docs/development/setup-local.md`
+- `docs/00-introduccion.md`
+- `Backend/tests/unit/routes/reportes.resumen.routes.test.ts` (B2)
+- `.github/workflows/frontend-ci.yml`, `docs/development/ci-frontend.md`, `frontend/scripts/lint-baseline.js`, `frontend/eslint-baseline.json`, `frontend/package.json`, `frontend/README.md`, `CONTRIBUTING.md` (B3)
+- `.github/workflows/docker-ci.yml`, `docs/development/ci-docker.md` (B4)
+- `Backend/tests/integration/setup.ts`, `Backend/tests/integration/support/testDatabaseUrl.ts`, `Backend/tests/unit/integration-guard/testDatabaseUrl.test.ts`, `frontend/scripts/lint-baseline-lib.js`, `frontend/tests/lint-baseline.test.mjs` (B5)
+- `AI-DECISIONS.md`
+
+
 
 ## Plantilla para entradas nuevas
 
