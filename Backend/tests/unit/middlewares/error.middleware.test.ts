@@ -49,11 +49,15 @@ describe('error con status ≥500', () => {
 
         await request(appQueLanza(err)).get('/boom');
 
-        expect(consoleError).toHaveBeenCalledWith(
-            'Error no manejado:',
+        // Una línea JSON con el error saneado por safeErrorForLog (no el objeto completo).
+        expect(consoleError).toHaveBeenCalledTimes(1);
+        expect(consoleError.mock.calls[0]).toHaveLength(1);
+        const entry = JSON.parse(consoleError.mock.calls[0][0]);
+        expect(entry).toMatchObject({ severity: 'ERROR', message: 'Error no manejado' });
+        expect(entry.error).toEqual(
             expect.objectContaining({ name: 'Error', message: `${SENSITIVE_MARKER} detalle interno`, stack: expect.any(String) }),
         );
-        expect(consoleError.mock.calls[0][1]).not.toBe(err);
+        expect(Object.keys(entry.error).sort()).toEqual(['message', 'name', 'stack']);
     });
 });
 

@@ -1,0 +1,39 @@
+{
+  "combiner": "OR",
+  "conditions": [
+    {
+      "conditionThreshold": {
+        "aggregations": [
+          {
+            "alignmentPeriod": "300s",
+            "crossSeriesReducer": "REDUCE_SUM",
+            "perSeriesAligner": "ALIGN_SUM"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "duration": "0s",
+        "filter": "resource.type = \"cloud_run_revision\" AND metric.type = \"run.googleapis.com/request_count\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.location = \"southamerica-east1\" AND resource.labels.service_name = \"federala-staging-api\" AND metric.labels.response_code_class = \"5xx\"",
+        "thresholdValue": 2,
+        "trigger": {
+          "count": 1
+        }
+      },
+      "displayName": "Al menos 3 errores HTTP 5xx en 5 minutos"
+    }
+  ],
+  "displayName": "Federala Staging - Cloud Run - HTTP 5xx",
+  "documentation": {
+    "content": "Se detectaron al menos 3 respuestas HTTP 5xx\ndel backend federala-staging-api en 5 minutos.\n\nAcciones recomendadas:\n1. Revisar Cloud Logging del servicio.\n2. Identificar la revision activa y los errores.\n3. Verificar conectividad con Cloud SQL.\n4. Revisar dependencias y despliegues recientes.\n5. Registrar el incidente y su resolucion.\n\nEntorno: staging.\nResponsable: equipo Cloud de La Federala.",
+    "mimeType": "text/markdown"
+  },
+  "enabled": true,
+  "notificationChannels": [
+    "projects/la-federala-staging-utn/notificationChannels/NOTIFICATION_CHANNEL_ID"
+  ],
+  "userLabels": {
+    "checkpoint": "2",
+    "component": "backend",
+    "control": "g5-3-a1",
+    "environment": "staging"
+  }
+}

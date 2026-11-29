@@ -1,0 +1,39 @@
+{
+  "combiner": "OR",
+  "conditions": [
+    {
+      "conditionThreshold": {
+        "aggregations": [
+          {
+            "alignmentPeriod": "60s",
+            "perSeriesAligner": "ALIGN_MIN"
+          }
+        ],
+        "comparison": "COMPARISON_LT",
+        "duration": "600s",
+        "evaluationMissingData": "EVALUATION_MISSING_DATA_ACTIVE",
+        "filter": "resource.type = \"cloudsql_database\" AND metric.type = \"cloudsql.googleapis.com/database/up\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.region = \"southamerica-east1\" AND resource.labels.database_id = \"la-federala-staging-utn:federala-staging-db\"",
+        "thresholdValue": 1,
+        "trigger": {
+          "count": 1
+        }
+      },
+      "displayName": "Cloud SQL no disponible durante 10 minutos"
+    }
+  ],
+  "displayName": "Federala Staging - Cloud SQL - Unavailable",
+  "documentation": {
+    "content": "Cloud SQL reporta indisponibilidad sostenida o ausencia\nde metricas de disponibilidad.\n\nInstancia: federala-staging-db.\nMotor: PostgreSQL 17.\nEntorno: staging.\n\nAcciones recomendadas:\n\n1. Verificar el estado de la instancia Cloud SQL.\n2. Revisar las operaciones administrativas recientes.\n3. Consultar los logs y metricas de la instancia.\n4. Verificar si existe mantenimiento o una incidencia de Google Cloud.\n5. Comprobar la conectividad desde Cloud Run.\n6. Determinar si existe una interrupcion real o un problema de telemetria.\n7. Evaluar los procedimientos de recuperacion si corresponde.\n8. Registrar el incidente y su resolucion.\n\nNo reiniciar ni restaurar la instancia automaticamente.\nToda accion de recuperacion requiere evaluacion previa.\n\nResponsable: equipo Cloud de La Federala.",
+    "mimeType": "text/markdown"
+  },
+  "enabled": true,
+  "notificationChannels": [
+    "projects/la-federala-staging-utn/notificationChannels/NOTIFICATION_CHANNEL_ID"
+  ],
+  "userLabels": {
+    "checkpoint": "2",
+    "component": "database",
+    "control": "g5-3-a4",
+    "environment": "staging"
+  }
+}

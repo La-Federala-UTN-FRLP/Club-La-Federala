@@ -1,0 +1,32 @@
+{
+  "alertStrategy": {
+    "autoClose": "86400s",
+    "notificationRateLimit": {
+      "period": "300s"
+    }
+  },
+  "combiner": "OR",
+  "conditions": [
+    {
+      "conditionMatchedLog": {
+        "filter": "resource.type = \"cloud_scheduler_job\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.location = \"southamerica-east1\" AND resource.labels.job_id = \"federala-staging-expirations-daily\" AND jsonPayload.\"@type\" = \"type.googleapis.com/google.cloud.scheduler.logging.AttemptFinished\" AND severity >= ERROR"
+      },
+      "displayName": "Intento fallido de Cloud Scheduler"
+    }
+  ],
+  "displayName": "Federala Staging - Cloud Scheduler - Job Failure",
+  "documentation": {
+    "content": "Se detecto un intento fallido de Cloud Scheduler al invocar\nel Cloud Run Job de procesamiento de vencimientos.\n\nScheduler: federala-staging-expirations-daily.\n\nAcciones recomendadas:\n\n1. Revisar el evento AttemptFinished en Cloud Logging.\n2. Identificar el codigo HTTP y el detalle del error.\n3. Verificar los permisos de la cuenta de servicio.\n4. Comprobar el destino HTTP y la configuracion del Job.\n5. Determinar si el procesamiento de vencimientos se inicio.\n6. Evaluar el estado del proceso antes de reejecutarlo.\n7. Registrar el incidente y su resolucion.\n\nEntorno: staging.\nResponsable: equipo Cloud de La Federala.",
+    "mimeType": "text/markdown"
+  },
+  "enabled": true,
+  "notificationChannels": [
+    "projects/la-federala-staging-utn/notificationChannels/NOTIFICATION_CHANNEL_ID"
+  ],
+  "userLabels": {
+    "checkpoint": "2",
+    "component": "scheduler",
+    "control": "g5-3-a3",
+    "environment": "staging"
+  }
+}

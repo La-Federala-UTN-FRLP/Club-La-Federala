@@ -3527,6 +3527,77 @@ Pendiente de validación humana en el PR. Se propone el workflow `Backend CI`, n
 - `Backend/tests/integration/setup.ts`, `Backend/tests/integration/support/testDatabaseUrl.ts`, `Backend/tests/unit/integration-guard/testDatabaseUrl.test.ts`, `frontend/scripts/lint-baseline-lib.js`, `frontend/tests/lint-baseline.test.mjs` (B5)
 - `AI-DECISIONS.md`
 
+### AI-050 — Observabilidad y FinOps de staging: alertas, dashboard, presupuesto y revisión de logs
+
+**Fecha:** 2026-11-29
+**Área:** Cloud / Observabilidad / FinOps / Seguridad de logs
+**Herramientas:** Claude Code (VS Code) + Google Cloud CLI (solo lectura)
+
+#### Problema
+
+G5.3 (#293) exige logs sanitizados con request ID, métricas, alertas de disponibilidad, 5xx y fallo de Job, health monitoring y tracing, y #294 pide presupuesto y estimación de costos. La infraestructura de monitoreo ya estaba creada y verificada (28/11/2026), pero faltaba consolidarla de forma reproducible, contrastarla con el código y con los criterios, y definir las pruebas pendientes sin provocar fallos en el backend ni en los Jobs reales.
+
+#### Prompt / intención
+
+Consolidar G5.3 sin repetir la auditoría de 116 comprobaciones. Recuperar por lectura las cinco políticas, el dashboard y el presupuesto; revisar logger, sanitización, errores, Jobs, `/health` y tracing; documentar diagnóstico, costos, limitaciones y pruebas pendientes. Sin crear, modificar ni eliminar recursos de GCP, sin IAM, despliegues ni operaciones de Git.
+
+#### Propuesta generada por IA
+
+- `docs/cloud/g5/observabilidad-finops.md`: arquitectura, recursos, dashboard, las cinco políticas con sus filtros, umbrales y ventanas reales, presupuesto, diagnóstico por alerta, revisión de logs y tracing, costos, brechas y pruebas pendientes.
+- `docs/cloud/g5/config/`: definiciones JSON de las cinco políticas, el dashboard y el presupuesto, sin IDs, etags ni metadatos de creación, con el canal y el número de proyecto como placeholders y sin correos.
+- Brechas frente a #293: el logger HTTP es texto plano sin request ID ni `trace` (0 de 115 líneas de la app en 7 días); no hay OpenTelemetry (solo el tracing nativo de Cloud Run: 1 traza muestreada en 7 días); no hay uptime check de `/health`. Se propone el cambio mínimo del logger (JSON con `severity`, `httpRequest` y `logging.googleapis.com/trace`, sin dependencias) y se deja OpenTelemetry sujeto a confirmar la rúbrica, que no está en el repositorio.
+- Pruebas pendientes con el método más seguro:
+  - fallo de Job: ejecutar `federala-staging-expirations` reemplazando solo los argumentos por `node -e process.exit(1)`, sin tocar la base;
+  - error controlado: política temporal 4xx más 3 requests sin token, y eliminarla después;
+  - repetir el escaneo de logs después de la QA de G4.
+
+#### Validación humana
+
+- La infraestructura, la prueba de notificación y la auditoría de 116 comprobaciones las realizó y verificó la persona responsable antes de esta consolidación.
+- Pendiente: revisión del documento y autorización de las pruebas en GCP.
+
+Validaciones que ejecutó la IA (solo lectura, 28–29/11/2026):
+
+- Las cinco políticas, el dashboard (7 gráficos), el presupuesto (USD 50; 80 % y 100 % real, 100 % proyectado; sin créditos) y el canal (email, habilitado) coinciden con lo informado. A1 dispara con > 2, es decir 3 o más 5xx en 5 minutos. A2 no declara umbral: dispara con > 0.
+- Descriptor de `run.googleapis.com/job/completed_execution_count`: la etiqueta `result` existe, pero el descriptor no enumera sus valores. Las series de 7 días solo muestran `succeeded` (9 `expirations` y 2 `migrate`). La documentación oficial no pudo consultarse: el valor `failed` sigue sin confirmar.
+- Logs de Cloud Run de 7 días: 591 entradas, 0 coincidencias de JWT, `Bearer`, `password` y firmas de GCS, con controles positivos que validan la búsqueda. Sin respuestas 5xx. El log de requests de la plataforma guarda URL con query string e IP del cliente.
+- Tests de logging, errores y Jobs: 5 suites con 40 tests aprobados.
+- Servicio en el puerto 8080 con startup probe TCP por defecto y sin liveness probe. Cloud SQL `db-g1-small` zonal, 20 GB SSD sin crecimiento automático, PITR no habilitado.
+
+#### Decisión adoptada
+
+Pendiente de revisión humana. Se propone cerrar G5.3 cuando estén: las pruebas autorizadas de fallo de Job y de error controlado; el logger estructurado con request ID (o una decisión explícita de aceptarlo como pendiente); y la definición del alcance de tracing según la rúbrica.
+
+#### Seguimiento — logging estructurado (2026-11-29, rama local)
+
+- Con autorización de la coordinación se implementó el logger estructurado mínimo, **sin dependencias nuevas y sin desplegar**:
+  - `src/utils/structuredLog.ts`;
+  - el logger HTTP;
+  - los logs de error del handler global y de Files.
+- Cada request recibe un UUID (`crypto.randomUUID()`) generado por la app, que se devuelve en `X-Request-Id` y se repite en los logs de error de esa request. No se acepta un ID del cliente.
+- La línea JSON lleva `severity`, `message`, `requestId`, `http` (método, plantilla, status, duración) y, si hay un `traceparent` o `X-Cloud-Trace-Context` válido y `GOOGLE_CLOUD_PROJECT` configurado, `logging.googleapis.com/trace`, `spanId` y `trace_sampled`.
+- Se mantienen las protecciones de AI-042: solo plantilla de ruta, sin query string, parámetros, headers, cookies, cuerpos ni IP, y errores por `safeErrorForLog`.
+- No se usa el campo `httpRequest`, para no duplicar el log de requests de Cloud Run.
+- Es correlación con la traza nativa de Cloud Run, **no OpenTelemetry**.
+- `GOOGLE_CLOUD_PROJECT` no está configurada en el servicio: agregarla es parte del despliegue de G5.4. Sin ella, el log sale con request ID y sin correlación.
+- Las páginas oficiales de Cloud Run y Cloud Trace sobre logging estructurado no pudieron consultarse desde la sesión (permisos de red). La implementación sigue el contrato conocido de los campos especiales y debe contrastarse en la verificación de G5.4.
+- Validación local: typecheck OK; tests nuevos y actualizados del logger y de `structuredLog` (formato, unicidad del ID, severidad, sanitización, trazas válidas e inválidas, sin GCP, correlación con el handler de errores); `npm test` con 116 suites y 4214 tests; build OK.
+- La prueba de Job fallido pasa a un **Job temporal e independiente** (imagen propia con `node -e "process.exit(1)"`, cuenta de servicio sin roles, sin secretos ni Cloud SQL, 0 reintentos, 60 s), con limpieza documentada. Ya no se propone ejecutar el Job real con argumentos modificados.
+- Pendientes por etapa:
+  - **G5.4:** desplegar, verificar en Cloud Run y diagnosticar un error controlado.
+  - **G4:** uptime check, seguridad, CORS, rate limiting y PII en query strings.
+  - **G5.4/G4:** probes.
+  - **G6:** requisitos académicos y OpenTelemetry según la rúbrica.
+
+#### Evidencia / archivos relacionados
+
+- `docs/cloud/g5/observabilidad-finops.md`
+- `Backend/src/utils/structuredLog.ts`, `Backend/src/middlewares/logger.middleware.ts`, `Backend/src/middlewares/error.middleware.ts`, `Backend/src/controllers/file.controller.ts`
+- `Backend/tests/unit/middlewares/logger.middleware.test.ts`, `Backend/tests/unit/utils/structuredLog.test.ts`, `Backend/tests/unit/middlewares/error.middleware.test.ts`, `Backend/tests/unit/security/f5.error-detail.test.ts`
+- `docs/cloud/g5/config/alert-policies/*.json`, `docs/cloud/g5/config/dashboard-staging-overview.json`, `docs/cloud/g5/config/budget-staging.json`
+- `docs/00-introduccion.md`
+- `AI-DECISIONS.md`
+
 
 
 ## Plantilla para entradas nuevas

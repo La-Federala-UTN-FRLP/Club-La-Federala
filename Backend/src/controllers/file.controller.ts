@@ -6,6 +6,7 @@ import { validateUploadFile } from "../utils/file.upload.validation";
 import { ensureVentaPerteneceALote } from "../utils/file.validation.utils";
 import prisma from "../config/prisma";
 import { safeErrorForLog } from "../utils/safeErrorLog";
+import { requestLogFields, writeLog } from "../utils/structuredLog";
 import { errorCodeForStatus } from "../middlewares/error.middleware";
 import { validatedParams, validatedQuery } from "../middlewares/validation.middleware";
 import {
@@ -67,7 +68,7 @@ function sendFileError(res: Response, error: unknown, publicMessage: string) {
     if (typeof statusCode === "number" && statusCode >= 400 && statusCode < 500) {
         return sendFileClientError(res, statusCode, (error as Error).message || publicMessage);
     }
-    console.error(`[files] ${publicMessage}:`, safeErrorForLog(error));
+    writeLog({ severity: 'ERROR', message: `[files] ${publicMessage}`, ...requestLogFields(res), error: safeErrorForLog(error) });
     return res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: publicMessage });
 }
 

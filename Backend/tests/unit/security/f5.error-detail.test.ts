@@ -65,10 +65,11 @@ describe('P2003 en el handler global', () => {
         await request(appQueLanza(fk)).get('/boom');
 
         expect(consoleWarn).toHaveBeenCalledTimes(1);
-        const [, logged] = consoleWarn.mock.calls[0];
-        expect(logged).toEqual(expect.objectContaining({ code: 'P2003', meta: { field_name: 'Reserva_loteId_fkey (index)' } }));
-        expect(logged).not.toHaveProperty('message');
-        expect(logged).not.toBeInstanceOf(Error);
+        // Una línea JSON estructurada; el error va saneado en `error`.
+        const entry = JSON.parse(consoleWarn.mock.calls[0][0]);
+        expect(entry).toMatchObject({ severity: 'WARNING', message: 'Conflicto de clave foránea' });
+        expect(entry.error).toEqual(expect.objectContaining({ code: 'P2003', meta: { field_name: 'Reserva_loteId_fkey (index)' } }));
+        expect(entry.error).not.toHaveProperty('message');
     });
 });
 

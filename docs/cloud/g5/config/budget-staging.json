@@ -1,0 +1,35 @@
+{
+  "amount": {
+    "specifiedAmount": {
+      "currencyCode": "USD",
+      "units": "50"
+    }
+  },
+  "budgetFilter": {
+    "calendarPeriod": "MONTH",
+    "creditTypesTreatment": "EXCLUDE_ALL_CREDITS",
+    "projects": [
+      "projects/PROJECT_NUMBER"
+    ]
+  },
+  "displayName": "La Federala - Staging - Budget",
+  "notificationsRule": {
+    "monitoringNotificationChannels": [
+      "projects/la-federala-staging-utn/notificationChannels/NOTIFICATION_CHANNEL_ID"
+    ]
+  },
+  "thresholdRules": [
+    {
+      "spendBasis": "CURRENT_SPEND",
+      "thresholdPercent": 0.8
+    },
+    {
+      "spendBasis": "CURRENT_SPEND",
+      "thresholdPercent": 1
+    },
+    {
+      "spendBasis": "FORECASTED_SPEND",
+      "thresholdPercent": 1
+    }
+  ]
+}

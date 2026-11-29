@@ -1,0 +1,39 @@
+{
+  "combiner": "OR",
+  "conditions": [
+    {
+      "conditionThreshold": {
+        "aggregations": [
+          {
+            "alignmentPeriod": "60s",
+            "perSeriesAligner": "ALIGN_MEAN"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "duration": "900s",
+        "evaluationMissingData": "EVALUATION_MISSING_DATA_NO_OP",
+        "filter": "resource.type = \"cloudsql_database\" AND metric.type = \"cloudsql.googleapis.com/database/disk/utilization\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.region = \"southamerica-east1\" AND resource.labels.database_id = \"la-federala-staging-utn:federala-staging-db\"",
+        "thresholdValue": 0.8,
+        "trigger": {
+          "count": 1
+        }
+      },
+      "displayName": "Utilizacion superior al 80 por ciento durante 15 minutos"
+    }
+  ],
+  "displayName": "Federala Staging - Cloud SQL - Disk Utilization",
+  "documentation": {
+    "content": "La utilizacion del almacenamiento de Cloud SQL supera\nel 80 por ciento durante 15 minutos.\n\nInstancia: federala-staging-db.\nEntorno: staging.\nCapacidad inicial: 20 GB SSD.\nCrecimiento automatico: deshabilitado.\n\nAcciones recomendadas:\n\n1. Revisar las metricas de almacenamiento de Cloud SQL.\n2. Analizar la tendencia de crecimiento del disco.\n3. Identificar las causas del consumo de espacio.\n4. Verificar tablas, indices, logs y archivos temporales.\n5. Evaluar la necesidad de ampliar el almacenamiento.\n6. Revisar el impacto economico antes de ampliar la capacidad.\n7. Registrar el incidente y su resolucion.\n\nNo eliminar datos ni ampliar el almacenamiento\nautomaticamente sin evaluacion previa.\n\nResponsable: equipo Cloud de La Federala.",
+    "mimeType": "text/markdown"
+  },
+  "enabled": true,
+  "notificationChannels": [
+    "projects/la-federala-staging-utn/notificationChannels/NOTIFICATION_CHANNEL_ID"
+  ],
+  "userLabels": {
+    "checkpoint": "2",
+    "component": "database",
+    "control": "g5-3-a5",
+    "environment": "staging"
+  }
+}
