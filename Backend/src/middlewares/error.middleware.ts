@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import { Prisma } from '../generated/prisma';
 import { safeErrorForLog } from '../utils/safeErrorLog';
+import { requestLogFields, writeLog } from '../utils/structuredLog';
 import { AiUnavailableError } from '../services/aiSummary.errors';
 
 const MULTER_INPUT_ERRORS: ReadonlySet<string> = new Set([
@@ -48,8 +49,9 @@ function httpErrorStatus(err: unknown): number | undefined {
 
 // El detalle de un error inesperado va solo al log del servidor, nunca a la respuesta, y en forma
 // segura: sin el objeto completo (un error de Prisma puede traer la query con sus argumentos).
-function logUnexpected(err: unknown): void {
-  console.error('Error no manejado:', safeErrorForLog(err));
+// Lleva el requestId (y la traza, si hay) de la request para cruzarlo con su log HTTP.
+function logUnexpected(err: unknown, res: Response): void {
+  writeLog({ severity: 'ERROR', message: 'Error no manejado', ...requestLogFields(res), error: safeErrorForLog(err) });
 }
 
 // Tope de express.json (app.ts). Lo informa el 413 de body-parser.
@@ -113,7 +115,7 @@ export function handleError(err: unknown, _req: Request, res: Response, _next: N
     }
     if (err.code === 'P2003') {
       // meta.field_name trae nombres internos (constraint/índice): solo al log saneado, nunca al cliente.
-      console.warn('Conflicto de clave foránea:', safeErrorForLog(err));
+      writeLog({ severity: 'WARNING', message: 'Conflicto de clave foránea', ...requestLogFields(res), error: safeErrorForLog(err) });
       return res.status(409).json({ success: false, code: 'CONFLICT_FK', message: 'Clave foránea inválida.' });
     }
     if (err.code === 'P2025') {
@@ -130,11 +132,11 @@ export function handleError(err: unknown, _req: Request, res: Response, _next: N
       const message = err instanceof Error && err.message ? err.message : 'Error en la solicitud.';
       return res.status(status).json({ success: false, code: errorCodeForStatus(status), message });
     }
-    logUnexpected(err);
+    logUnexpected(err, res);
     return res.status(status).json({ success: false, code: INTERNAL_ERROR_CODE, message: INTERNAL_ERROR_MESSAGE });
   }
 
   // Error desconocido
-  logUnexpected(err);
+  logUnexpected(err, res);
   return res.status(500).json({ success: false, code: INTERNAL_ERROR_CODE, message: INTERNAL_ERROR_MESSAGE });
 }

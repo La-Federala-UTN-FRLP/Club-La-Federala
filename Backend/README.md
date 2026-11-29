@@ -48,7 +48,7 @@ Ejemplos:
 #### `middlewares/` [https://github.com/justinasmith1/UTN-DS25-Grupo01/tree/main/Backend/src/middlewares]
 Funciones intermedias que se ejecutan antes o después de los controladores:
 - `error.middleware.ts`: manejo centralizado de errores.
-- `logger.middleware.ts`: registro de peticiones.
+- `logger.middleware.ts`: registro estructurado (JSON) de peticiones con request ID (`X-Request-Id`); ver `docs/cloud/g5/observabilidad-finops.md`.
 - `validation.middleware.ts`: validación de datos entrantes.
 
 #### `routes/` [https://github.com/justinasmith1/UTN-DS25-Grupo01/tree/main/Backend/src/routes]
