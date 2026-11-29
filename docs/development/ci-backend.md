@@ -6,6 +6,8 @@ Workflow: [`.github/workflows/backend-ci.yml`](../../.github/workflows/backend-c
 
 En cada pull request hacia `main` que modifique `Backend/**` o el propio workflow (apertura, nuevos commits y reapertura). Un commit nuevo en el mismo PR cancela la ejecución anterior. Los PRs que solo tocan el frontend o la documentación no lo disparan.
 
+También lo invoca el [CD de staging](../cloud/g5/despliegue-continuo.md) (`workflow_call`) para validar el SHA exacto que se despliega. En ese caso no aplica el filtro `paths` y su grupo de concurrencia es propio de la ejecución del CD.
+
 ## Qué valida
 
 Un único job en `ubuntu-24.04` con Node.js 24, desde `Backend/`, en este orden:
