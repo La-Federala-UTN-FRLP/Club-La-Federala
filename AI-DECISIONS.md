@@ -3765,6 +3765,60 @@ G5 queda implementado y con validación operativa en staging. La aceptación int
 - `docs/cloud/g5/despliegue-continuo.md`, `docs/cloud/g5/observabilidad-finops.md`, `docs/00-introduccion.md`
 - `AI-DECISIONS.md`
 
+### AI-053 — Dataset de demostración y QA para staging
+
+**Fecha:** 2026-11-29
+**Área:** Backend / Datos / QA / Seguridad
+**Herramientas:** Claude Code (VS Code) + Cursor + Docker local (PostgreSQL 17) + Google Cloud CLI (solo lectura y ayuda local)
+
+#### Problema
+
+Staging está desplegado, pero no tiene datos para usar ni demostrar los módulos, ni para el QA de G4. `seed.qa.ts` solo admite una base local, Cloud SQL es privado y las imágenes no incluyen los seeds.
+
+#### Prompt / intención
+
+Preparar un dataset ficticio y coherente de varios meses de operación comercial, con una herramienta separada de los seeds existentes: dry-run, guardas de destino, idempotencia, preservación de datos, limpieza selectiva y documentos reales en GCS. Sin ejecutar nada contra staging y sin cambiar IAM ni infraestructura.
+
+#### Propuesta generada por IA
+
+- Herramienta en `Backend/src/scripts/staging-seed/`, incluida en la imagen runtime, que en staging se ejecuta como override de argumentos del Job `federala-staging-expirations` (misma imagen, red y secreto).
+- Lotes tomados de los ids del SVG del mapa, sin modificarlo. `Lote24-12` queda excluido por inconsistente.
+- Planes de pago y pagos mediante `pago.service`. Reservas, prioridades, promociones y ventas con Prisma, porque los servicios usan la fecha actual y no permiten estados históricos; `verify` comprueba las reglas después.
+- Documentos por `POST /api/files` desde el equipo del coordinador, con PDF y PNG generados sin dependencias nuevas y marcados como ficticios.
+- Contraseñas generadas al ejecutar y emitidas solo en un sobre cifrado con la clave pública del coordinador.
+- Guardas: local solo en `localhost`; staging solo dentro de ese Job y del proyecto de staging. `apply` exige el hash del plan revisado.
+
+#### Validación humana
+
+- El coordinador consideró suficiente el seed probado localmente y pidió integrarlo para cargar staging.
+- Pendiente: revisión del PR por otra persona y ejecución en staging.
+
+Validaciones que ejecutó la IA (29/11/2026, local):
+
+- typecheck de aplicación y tests; 22 tests del seed; suites de arquitectura, runtime y OpenAPI;
+- PostgreSQL 17 descartable con las migraciones: dry-run sin escrituras, primera y segunda ejecución, reanudación tras un corte, preservación de un administrador y un lote preexistentes, rechazos de destino;
+- API local con los 7 usuarios: RBAC y aislamiento entre inmobiliarias;
+- documentos contra un GCS emulado: correspondencia entre metadata y objetos, y limpieza.
+
+No se validó contra staging ni la URL firmada contra GCS real.
+
+Continuación en Cursor (29/11/2026):
+
+- Defecto corregido antes de integrar: los alquileres se identificaban por `fechaInicio`, relativa al día de ejecución; una segunda corrida en otro día los duplicaba y dejaba dos ACTIVOS por lote. Ahora se identifican por lote e inquilino demo, y un ACTIVO ajeno se informa como conflicto. Regresión con dos fechas de ejecución y reanudación (25/25 tests del seed).
+- Runbook: backup ON_DEMAND previo, recuperación del sobre compatible con PowerShell 5.1 (la redirección `>` genera UTF-16LE; reproducido y corregido con un sobre sintético), identificación inequívoca de cada ejecución del Job, verificación de `command`/`args` antes del override y CORS del bucket.
+
+#### Decisión adoptada
+
+Integrar la herramienta. La carga en staging la ejecuta el coordinador después del merge y del CD, con inventario, backup y plan revisado.
+
+Acceso desde el navegador (C1): el coordinador decidió el 29/11/2026 deshabilitar de forma persistente el Invoker IAM Check de la API de staging, manteniendo JWT, RBAC, rate limiting y CORS. El rate limiter en `legacy` queda registrado como deuda técnica de seguridad (cuota compartida entre clientes detrás de Cloud Run). No es una configuración apta para producción.
+
+#### Evidencia / archivos relacionados
+
+- `Backend/src/scripts/staging-seed/`, `Backend/tests/unit/scripts/`, `Backend/package.json`
+- `docs/cloud/g4/dataset-demo-staging.md`, `docs/cloud/g5/despliegue-continuo.md`, `docs/00-introduccion.md`
+- `AI-DECISIONS.md`
+
 
 
 ## Plantilla para entradas nuevas

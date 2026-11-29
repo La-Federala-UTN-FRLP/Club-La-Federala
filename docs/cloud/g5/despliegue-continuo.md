@@ -213,7 +213,7 @@ Hallazgos con fix que no bloquean y deben revisarse antes de producción:
 ## Despliegue
 
 - **API (`deploy-api`):**
-  1. `gcloud run deploy` crea una revisión **sin tráfico** con el tag `candidate`. Solo cambian la imagen (por digest) y `GOOGLE_CLOUD_PROJECT=la-federala-staging-utn`, con `--update-env-vars`, que no toca las demás variables ni las referencias a Secret Manager. El resto se hereda de la revisión actual: identidad, Direct VPC, ingress, IAM, escalado, CPU y memoria, concurrencia y timeouts. Nunca se usa `--allow-unauthenticated` ni `--no-invoker-iam-check`.
+  1. `gcloud run deploy` crea una revisión **sin tráfico** con el tag `candidate`. Solo cambian la imagen (por digest) y `GOOGLE_CLOUD_PROJECT=la-federala-staging-utn`, con `--update-env-vars`, que no toca las demás variables ni las referencias a Secret Manager. El resto se hereda de la revisión actual: identidad, Direct VPC, ingress, IAM, escalado, CPU y memoria, concurrencia y timeouts. Nunca se usa `--allow-unauthenticated` ni `--no-invoker-iam-check`. Desde el 29/11/2026 el servicio tiene el Invoker IAM Check deshabilitado por decisión del coordinador ([acceso público](../g4/dataset-demo-staging.md#acceso-público-a-la-api-de-staging)): es una anotación del servicio y el CD la hereda sin modificarla.
   2. Se verifican la revisión Ready, el digest, la identidad, la variable y que el tráfico siga 100 % en la revisión anterior.
   3. Smoke test sobre la URL de la candidata.
   4. Promoción al 100 % y smoke test sobre la URL del servicio.
