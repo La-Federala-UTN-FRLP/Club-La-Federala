@@ -1,0 +1,4 @@
+# Migraciones con operaciones destructivas o incompatibles con el backend anterior que tienen una
+# estrategia de despliegue aprobada (una por línea, nombre exacto de la carpeta en Backend/prisma/migrations).
+# Agregar una línea requiere revisión en el PR: el CD solo las aplica si figuran acá.
+# Ver docs/cloud/g5/despliegue-continuo.md (sección Migraciones).

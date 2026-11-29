@@ -1,0 +1,438 @@
+# CD de staging: valida el SHA exacto de main con los tres CI, escanea las imágenes validadas, se autentica
+# por Workload Identity Federation (sin claves), publica por digest, aplica migraciones con el Job
+# existente y despliega API (revisión sin tráfico → smoke → 100 %), Job de vencimientos y Hosting.
+# Producción no se despliega desde acá. Documentación: docs/cloud/g5/despliegue-continuo.md
+#
+# El nombre del archivo, la rama y el evento son parte de la condición de confianza de WIF: cambiarlos
+# rompe la federación (ver la documentación antes de renombrar).
+name: Staging CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "preflight: solo lectura (verifica WIF y el estado de staging). deploy: valida, publica y despliega."
+        type: choice
+        options: [preflight, deploy]
+        default: preflight
+
+run-name: Staging CD (${{ inputs.mode }}) ${{ github.sha }}
+
+permissions:
+  contents: read
+
+# Un solo despliegue de staging a la vez; uno en curso nunca se cancela.
+concurrency:
+  group: staging-cd
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: la-federala-staging-utn
+  REGION: southamerica-east1
+  WIF_PROVIDER: projects/28822223940/locations/global/workloadIdentityPools/github-actions/providers/federala-staging
+  DEPLOYER_SA: federala-deployer-sa@la-federala-staging-utn.iam.gserviceaccount.com
+  AR_REPO: southamerica-east1-docker.pkg.dev/la-federala-staging-utn/federala-backend
+  SERVICE: federala-staging-api
+  SERVICE_URL: https://federala-staging-api-28822223940.southamerica-east1.run.app
+  MIGRATE_JOB: federala-staging-migrate
+  EXPIRATIONS_JOB: federala-staging-expirations
+  HOSTING_SITE: la-federala-staging-utn
+  HOSTING_URL: https://la-federala-staging-utn.web.app
+  API_BASE_URL: https://federala-staging-api-28822223940.southamerica-east1.run.app/api
+  GCLOUD_VERSION: 582.0.0
+  FIREBASE_TOOLS_VERSION: 15.37.0
+  TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+
+jobs:
+  guard:
+    name: Origen permitido
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Main, este repositorio, este workflow y workflow_dispatch
+        env:
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          EVENT: ${{ github.event_name }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          MODE: ${{ inputs.mode }}
+          SHA: ${{ github.sha }}
+        run: bash .github/scripts/cd/guard.sh
+      - name: Tests de los scripts del CD y de la política de escaneo
+        run: |
+          node --test .github/scripts/tests/trivy-policy.test.mjs
+          bash .github/scripts/tests/cd-scripts.test.sh
+
+  # --- Validación del SHA exacto: los mismos workflows que corren en los PR ---
+  backend-ci:
+    needs: guard
+    if: inputs.mode == 'deploy'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/backend-ci.yml
+
+  frontend-ci:
+    needs: guard
+    if: inputs.mode == 'deploy'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/frontend-ci.yml
+
+  docker-ci:
+    needs: guard
+    if: inputs.mode == 'deploy'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/docker-ci.yml
+    with:
+      export-images: true
+
+  # --- Escaneo de las imágenes validadas (sin credenciales cloud) ---
+  scan:
+    name: Escaneo de imágenes (Trivy)
+    needs: docker-ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cd-images
+          path: ${{ runner.temp }}/cd-images
+      - name: Archivos = imágenes validadas por Docker CI
+        env:
+          EXPECTED: ${{ needs.docker-ci.outputs.archives-sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/cd-images"
+          sha256sum --strict -c SHA256SUMS
+          actual=$(awk '{printf "%s:%s ", $2, $1}' SHA256SUMS)
+          [ "$actual" = "$EXPECTED" ] || { echo "::error::los archivos no son los que exportó Docker CI"; exit 1; }
+      - name: Trivy (base de vulnerabilidades del día)
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy"
+          for image in runtime migrate; do
+            docker run --rm -v "$RUNNER_TEMP/cd-images:/in:ro" -v "$RUNNER_TEMP/trivy:/out" "$TRIVY_IMAGE" \
+              --cache-dir /out/cache image --input "/in/$image.tar" --scanners vuln --format json --output "/out/$image.json" --quiet
+          done
+          docker run --rm -v "$RUNNER_TEMP/trivy:/out" "$TRIVY_IMAGE" --cache-dir /out/cache version | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Política de bloqueo
+        run: |
+          status=0
+          for image in runtime migrate; do
+            node .github/scripts/trivy-policy.mjs --report "$RUNNER_TEMP/trivy/$image.json" --image "$image" \
+              --exceptions .github/trivy/exceptions.json || status=1
+          done
+          exit "$status"
+      - name: Guardar reportes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-reports
+          path: |
+            ${{ runner.temp }}/trivy/runtime.json
+            ${{ runner.temp }}/trivy/migrate.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  # --- Build final de Hosting con la API real de staging (sin credenciales cloud) ---
+  build-web:
+    name: Build de Hosting (staging)
+    needs: frontend-ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      # El guard de config/hosting.js valida la URL y los flags antes de compilar.
+      - name: npm run build:hosting
+        env:
+          VITE_API_BASE_URL: ${{ env.API_BASE_URL }}
+          VITE_REPORTES_MOCK: 'false'
+          VITE_AUTH_USE_MOCK: 'false'
+          VITE_RBAC_DISABLE_UI: 'false'
+        run: npm run build:hosting
+      - name: Bundle con la API de staging y SHA256SUMS
+        run: |
+          grep -rqF "$API_BASE_URL" dist/assets
+          if grep -rqE 'api\.example\.invalid|localhost:3000' dist; then echo "::error::el bundle contiene una API de prueba o local"; exit 1; fi
+          test -f dist/index.html
+          find dist -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          mkdir -p "$RUNNER_TEMP/hosting" && cp -R dist SHA256SUMS "$RUNNER_TEMP/hosting/"
+          echo "archivos: $(wc -l < SHA256SUMS)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hosting-dist
+          path: ${{ runner.temp }}/hosting
+          if-no-files-found: error
+          retention-days: 1
+
+  # --- Preflight de solo lectura (en modo preflight es lo único que usa credenciales) ---
+  preflight:
+    name: Preflight de staging (solo lectura)
+    needs: [guard, backend-ci, scan, build-web]
+    if: >-
+      !cancelled() && needs.guard.result == 'success' &&
+      (inputs.mode == 'preflight' ||
+       (needs.backend-ci.result == 'success' && needs.scan.result == 'success' && needs.build-web.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      prev-revision: ${{ steps.pre.outputs.prev-revision }}
+      prev-api-image: ${{ steps.pre.outputs.prev-api-image }}
+      prev-migrate-image: ${{ steps.pre.outputs.prev-migrate-image }}
+      prev-expirations-image: ${{ steps.pre.outputs.prev-expirations-image }}
+      prev-hosting-version: ${{ steps.pre.outputs.prev-hosting-version }}
+      web-sa: ${{ steps.pre.outputs.web-sa }}
+      new-migrations: ${{ steps.pre.outputs.new-migrations }}
+      service-url: ${{ steps.pre.outputs.service-url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # historial completo: migraciones respecto del commit desplegado
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: ${{ env.GCLOUD_VERSION }}
+      - id: pre
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/evidencia
+        run: bash .github/scripts/cd/preflight.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: estado-previo
+          path: ${{ runner.temp }}/evidencia/estado-previo.json
+          if-no-files-found: error
+          retention-days: 90
+
+  # --- Despliegue (solo modo deploy) ---
+  # Punto único de autorización: primera operación que modifica GCP. Con revisores configurados en el
+  # Environment "staging", el despliegue espera aprobación acá; los jobs siguientes dependen de este.
+  publish:
+    name: Publicar imágenes
+    needs: [preflight, docker-ci]
+    if: inputs.mode == 'deploy'
+    environment: staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      api-image: ${{ steps.push.outputs.api-image }}
+      migrate-image: ${{ steps.push.outputs.migrate-image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cd-images
+          path: ${{ runner.temp }}/cd-images
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: ${{ env.GCLOUD_VERSION }}
+      - run: gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+      - id: push
+        env:
+          IMAGES_DIR: ${{ runner.temp }}/cd-images
+          EXPECTED_RUNTIME_ID: ${{ needs.docker-ci.outputs.runtime-id }}
+          EXPECTED_MIGRATE_ID: ${{ needs.docker-ci.outputs.migrate-id }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: bash .github/scripts/cd/publish-images.sh
+
+  migrate:
+    name: Migraciones (Job existente)
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: ${{ env.GCLOUD_VERSION }}
+      - env:
+          MIGRATE_IMAGE: ${{ needs.publish.outputs.migrate-image }}
+        run: bash .github/scripts/cd/run-migrations.sh
+
+  deploy-api:
+    name: API (sin tráfico → smoke → 100 %)
+    needs: [preflight, publish, migrate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      new-revision: ${{ steps.candidate.outputs.new-revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: ${{ env.GCLOUD_VERSION }}
+      - id: candidate
+        env:
+          API_IMAGE: ${{ needs.publish.outputs.api-image }}
+          PREV_REVISION: ${{ needs.preflight.outputs.prev-revision }}
+          WEB_SA: ${{ needs.preflight.outputs.web-sa }}
+        run: bash .github/scripts/cd/deploy-api-candidate.sh
+      # ID token del deployer para la audiencia del servicio (workloadIdentityUser incluye getOpenIdToken).
+      - id: idtoken
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+          token_format: id_token
+          # URL principal del servicio real (status.url, leída en el preflight): Cloud Run exige esa audiencia
+          # también al invocar la revisión por su traffic tag.
+          id_token_audience: ${{ needs.preflight.outputs.service-url }}
+          id_token_include_email: true
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Smoke de la revisión candidata (sin tráfico)
+        env:
+          ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
+          CANDIDATE_URL: ${{ steps.candidate.outputs.candidate-url }}
+        run: bash .github/scripts/cd/smoke-backend.sh "$CANDIDATE_URL"
+      - name: Promover al 100 %
+        env:
+          NEW_REVISION: ${{ steps.candidate.outputs.new-revision }}
+          PREV_REVISION: ${{ needs.preflight.outputs.prev-revision }}
+          API_IMAGE: ${{ needs.publish.outputs.api-image }}
+        run: bash .github/scripts/cd/promote-api.sh
+      - name: Smoke del servicio
+        env:
+          ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
+        run: bash .github/scripts/cd/smoke-backend.sh "$SERVICE_URL"
+
+  update-expirations:
+    name: Job de vencimientos (misma imagen)
+    needs: [publish, deploy-api]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: ${{ env.GCLOUD_VERSION }}
+      - env:
+          API_IMAGE: ${{ needs.publish.outputs.api-image }}
+        run: bash .github/scripts/cd/update-expirations.sh
+
+  deploy-hosting:
+    name: Firebase Hosting
+    needs: [preflight, build-web, update-expirations]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      hosting-version: ${{ steps.hosting.outputs.hosting-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hosting-dist
+          path: ${{ runner.temp }}/hosting
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: ${{ env.GCLOUD_VERSION }}
+      - id: hosting
+        env:
+          DIST_DIR: ${{ runner.temp }}/hosting
+          PREV_HOSTING_VERSION: ${{ needs.preflight.outputs.prev-hosting-version }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: bash .github/scripts/cd/deploy-hosting.sh
+
+  # --- Resumen final: estado de cada etapa, evidencia y rollback (también si algo falló) ---
+  report:
+    name: Resumen y rollback
+    needs: [guard, backend-ci, frontend-ci, docker-ci, scan, build-web, preflight, publish, migrate, deploy-api, update-expirations, deploy-hosting]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+          MODE: ${{ inputs.mode }}
+          COMMIT_SHA: ${{ github.sha }}
+          EVIDENCE_DIR: ${{ runner.temp }}/evidencia
+        run: bash .github/scripts/cd/report.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evidencia-despliegue
+          path: ${{ runner.temp }}/evidencia/despliegue.json
+          if-no-files-found: error
+          retention-days: 90
