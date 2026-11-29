@@ -22,6 +22,8 @@
     "seed:lrv": "npx ts-node --transpile-only prisma/seeds/seed.lotes_reservas_ventas.ts",
     "qa:api": "npx ts-node --transpile-only scripts/qa/api-permisos.qa.ts",
     "seed:qa": "npx ts-node --transpile-only prisma/seeds/seed.qa.ts",
+    "seed:staging": "npx ts-node --transpile-only src/scripts/staging-seed/cli.ts",
+    "seed:staging:docs": "npx ts-node --transpile-only src/scripts/staging-seed/documents.ts",
     "jobs:expirations": "npx ts-node --transpile-only src/jobs/runExpirations.ts",
     "jobs:expirations:prod": "node dist/jobs/runExpirations.js"
   },

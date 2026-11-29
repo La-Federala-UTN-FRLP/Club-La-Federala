@@ -1,0 +1,150 @@
+// Validación posterior (solo lectura): reglas de negocio sobre los datos del seed, invariantes
+// globales de unicidad y compatibilidad con los reportes. Devuelve la lista de fallas.
+
+import prisma from '../../config/prisma';
+import { determinarEstadoCobro, determinarEstadoCuota } from '../../domain/pagoState/pagoState.rules';
+import { montoVentaEsperadoDesdeReserva, MONTO_VENTA_RESERVA_TOLERANCIA } from '../../domain/reserva/reservaMontoVenta.utils';
+import * as reporte from '../../services/reporte.service';
+import type { Ctx } from './seed';
+import { DEMO_LOTE_PREFIX, DEMO_NUMERO_PREFIX, DEMO_PAGO_PREFIX } from './markers';
+
+const n = (v: unknown) => Number(v);
+const casi = (a: number, b: number) => Math.abs(a - b) <= MONTO_VENTA_RESERVA_TOLERANCIA;
+
+export type Resultado = { fallas: string[]; metricas: Record<string, unknown> };
+
+export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultado> {
+    const fallas: string[] = [];
+    const falla = (m: string) => fallas.push(m);
+    const demoNum = { startsWith: DEMO_NUMERO_PREFIX };
+
+    // ---- Lotes: estado final esperado ----
+    const lotes = await prisma.lote.findMany({ where: { descripcion: { startsWith: DEMO_LOTE_PREFIX } }, include: { propietario: { select: { identificadorValor: true } } } });
+    const porMapId = new Map(lotes.map((l) => [l.mapId!, l]));
+    for (const f of ctx.finales) {
+        const l = porMapId.get(f.mapId);
+        if (!l) { falla(`lote ${f.mapId} ausente`); continue; }
+        if (l.estado !== f.estado) falla(`lote ${f.mapId}: estado ${l.estado}, esperado ${f.estado}`);
+        if (l.subestado !== f.subestado) falla(`lote ${f.mapId}: subestado ${l.subestado}, esperado ${f.subestado}`);
+        if (!l.propietario.identificadorValor.endsWith(f.propietario)) falla(`lote ${f.mapId}: propietario inesperado`);
+    }
+    if (lotes.some((l) => ctx.ocupados.has(l.mapId!))) falla('un lote demo ocupa un mapId preexistente');
+
+    // ---- Invariantes globales (toda la base) ----
+    const vigentes = await prisma.reserva.groupBy({ by: ['loteId'], where: { estado: { in: ['ACTIVA', 'ACEPTADA'] }, ventaId: null, estadoOperativo: 'OPERATIVO' }, _count: true });
+    for (const g of vigentes) if (g._count > 1) falla(`lote ${g.loteId}: más de una reserva vigente`);
+    const priAct = await prisma.prioridad.groupBy({ by: ['loteId'], where: { estado: 'ACTIVA' }, _count: true });
+    for (const g of priAct) if (g._count > 1) falla(`lote ${g.loteId}: más de una prioridad activa`);
+    const alqAct = await prisma.alquiler.groupBy({ by: ['loteId'], where: { estado: 'ACTIVO' }, _count: true });
+    for (const g of alqAct) if (g._count > 1) falla(`lote ${g.loteId}: más de un alquiler activo`);
+
+    // ---- Coherencia lote ↔ operaciones (lotes demo) ----
+    const ids = lotes.map((l) => l.id);
+    const [reservas, prioridades, promos, ventas, alquileres] = await Promise.all([
+        prisma.reserva.findMany({ where: { loteId: { in: ids } }, include: { cliente: true, ofertas: { orderBy: { createdAt: 'asc' } } } }),
+        prisma.prioridad.findMany({ where: { loteId: { in: ids } } }),
+        prisma.promocion.findMany({ where: { loteId: { in: ids } } }),
+        prisma.venta.findMany({ where: { loteId: { in: ids } }, include: { compradores: true, reservaConsumo: true, planPagos: { include: { cuotas: { include: { pagos: true } } } }, pagosRegistrados: true } }),
+        prisma.alquiler.findMany({ where: { loteId: { in: ids } } }),
+    ]);
+    for (const l of lotes) {
+        const vig = reservas.filter((r) => r.loteId === l.id && !r.ventaId && ['ACTIVA', 'ACEPTADA', 'CONTRAOFERTA'].includes(r.estado));
+        const pri = prioridades.filter((p) => p.loteId === l.id && p.estado === 'ACTIVA');
+        const pro = promos.filter((p) => p.loteId === l.id && p.activa);
+        const vta = ventas.filter((v) => v.loteId === l.id && v.estado !== 'CANCELADA' && v.estadoOperativo === 'OPERATIVO');
+        const esperado = vta.length ? 'VENDIDO' : vig.length ? 'RESERVADO' : pri.length ? 'CON_PRIORIDAD' : pro.length ? 'EN_PROMOCION' : null;
+        if (esperado && l.estado !== esperado) falla(`lote ${l.mapId}: ${l.estado} con operación que exige ${esperado}`);
+        if (!esperado && !['DISPONIBLE', 'NO_DISPONIBLE'].includes(l.estado)) falla(`lote ${l.mapId}: ${l.estado} sin operación que lo sostenga`);
+        if (pro.length && l.estado === 'EN_PROMOCION' && !casi(n(l.precio), n(pro[0].precioPromocional))) falla(`lote ${l.mapId}: precio distinto del promocional`);
+        if (vta.length > 1) falla(`lote ${l.mapId}: más de una venta vigente`);
+    }
+    for (const p of promos) if (n(p.precioPromocional) >= n(p.precioAnterior)) falla(`promoción del lote ${p.loteId}: precio promocional no menor`);
+    for (const a of alquileres) if (a.estado === 'FINALIZADO' && (!a.fechaFin || a.fechaFin < a.fechaInicio)) falla(`alquiler ${a.id}: fechas inválidas`);
+
+    // ---- Reservas: ofertas, consumo y aislamiento ----
+    for (const r of reservas.filter((x) => x.numero.startsWith(DEMO_NUMERO_PREFIX))) {
+        if (r.ofertas.length === 0) falla(`${r.numero}: sin ofertas`);
+        else {
+            if (!casi(n(r.ofertaInicial), n(r.ofertas[0].monto))) falla(`${r.numero}: ofertaInicial ≠ primera oferta`);
+            if (!casi(n(r.ofertaActual), n(r.ofertas[r.ofertas.length - 1].monto))) falla(`${r.numero}: ofertaActual ≠ última oferta`);
+        }
+        if (r.inmobiliariaId && r.cliente.inmobiliariaId !== r.inmobiliariaId) falla(`${r.numero}: cliente de otra inmobiliaria`);
+        for (const o of r.ofertas) if ((o.ownerType === 'INMOBILIARIA') !== (o.efectorId != null)) falla(`${r.numero}: efector de oferta inconsistente`);
+        if (r.ventaId && r.estado !== 'ACEPTADA') falla(`${r.numero}: consumida por venta pero no ACEPTADA`);
+    }
+
+    // ---- Ventas, planes, cuotas y pagos ----
+    let cuotasTotal = 0, pagosTotal = 0;
+    for (const v of ventas.filter((x) => x.numero.startsWith(DEMO_NUMERO_PREFIX))) {
+        if (v.estado === 'ESCRITURADO' && !v.fechaEscrituraReal) falla(`${v.numero}: ESCRITURADO sin fechaEscrituraReal`);
+        if (v.estado === 'CANCELADA' && (!v.fechaCancelacion || !v.motivoCancelacion)) falla(`${v.numero}: CANCELADA sin fecha o motivo`);
+        if (!v.compradores.some((c) => c.id === v.compradorId)) falla(`${v.numero}: comprador principal fuera de compradores`);
+        if (v.inmobiliariaId && v.compradores.some((c) => c.inmobiliariaId !== v.inmobiliariaId)) falla(`${v.numero}: comprador de otra inmobiliaria`);
+        const r = v.reservaConsumo;
+        if (r) {
+            if (!v.compradores.some((c) => c.id === r.clienteId)) falla(`${v.numero}: el cliente de la reserva no es comprador`);
+            if (r.inmobiliariaId !== v.inmobiliariaId) falla(`${v.numero}: inmobiliaria distinta de la reserva`);
+            if (!casi(n(v.monto), montoVentaEsperadoDesdeReserva({ ...r, estado: 'ACEPTADA' }))) falla(`${v.numero}: monto ≠ oferta aceptada`);
+        }
+        const plan = v.planPagos.find((p) => p.esVigente);
+        let pagado = 0, saldo = 0;
+        if (plan) {
+            const sena = r?.sena ? n(r.sena) : 0;
+            if (!casi(n(plan.montoTotalPlanificado), n(v.monto) - sena)) falla(`${v.numero}: total del plan ≠ venta − seña`);
+            for (const c of plan.cuotas) {
+                cuotasTotal++;
+                const pagosC = c.pagos.reduce((a, p) => a + n(p.monto), 0);
+                const exigible = n(c.montoOriginal) + n(c.montoRecargoManual);
+                if (!casi(n(c.montoTotalExigible), exigible)) falla(`${v.numero} cuota ${c.numeroCuota}: exigible`);
+                if (!casi(n(c.montoPagado), pagosC)) falla(`${v.numero} cuota ${c.numeroCuota}: pagado ≠ suma de pagos`);
+                if (!casi(n(c.saldoPendiente), Math.max(0, exigible - pagosC))) falla(`${v.numero} cuota ${c.numeroCuota}: saldo`);
+                if (c.estadoCuota !== determinarEstadoCuota(pagosC, Math.max(0, exigible - pagosC))) falla(`${v.numero} cuota ${c.numeroCuota}: estado`);
+                pagado += n(c.montoPagado); saldo += n(c.saldoPendiente);
+            }
+            for (const p of v.pagosRegistrados) {
+                pagosTotal++;
+                if (p.fechaPago < v.fechaVenta || p.fechaPago > now) falla(`${v.numero}: pago fuera de fecha`);
+                if (!(p.referencia ?? '').startsWith(DEMO_PAGO_PREFIX)) falla(`${v.numero}: pago sin referencia demo`);
+            }
+        }
+        const cobroEsperado = plan ? determinarEstadoCobro(pagado, saldo) : 'PENDIENTE';
+        if (v.estadoCobro !== cobroEsperado) falla(`${v.numero}: estadoCobro ${v.estadoCobro}, esperado ${cobroEsperado}`);
+    }
+
+    // ---- Prioridades y aislamiento entre inmobiliarias ----
+    const demoPri = await prisma.prioridad.findMany({ where: { numero: demoNum } });
+    for (const p of demoPri) {
+        if ((p.ownerType === 'INMOBILIARIA') !== (p.inmobiliariaId != null)) falla(`${p.numero}: dueño inconsistente`);
+        if (p.estado === 'ACTIVA' && p.fechaFin <= now) falla(`${p.numero}: activa con fecha vencida`);
+    }
+    for (const inmo of await prisma.inmobiliaria.findMany({ where: { razonSocial: { endsWith: ' (DEMO)' } } })) {
+        const activas = await prisma.prioridad.count({ where: { inmobiliariaId: inmo.id, estado: 'ACTIVA' } });
+        if (activas > inmo.maxPrioridadesActivas) falla(`${inmo.nombre}: supera el máximo de prioridades activas`);
+        if (!inmo.userId) falla(`${inmo.nombre}: sin usuario INMOBILIARIA`);
+    }
+    for (const r of await prisma.reserva.findMany({ where: { numero: demoNum, estado: { in: ['ACTIVA', 'CONTRAOFERTA', 'ACEPTADA'] }, ventaId: null } })) {
+        if (r.fechaFinReserva <= now && r.estado !== 'ACEPTADA') falla(`${r.numero}: vigente con fecha de fin vencida`);
+    }
+    const familia = await prisma.persona.findMany({ where: { identificadorValor: { startsWith: 'DEMO-' }, categoria: 'MIEMBRO_FAMILIAR' }, include: { jefeDeFamilia: true } });
+    for (const p of familia) if (!p.jefeDeFamilia || p.jefeDeFamilia.categoria !== 'OPERATIVA') falla(`persona ${p.identificadorValor}: miembro sin jefe operativo`);
+
+    // ---- Compatibilidad con reportes (los mismos servicios que usa la API y el panel Resumen) ----
+    const hoy = now.toISOString().slice(0, 10);
+    const desde = new Date(now.getTime() - 300 * 86400000).toISOString().slice(0, 10);
+    const inv = await reporte.getReporteInventario({} as any);
+    const vts = await reporte.getReporteVentas({ desde, hasta: hoy } as any);
+    const cv = await reporte.getReporteCuotasVencidas({ moneda: 'USD' } as any);
+    if (inv.filas.length === 0) falla('reporte de inventario vacío');
+    if (vts.filas.length === 0) falla('reporte de ventas vacío');
+    if (cv.cuotas === 0) falla('reporte de cuotas vencidas sin cuotas (el dataset incluye atrasos)');
+
+    return {
+        fallas,
+        metricas: {
+            lotesDemo: lotes.length, cuotasDemo: cuotasTotal, pagosDemo: pagosTotal,
+            inventario: inv.totales.porEstado, ofrecibles: inv.totales.ofrecibles,
+            ventas: { iniciadas: vts.tarjetas.iniciadas, escrituradas: vts.tarjetas.escrituradas, canceladas: vts.tarjetas.canceladas },
+            cuotasVencidas: { cuotas: cv.cuotas, ventas: cv.ventas, saldoVencido: cv.saldoVencido },
+        },
+    };
+}
