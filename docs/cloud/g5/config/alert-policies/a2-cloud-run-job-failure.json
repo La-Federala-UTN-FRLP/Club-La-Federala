@@ -1,0 +1,37 @@
+{
+  "combiner": "OR",
+  "conditions": [
+    {
+      "conditionThreshold": {
+        "aggregations": [
+          {
+            "alignmentPeriod": "300s",
+            "perSeriesAligner": "ALIGN_SUM"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "duration": "0s",
+        "filter": "resource.type = \"cloud_run_job\" AND metric.type = \"run.googleapis.com/job/completed_execution_count\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.location = \"southamerica-east1\" AND resource.labels.job_name = one_of(\"federala-staging-expirations\", \"federala-staging-migrate\") AND metric.labels.result = \"failed\"",
+        "trigger": {
+          "count": 1
+        }
+      },
+      "displayName": "Al menos una ejecucion fallida de Cloud Run Job"
+    }
+  ],
+  "displayName": "Federala Staging - Cloud Run - Job Failure",
+  "documentation": {
+    "content": "Se detecto al menos una ejecucion fallida de un Cloud Run Job\ndel entorno staging de La Federala.\n\nJobs monitoreados:\n- federala-staging-expirations\n- federala-staging-migrate\n\nAcciones recomendadas:\n\n1. Identificar el Job y la ejecucion afectados.\n2. Revisar los logs de la ejecucion en Cloud Logging.\n3. Verificar errores de aplicacion, permisos y conectividad.\n4. Revisar la imagen y configuracion utilizadas.\n5. Evaluar el estado de los datos antes de reejecutar.\n6. Registrar el incidente y su resolucion.\n\nNo reejecutar migraciones o procesos de vencimientos\nautomaticamente sin revisar la causa y sus efectos.\n\nEntorno: staging.\nResponsable: equipo Cloud de La Federala.",
+    "mimeType": "text/markdown"
+  },
+  "enabled": true,
+  "notificationChannels": [
+    "projects/la-federala-staging-utn/notificationChannels/NOTIFICATION_CHANNEL_ID"
+  ],
+  "userLabels": {
+    "checkpoint": "2",
+    "component": "jobs",
+    "control": "g5-3-a2",
+    "environment": "staging"
+  }
+}

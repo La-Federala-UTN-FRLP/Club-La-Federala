@@ -1,0 +1,185 @@
+{
+  "displayName": "La Federala - Staging Overview",
+  "gridLayout": {
+    "columns": "2",
+    "widgets": [
+      {
+        "title": "Backend - HTTP requests by status class",
+        "xyChart": {
+          "dataSets": [
+            {
+              "plotType": "LINE",
+              "targetAxis": "Y1",
+              "timeSeriesQuery": {
+                "timeSeriesFilter": {
+                  "aggregation": {
+                    "alignmentPeriod": "300s",
+                    "crossSeriesReducer": "REDUCE_SUM",
+                    "groupByFields": [
+                      "metric.labels.response_code_class"
+                    ],
+                    "perSeriesAligner": "ALIGN_SUM"
+                  },
+                  "filter": "resource.type = \"cloud_run_revision\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.location = \"southamerica-east1\" AND resource.labels.service_name = \"federala-staging-api\" AND metric.type = \"run.googleapis.com/request_count\""
+                }
+              }
+            }
+          ],
+          "yAxis": {
+            "label": "Requests / 5 min",
+            "scale": "LINEAR"
+          }
+        }
+      },
+      {
+        "title": "Backend - Request latency p95 by series",
+        "xyChart": {
+          "dataSets": [
+            {
+              "plotType": "LINE",
+              "targetAxis": "Y1",
+              "timeSeriesQuery": {
+                "timeSeriesFilter": {
+                  "aggregation": {
+                    "alignmentPeriod": "300s",
+                    "perSeriesAligner": "ALIGN_PERCENTILE_95"
+                  },
+                  "filter": "resource.type = \"cloud_run_revision\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.location = \"southamerica-east1\" AND resource.labels.service_name = \"federala-staging-api\" AND metric.type = \"run.googleapis.com/request_latencies\""
+                }
+              }
+            }
+          ],
+          "yAxis": {
+            "label": "Milliseconds",
+            "scale": "LINEAR"
+          }
+        }
+      },
+      {
+        "title": "Cloud Run - Container instances",
+        "xyChart": {
+          "dataSets": [
+            {
+              "plotType": "LINE",
+              "targetAxis": "Y1",
+              "timeSeriesQuery": {
+                "timeSeriesFilter": {
+                  "aggregation": {
+                    "alignmentPeriod": "300s",
+                    "perSeriesAligner": "ALIGN_MEAN"
+                  },
+                  "filter": "resource.type = \"cloud_run_revision\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.location = \"southamerica-east1\" AND resource.labels.service_name = \"federala-staging-api\" AND metric.type = \"run.googleapis.com/container/instance_count\""
+                }
+              }
+            }
+          ],
+          "yAxis": {
+            "label": "Instances",
+            "scale": "LINEAR"
+          }
+        }
+      },
+      {
+        "title": "Cloud SQL - Availability",
+        "xyChart": {
+          "dataSets": [
+            {
+              "plotType": "LINE",
+              "targetAxis": "Y1",
+              "timeSeriesQuery": {
+                "timeSeriesFilter": {
+                  "aggregation": {
+                    "alignmentPeriod": "60s",
+                    "perSeriesAligner": "ALIGN_MIN"
+                  },
+                  "filter": "resource.type = \"cloudsql_database\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.database_id = \"la-federala-staging-utn:federala-staging-db\" AND metric.type = \"cloudsql.googleapis.com/database/up\""
+                }
+              }
+            }
+          ],
+          "yAxis": {
+            "label": "Availability (0 or 1)",
+            "scale": "LINEAR"
+          }
+        }
+      },
+      {
+        "title": "Cloud SQL - CPU utilization",
+        "xyChart": {
+          "dataSets": [
+            {
+              "plotType": "LINE",
+              "targetAxis": "Y1",
+              "timeSeriesQuery": {
+                "timeSeriesFilter": {
+                  "aggregation": {
+                    "alignmentPeriod": "300s",
+                    "perSeriesAligner": "ALIGN_MEAN"
+                  },
+                  "filter": "resource.type = \"cloudsql_database\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.database_id = \"la-federala-staging-utn:federala-staging-db\" AND metric.type = \"cloudsql.googleapis.com/database/cpu/utilization\""
+                }
+              }
+            }
+          ],
+          "yAxis": {
+            "label": "Utilization (fraction)",
+            "scale": "LINEAR"
+          }
+        }
+      },
+      {
+        "title": "Cloud SQL - Disk utilization",
+        "xyChart": {
+          "dataSets": [
+            {
+              "plotType": "LINE",
+              "targetAxis": "Y1",
+              "timeSeriesQuery": {
+                "timeSeriesFilter": {
+                  "aggregation": {
+                    "alignmentPeriod": "300s",
+                    "perSeriesAligner": "ALIGN_MEAN"
+                  },
+                  "filter": "resource.type = \"cloudsql_database\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.database_id = \"la-federala-staging-utn:federala-staging-db\" AND metric.type = \"cloudsql.googleapis.com/database/disk/utilization\""
+                }
+              }
+            }
+          ],
+          "yAxis": {
+            "label": "Utilization (fraction)",
+            "scale": "LINEAR"
+          }
+        }
+      },
+      {
+        "title": "Cloud Run Jobs - Completed executions",
+        "xyChart": {
+          "dataSets": [
+            {
+              "plotType": "LINE",
+              "targetAxis": "Y1",
+              "timeSeriesQuery": {
+                "timeSeriesFilter": {
+                  "aggregation": {
+                    "alignmentPeriod": "3600s",
+                    "crossSeriesReducer": "REDUCE_SUM",
+                    "groupByFields": [
+                      "resource.labels.job_name",
+                      "metric.labels.result"
+                    ],
+                    "perSeriesAligner": "ALIGN_SUM"
+                  },
+                  "filter": "resource.type = \"cloud_run_job\" AND resource.labels.project_id = \"la-federala-staging-utn\" AND resource.labels.location = \"southamerica-east1\" AND resource.labels.job_name = one_of(\"federala-staging-expirations\", \"federala-staging-migrate\") AND metric.type = \"run.googleapis.com/job/completed_execution_count\""
+                }
+              }
+            }
+          ],
+          "yAxis": {
+            "label": "Executions / 1 hour",
+            "scale": "LINEAR"
+          }
+        }
+      }
+    ]
+  }
+}
