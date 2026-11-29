@@ -84,7 +84,7 @@ Revisión del código del backend (`d810f45`):
 | Jobs (`src/jobs/runExpirations.ts`) | Líneas `[runExpirations] …` con conteos, errores por `safeErrorForLog` y `exitCode` 0/1, que alimenta `result` de A2. |
 | Resumen IA (`reporteResumen.service.ts`) | Ya emitía JSON estructurado con `severity` (sin request ID). |
 | `/health` | Liveness sin dependencias (`200 {"status":"ok"}`, `no-store`). No hay uptime check de Monitoring sobre `/health`. El servicio usa la startup probe TCP por defecto (puerto 8080) y no define liveness probe. |
-| Request ID | En staging (revisión `00002-rsq`) **no existe**: los logs de la app no llevan identificador de request ni el campo `trace` (0 de 115 líneas stdout en 7 días). **Implementado en la rama `chore/g5-observability`, todavía sin desplegar** (ver [Logging estructurado](#logging-estructurado-rama-local-pendiente-de-despliegue)). |
+| Request ID | En la revisión `00002-rsq` no existía (0 de 115 líneas stdout en 7 días con `trace`). **Desplegado desde el 29/11/2026 en `federala-staging-api-00005-ney`** con PR #384 (ver [Logging estructurado](#logging-estructurado)). |
 | Tracing | **Sin OpenTelemetry ni dependencias de tracing en la app.** Cloud Run envía trazas muestreadas de la plataforma a Cloud Trace (1 en 7 días con el tráfico actual), y su log de requests (`run.googleapis.com/requests`) incluye `trace`, status, latencia, `requestUrl` y `remoteIp`. Es tracing nativo de la plataforma, no instrumentación de la aplicación. |
 
 Tests ejecutados el 29/11/2026: logger, safe-logging, error middleware, F5 y `runExpirations`, 5 suites con 40 tests aprobados.
@@ -93,13 +93,13 @@ Tests ejecutados el 29/11/2026: logger, safe-logging, error middleware, F5 y `ru
 
 ### Brechas frente a #293
 
-1. **Logs estructurados con request ID.** Implementado en esta rama (sección siguiente). Se verificará en Cloud Run después del despliegue de G5.4.
+1. **Logs estructurados con request ID.** Implementados y desplegados (sección siguiente), con validación operativa básica. Falta confirmar la correlación exacta con Cloud Trace.
 2. **Tracing OpenTelemetry "según rúbrica".** La rúbrica no está en el repositorio, así que su exigencia exacta no se puede verificar. La arquitectura prevé OpenTelemetry de forma "progresiva". Hoy solo existe el tracing nativo. Instrumentar con `@opentelemetry/sdk-node` y el exporter de Cloud Trace agrega dependencias y configuración; queda propuesto, sin implementar, hasta confirmar la exigencia.
 3. **Health monitoring.** Falta un uptime check sobre `/health`. Depende del contrato de acceso público de G4 (C1/C3); con el servicio privado requiere autenticación del uptime check.
 
-## Logging estructurado (rama local, pendiente de despliegue)
+## Logging estructurado
 
-Estado: implementado y probado localmente en `chore/g5-observability`. **No está desplegado**: staging sigue emitiendo el formato de texto anterior hasta el despliegue automatizado de G5.4.
+Estado: **desplegado** en `federala-staging-api-00005-ney` (commit `0228d6a`, CD [46274101516](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/46274101516), 29/11/2026), con `GOOGLE_CLOUD_PROJECT=la-federala-staging-utn` configurada. La validación operativa está en [Validación remota](#validación-remota-29112026).
 
 ### Implementación
 
@@ -122,7 +122,7 @@ Estado: implementado y probado localmente en `chore/g5-observability`. **No est�
   - `logging.googleapis.com/spanId`
   - `logging.googleapis.com/trace_sampled`
 - Un header inválido, repetido o un proyecto con formato inválido omiten la correlación. Nunca se copia el valor recibido.
-- El ID de proyecto sale de la variable **`GOOGLE_CLOUD_PROJECT`**, que hoy **no está configurada** en `federala-staging-api`. Sin ella el log funciona igual, con request ID y sin correlación. Agregarla es parte del despliegue de G5.4. El código no tiene el proyecto hardcodeado.
+- El ID de proyecto sale de la variable **`GOOGLE_CLOUD_PROJECT`**, que el CD configuró en `federala-staging-api` (verificado en `00005-ney`). Sin ella el log funciona igual, con request ID y sin correlación. El código no tiene el proyecto hardcodeado.
 - Esto correlaciona los logs de la app con la **traza nativa de Cloud Run**. **No es instrumentación OpenTelemetry**: la app no crea spans propios.
 - Fuente del contrato: el formato de los campos especiales de Cloud Logging y de los headers de traza. Las páginas oficiales (`cloud.google.com/run/docs/logging` y `cloud.google.com/trace/docs/trace-log-integration`) no pudieron consultarse desde la sesión de trabajo por permisos de red. Conviene contrastarlas en la verificación de G5.4.
 
@@ -173,13 +173,18 @@ trace="projects/la-federala-staging-utn/traces/<TRACE_ID>"
 - Se actualizaron `error.middleware.test.ts` y `f5.error-detail.test.ts`, que verificaban el formato anterior, sin aflojar sus aserciones.
 - Typecheck OK; `npm test`: 116 suites y 4214 tests; build OK. El resto del pipeline (frontend, Docker, integración) no se ve afectado por el cambio y conserva la evidencia del CI de #373.
 
-### Validación remota después de G5.4
+### Validación remota (29/11/2026)
 
-1. Configurar `GOOGLE_CLOUD_PROJECT` en el servicio, como parte del despliegue.
-2. Hacer un request y comprobar que la línea aparece como `jsonPayload`, con la `severity` correcta y el `requestId` igual al header `X-Request-Id`.
-3. Con un request trazado, comprobar que el campo `trace` del log de la app coincide con el del log de requests y que la consulta `trace="…"` los muestra juntos.
-4. Repetir el escaneo de JWT, `Bearer`, contraseñas y firmas sobre los logs nuevos.
-5. Diagnosticar un error controlado (ver [Pruebas pendientes](#pruebas-pendientes)) siguiendo el `requestId`.
+| Paso | Estado |
+|---|---|
+| `GOOGLE_CLOUD_PROJECT` configurada en el servicio | **Hecho:** la configuró el CD en `00005-ney` |
+| Registro como `jsonPayload` con `severity` | **Hecho (básico):** Cloud Logging devolvió cuatro registros estructurados con `requestId` y severidades INFO y WARNING |
+| `requestId` igual al header `X-Request-Id` | **No verificado.** Request IDs observados en las respuestas: `/health` 200 → `d2d64ac3-8445-48ae-9548-0bf5bebaba44`; `/api/lotes` 401 → `0d783e0e-1569-464c-8bc6-430ac01b7fde`. El script de PowerShell agrupó los cuatro registros en un array y mostró un contador exterior de uno, así que no se comprobó la coincidencia exacta de esos dos IDs con los registros |
+| Campo `trace` del log de la app igual al del log de requests | **Pendiente:** no se comprobó la correlación efectiva con Cloud Trace |
+| Escaneo de JWT, `Bearer`, contraseñas y firmas sobre los logs nuevos | **Pendiente** |
+| Diagnóstico de un error controlado siguiendo el `requestId` | **Pendiente** (ver [Pruebas pendientes](#pruebas-pendientes)) |
+
+**G5.3: implementación y validación operativa básica completadas; aceptación integral pendiente.**
 
 ### Riesgo de datos en logs de la plataforma
 
@@ -251,7 +256,7 @@ gcloud monitoring policies list --project=$P --format="value(displayName,enabled
 
 | Etapa | Pendiente |
 |---|---|
-| **G5.4** | Desplegar el logger estructurado con `GOOGLE_CLOUD_PROJECT` configurado; verificar `jsonPayload`, `requestId` y correlación con `trace` en Cloud Run; diagnosticar un error controlado. |
+| **G5.4** | Hecho: logger desplegado con `GOOGLE_CLOUD_PROJECT` y registros estructurados con `requestId` observados. **Pendiente:** coincidencia exacta de request IDs con `X-Request-Id`, correlación con Cloud Trace, escaneo de datos sensibles posterior al despliegue, prueba aislada de Job fallido, diagnóstico de un error controlado y revisión visual de las series del dashboard. El canal de notificaciones está probado, pero eso no demuestra el disparo individual de las cinco políticas. |
 | **G4** | Uptime check de `/health` compatible con el modelo de acceso; validación de seguridad, CORS y rate limiting; decidir el tratamiento de query strings con PII en el log de la plataforma. |
 | **G5.4 / G4** | Evaluar startup y liveness probes según los contratos reales (hoy, startup TCP por defecto y sin liveness). |
 | **G6** | Comprobación final contra los requisitos académicos (incluida la exigencia de OpenTelemetry de la rúbrica) y consolidación de evidencias. |

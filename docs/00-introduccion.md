@@ -17,6 +17,7 @@ El [README](../README.md) presenta el producto y la navegación inicial. El segu
 - [`architecture/freeze-pre-cloud.md`](architecture/freeze-pre-cloud.md): deprecations, Cloud checkpoint y backlog post-Cloud.
 - [`cloud/g5/observabilidad-finops.md`](cloud/g5/observabilidad-finops.md): observabilidad, alertas, dashboard y presupuesto de staging (G5.3), con su configuración reproducible.
 - [`cloud/g5/despliegue-continuo.md`](cloud/g5/despliegue-continuo.md): despliegue continuo de staging con GitHub Actions y Workload Identity Federation (G5.4).
+- [`cloud/g5/recuperacion.md`](cloud/g5/recuperacion.md): recuperación de staging (backups, restauración, rollback, runbook) y matriz final de G5 (G5.5).
 - [`Documentacion/`](../Documentacion/README.md): documentación histórica; no es la Knowledge Base activa.
 
 ## Transición y mantenimiento
