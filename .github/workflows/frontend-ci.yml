@@ -10,13 +10,16 @@ on:
       # Los tests de preparación verifican la configuración de Hosting.
       - 'firebase.json'
       - '.github/workflows/frontend-ci.yml'
+  # El CD de staging (staging-cd.yml) lo invoca para validar el SHA exacto que despliega.
+  workflow_call:
 
 permissions:
   contents: read
 
 # Un push nuevo al mismo PR cancela la ejecución anterior. Grupo independiente del Backend CI.
+# Invocado por el CD, el grupo es propio de esa ejecución.
 concurrency:
-  group: frontend-ci-${{ github.event.pull_request.number }}
+  group: frontend-ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -58,6 +61,7 @@ jobs:
       # Un PR no puede ampliar el baseline para aceptar errores nuevos. Si la rama base todavía no
       # tiene baseline (el PR que lo introduce), no hay contra qué comparar.
       - name: Baseline sin ampliaciones respecto de la rama base
+        if: github.event_name == 'pull_request'
         run: |
           git rev-parse --verify --quiet HEAD^2 >/dev/null || { echo "::error::se esperaba el merge commit del PR"; exit 1; }
           if git cat-file -e HEAD^1:frontend/eslint-baseline.json 2>/dev/null; then
@@ -66,6 +70,14 @@ jobs:
           else
             echo "::notice::La rama base no tiene frontend/eslint-baseline.json: este PR lo introduce."
           fi
+
+      # Fuera de un PR (CD sobre main) no hay merge commit ni rama base: el baseline de main es la
+      # referencia y ya pasó la comparación en el PR que lo modificó. El check de errores nuevos sí corre.
+      - name: Baseline en main (sin rama base que comparar)
+        if: github.event_name != 'pull_request'
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::fuera de un PR, solo se valida main (ref: $GITHUB_REF)"; exit 1; }
+          echo "::notice::Ejecución sobre main ($GITHUB_EVENT_NAME): sin comparación con rama base; lint:baseline ya verificó errores nuevos."
 
       - name: Tests del baseline de ESLint
         run: npm run test:lint-baseline
