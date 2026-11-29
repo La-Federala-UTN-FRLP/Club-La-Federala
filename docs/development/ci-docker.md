@@ -19,6 +19,8 @@ En cada pull request hacia `main` que modifique alguna entrada del build: `Backe
 
 Concurrencia propia por PR: un commit nuevo cancela la ejecución anterior sin afectar a Backend CI ni Frontend CI.
 
+También lo invoca el [CD de staging](../cloud/g5/despliegue-continuo.md) (`workflow_call`) con `export-images: true`. Después de todas las validaciones exporta las mismas imágenes: `runtime.tar`, `migrate.tar` y `SHA256SUMS`, en el artefacto `cd-images` con retención de 1 día. Además publica sus IDs y checksums como salidas. El CD las escanea y publica sin reconstruirlas. En los PR no exporta nada.
+
 ## Qué valida
 
 | Paso | Comprobación |

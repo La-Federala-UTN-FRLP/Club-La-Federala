@@ -1,0 +1,20 @@
+{
+  "description": "Política del escaneo de imágenes (.github/scripts/trivy-policy.mjs). Una excepción solo aplica si coincide id + imagen + paquete + versión, tiene approved: true y approvedBy, y no venció. Aprobar requiere revisión humana en el PR (acceptanceOwner). Las evaluaciones registran la aplicabilidad de hallazgos CRITICAL sin fix (no bloquean). Ver docs/cloud/g5/despliegue-continuo.md.",
+  "exceptions": [],
+  "assessments": [
+    {
+      "id": "CVE-2023-45853",
+      "image": "runtime",
+      "package": "zlib1g",
+      "applicability": "No aplica: afecta a zipOpenNewFileInZip4_64 de minizip. La imagen tiene zlib1g 1:1.2.13.dfsg-1 (solo libz.so) y ningún paquete ni biblioteca minizip (verificado con dpkg y find). Debian lo marca will_not_fix para zlib1g.",
+      "reviewed": "2026-11-29"
+    },
+    {
+      "id": "CVE-2023-45853",
+      "image": "migrate",
+      "package": "zlib1g",
+      "applicability": "No aplica: misma base que runtime; zlib1g 1:1.2.13.dfsg-1 sin minizip (verificado con dpkg y find). Debian lo marca will_not_fix para zlib1g.",
+      "reviewed": "2026-11-29"
+    }
+  ]
+}

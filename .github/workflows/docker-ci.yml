@@ -17,13 +17,32 @@ on:
       - 'Backend/scripts/copy-prisma-generated.cjs'
       - 'Backend/src/**'
       - '.github/workflows/docker-ci.yml'
+  # El CD de staging (staging-cd.yml) lo invoca para validar el SHA exacto y exportar las imágenes
+  # validadas, que se escanean y publican sin reconstruir.
+  workflow_call:
+    inputs:
+      export-images:
+        description: Exportar las imágenes validadas como artefacto (solo CD)
+        type: boolean
+        default: false
+    outputs:
+      runtime-id:
+        description: ID de la imagen runtime validada
+        value: ${{ jobs.images.outputs.runtime-id }}
+      migrate-id:
+        description: ID de la imagen migrate validada
+        value: ${{ jobs.images.outputs.migrate-id }}
+      archives-sha256:
+        description: SHA-256 de runtime.tar y migrate.tar
+        value: ${{ jobs.images.outputs.archives-sha256 }}
 
 permissions:
   contents: read
 
 # Un push nuevo al mismo PR cancela la ejecución anterior. Grupo independiente de Backend y Frontend CI.
+# Invocado por el CD, el grupo es propio de esa ejecución.
 concurrency:
-  group: docker-ci-${{ github.event.pull_request.number }}
+  group: docker-ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -31,6 +50,11 @@ jobs:
     name: Docker (runtime y migrate)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+
+    outputs:
+      runtime-id: ${{ steps.export.outputs.runtime-id }}
+      migrate-id: ${{ steps.export.outputs.migrate-id }}
+      archives-sha256: ${{ steps.export.outputs.archives-sha256 }}
 
     env:
       # Etiquetas solo locales del runner: nunca se publican.
@@ -202,6 +226,33 @@ jobs:
           code=$(docker inspect -f '{{.State.ExitCode}}' "$CI_WEB")
           echo "exit code tras SIGTERM: $code"
           [ "$code" = 0 ]
+
+      # Solo para el CD, después de todas las validaciones: las mismas imágenes, sin reconstruir.
+      - name: Exportar imágenes validadas (CD)
+        id: export
+        if: inputs.export-images
+        run: |
+          out="$RUNNER_TEMP/cd-images"
+          mkdir -p "$out"
+          docker save "$RUNTIME_IMAGE" -o "$out/runtime.tar"
+          docker save "$MIGRATE_IMAGE" -o "$out/migrate.tar"
+          (cd "$out" && sha256sum runtime.tar migrate.tar > SHA256SUMS)
+          cat "$out/SHA256SUMS"
+          du -h "$out"/*.tar
+          {
+            echo "runtime-id=$(docker image inspect "$RUNTIME_IMAGE" --format '{{.Id}}')"
+            echo "migrate-id=$(docker image inspect "$MIGRATE_IMAGE" --format '{{.Id}}')"
+            echo "archives-sha256=$(awk '{printf "%s:%s ", $2, $1}' "$out/SHA256SUMS")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Subir imágenes validadas (CD)
+        if: inputs.export-images
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cd-images
+          path: ${{ runner.temp }}/cd-images
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Limpieza
         if: always()

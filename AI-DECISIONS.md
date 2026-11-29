@@ -3598,6 +3598,115 @@ Pendiente de revisión humana. Se propone cerrar G5.3 cuando estén: las pruebas
 - `docs/00-introduccion.md`
 - `AI-DECISIONS.md`
 
+### AI-051 — CD de staging con GitHub Actions y Workload Identity Federation
+
+**Fecha:** 2026-11-29
+**Área:** Cloud / CI/CD / Seguridad / Supply chain
+**Herramientas:** Claude Code (VS Code) + Google Cloud CLI y API de GitHub (solo lectura) + Docker local
+
+#### Problema
+
+#292 pide desplegar staging (API, Jobs y frontend) desde GitHub Actions con WIF, sin claves, con artefactos rastreables por SHA y digest, migraciones controladas, smoke tests y rollback. Además quedaba un pendiente de G5.2: validar el commit integrado en `main` antes de desplegarlo. La federación y el IAM del deployer ya estaban configurados y no debían ampliarse.
+
+#### Prompt / intención
+
+Implementar `.github/workflows/staging-cd.yml` con el nombre que exige la condición de WIF:
+
+- validar el SHA exacto reutilizando los CI;
+- construir, escanear y publicar por digest sin reconstruir;
+- registrar el estado previo;
+- migrar con el Job existente y desplegar la API sin abrir el acceso;
+- actualizar el Job de vencimientos y Hosting;
+- smoke tests y rollback documentado.
+
+Sin commits, sin ejecutar nada en GCP más allá de lecturas, sin roles nuevos ni cambios de dependencias.
+
+#### Propuesta generada por IA
+
+- **DAG** `guard → {backend, frontend, docker}-ci (workflow_call) → scan / build-web → preflight → publish → migrate → deploy-api → update-expirations → deploy-hosting → report`. `id-token: write` solo en los seis jobs que operan en GCP, concurrencia `staging-cd` sin cancelación y modo `preflight` de solo lectura para probar la federación.
+- **Reutilización de los CI.** Los tres workflows de CI agregan `workflow_call`, sin cambiar sus triggers de PR. La comparación del baseline de ESLint queda limitada a `pull_request`, con un paso explícito para `main`. Docker CI exporta las imágenes ya validadas, con IDs y checksums por un segundo canal (salidas del workflow).
+- **Escaneo.** Trivy 0.76.2, fijado por digest, más una política testeada: bloquea CRITICAL con fix y HIGH con fix en `app/node_modules`. Las excepciones son individuales y requieren `approved: true` y `approvedBy`.
+- **Lógica en scripts** (`.github/scripts/cd/`), con un arnés de 63 casos con binarios falsos:
+  - preflight;
+  - revisión de migraciones contra el commit de la imagen migrate desplegada, que se detiene ante migraciones históricas modificadas o destructivas no aprobadas;
+  - tags inmutables por SHA;
+  - revisión sin tráfico, con smoke por `X-Serverless-Authorization` y promoción;
+  - Job de vencimientos con el mismo digest;
+  - Hosting con verificación del index servido por sha256;
+  - resumen con estado parcial y comandos de rollback.
+
+#### Validación humana
+
+- La infraestructura de WIF, IAM y recursos la configuró y verificó la persona responsable (CD1).
+- Pendiente: revisión del PR, **aprobación o rechazo de las tres excepciones de Trivy** y primera ejecución real.
+
+Validaciones que ejecutó la IA (29/11/2026):
+
+- **Lecturas de verificación:**
+  - SHAs de las seis actions en sus repositorios oficiales (commits verificados, `node24`);
+  - `roles/iam.workloadIdentityUser` incluye `getOpenIdToken`, así que no hace falta TokenCreator;
+  - el deployer no tiene lectura de logs;
+  - los tags de las imágenes desplegadas resuelven a commits de `main`;
+  - sin migraciones nuevas desde la imagen migrate desplegada;
+  - release vigente de Hosting `312691564072d9f7`;
+  - `main` exige PR pero no status checks;
+  - no existe el environment `staging`.
+- **Estática y tests:** `actionlint` 1.7.12 y ShellCheck 0.11.0 sin hallazgos; validación estructural del DAG y de los permisos; arnés de 63 casos; tests de la política (7); cadena de integridad del artefacto con Docker real.
+- **Escaneo real** sobre `e94b6a9`: runtime 0 bloqueantes; migrate 3 (`deepmerge-ts` y `effect` del Prisma CLI). Prisma 6.19.3 corrige solo uno.
+- **Defectos propios encontrados y corregidos durante la implementación:**
+  - el tag se verificaba después del push;
+  - un `read <<<"$(...)"` que no propagaba la falla;
+  - `fail` escribía en stdout y el motivo se perdía dentro de `$(...)`;
+  - scripts sin bit de ejecución en Git.
+
+#### Decisión adoptada
+
+Pendiente de revisión humana. Mientras las excepciones de `.github/trivy/exceptions.json` no se aprueben, o no se corrija la dependencia, el modo `deploy` se detiene en el escaneo.
+
+#### Seguimiento — resolución de bloqueos (2026-11-29)
+
+- **Vulnerabilidades de `migrate`** (advisories oficiales de GitHub):
+  - GHSA-ggr8-5vv4-36mx (`deepmerge-ts` 7.1.5);
+  - GHSA-7589-6fvf-x4pw y GHSA-38f7-945m-qr2g (`effect` 3.18.4).
+
+  Las tres llegan por `prisma > @prisma/config`. Revisando su código: `@prisma/config` usa `deepmerge-ts` solo como merger del cargador de `prisma.config.*` (inexistente en el repo) y no usa `Schema.TemplateLiteral` ni `AsyncLocalStorage`. **No aplican** al Job migrate, y el peor caso sería la falla del propio Job, sin acceso a datos ni secretos.
+- **Corrección compatible:** en un sandbox, Prisma 6.18.0 con `overrides` `effect@3.22.1` y `deepmerge-ts@8.0.0` pasa `validate`, `generate`, `migrate deploy` (69 migraciones) y `status`, con `npm audit` limpio en esos paquetes. Prisma 6.19.3 solo corrige uno. Se recomienda el override en un PR propio; no se aplicó.
+- **Política más estricta:**
+  - las excepciones exigen versión exacta, condición de eliminación y responsable de aceptación, y siguen con `approved: false`;
+  - una versión distinta, una vulnerabilidad nueva o una excepción vencida vuelven a bloquear;
+  - los CRITICAL sin fix requieren evaluación registrada (advertencia si falta). CVE-2023-45853 de zlib no aplica: la imagen no tiene minizip.
+- **Audiencia del ID token:** sale de `status.url` del servicio, leída en el preflight. El preflight también verifica que la URL fija del workflow pertenezca al servicio.
+- **Tag `candidate`:** se elimina después de promover. Si el smoke falla, queda en la revisión sin tráfico y `report` deja el comando para quitarlo.
+- **Autorización:** `environment: staging` en `publish`, la primera operación que modifica GCP. Hay una sola aprobación y `preflight` no la requiere. El environment debe crearse a mano con revisores, solo `main` y *prevent self-review*.
+- **Commit de la imagen migrate inicial:** se resuelve con datos reales (`b671914`), sin migraciones nuevas hasta `HEAD`.
+- **Validaciones:** `actionlint` y ShellCheck sin hallazgos, arnés de 68 casos y 9 tests de la política.
+
+#### Seguimiento — corrección de las vulnerabilidades de migrate (2026-11-29)
+
+- **Decisión del equipo:** no aceptar excepciones temporales. Se aplicaron `overrides` acotados al árbol de `@prisma/config`, manteniendo Prisma 6.18.0:
+  - `effect` 3.18.4 → 3.22.1 (GHSA-7589-6fvf-x4pw / CVE-2026-121707 y GHSA-38f7-945m-qr2g / CVE-2026-32887);
+  - `deepmerge-ts` 7.1.5 → 8.0.0 (GHSA-ggr8-5vv4-36mx / CVE-2026-40345).
+- **Lockfile:** se actualizó con npm 10.9.2 para que el diff tocara solo esos dos paquetes; npm 11.6.2 agregaba marcas `peer` ajenas al cambio.
+- **Compatibilidad:** `deepmerge-ts` 8 cambia el merge de `Map` y renombra tipos, pero `@prisma/config` solo lo usa al cargar `prisma.config.*`, que el repo no tiene. `effect` es un minor dentro de 3.x.
+- **Validado:**
+  - `npm ci` limpio y `npm ls` con las versiones corregidas; `npm audit --omit=dev` sin hallazgos en esos paquetes;
+  - backend: generate, validate, typecheck, build, 116 suites y 4214 tests, 69 migraciones, integración 4/21;
+  - Docker CI completo sobre imágenes reconstruidas;
+  - Trivy: migrate de 291 a 288 hallazgos y de 3 a 0 bloqueantes; runtime sin cambios (288, 0).
+- **Control:** el reporte anterior sigue bloqueando con la misma política. Pasa por la corrección, no porque la regla cambió.
+- **Excepciones:** se eliminaron las tres; se conservan el mecanismo, sus tests y la evaluación del CRITICAL de zlib (no aplica, sin minizip).
+- **Retiro de los overrides:** cuando una versión compatible de Prisma traiga las dependencias corregidas.
+- **Residual:** las imágenes conservan 288 hallazgos no bloqueantes (SO, npm de la imagen base, `uuid`); no están libres de vulnerabilidades.
+
+#### Evidencia / archivos relacionados
+
+- `.github/workflows/staging-cd.yml`; `.github/workflows/{backend,frontend,docker}-ci.yml` (`workflow_call`)
+- `.github/scripts/cd/*.sh`, `.github/scripts/trivy-policy.mjs`, `.github/scripts/tests/`
+- `.github/trivy/exceptions.json`, `.github/cd/migraciones-aprobadas.txt`
+- `Backend/package.json`, `Backend/package-lock.json` (overrides de `effect` y `deepmerge-ts`)
+- `docs/cloud/g5/despliegue-continuo.md`, `docs/development/ci-{backend,frontend,docker}.md`, `docs/00-introduccion.md`
+- `AI-DECISIONS.md`
+
 
 
 ## Plantilla para entradas nuevas

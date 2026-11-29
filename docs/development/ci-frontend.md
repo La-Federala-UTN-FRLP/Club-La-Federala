@@ -6,6 +6,8 @@ Workflow: [`.github/workflows/frontend-ci.yml`](../../.github/workflows/frontend
 
 En cada pull request hacia `main` que modifique `frontend/**`, `firebase.json` (lo verifican los tests de preparación) o el propio workflow: apertura, nuevos commits y reapertura. Un commit nuevo en el mismo PR cancela la ejecución anterior. Su grupo de concurrencia es propio: no cancela ni espera al [CI del backend](ci-backend.md). Los PRs que solo tocan el backend o la documentación no lo disparan.
 
+También lo invoca el [CD de staging](../cloud/g5/despliegue-continuo.md) (`workflow_call`) sobre `main`. Ahí no hay merge commit ni rama base, así que la comparación del baseline, que solo corre en `pull_request`, se reemplaza por un paso que exige `refs/heads/main` e informa que el baseline de `main` es la referencia. `lint:baseline` y `test:lint-baseline` corren igual. El CD compila además el build final de Hosting con la API real de staging (job `build-web`).
+
 ## Qué valida
 
 Un único job en `ubuntu-24.04` con Node.js 24 (Vite 6 exige `>=22`), desde `frontend/`, en este orden:

@@ -8,13 +8,15 @@ on:
     paths:
       - 'Backend/**'
       - '.github/workflows/backend-ci.yml'
+  # El CD de staging (staging-cd.yml) lo invoca para validar el SHA exacto que despliega.
+  workflow_call:
 
 permissions:
   contents: read
 
-# Un push nuevo al mismo PR cancela la ejecución anterior.
+# Un push nuevo al mismo PR cancela la ejecución anterior. Invocado por el CD, el grupo es propio de esa ejecución.
 concurrency:
-  group: backend-ci-${{ github.event.pull_request.number }}
+  group: backend-ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
