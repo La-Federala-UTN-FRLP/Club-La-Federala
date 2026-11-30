@@ -5,6 +5,7 @@
 // Acá viven lo que sí es igual en todos: la tarjeta, el submit y el botón.
 
 import { Button } from "react-bootstrap";
+import AiButton from "./AiButton";
 import { BOTON_GENERAR, TEXTO_DESACTUALIZADO } from "./etiquetas";
 
 /**
@@ -23,6 +24,9 @@ import { BOTON_GENERAR, TEXTO_DESACTUALIZADO } from "./etiquetas";
  *   avisa debajo de los campos, sin deshabilitar ni bloquear nada
  * @param {string} [props.textoBoton=BOTON_GENERAR] - Texto del botón de generar. Las tres
  *   vistas no lo pasan y se quedan con el default; el panel de resumen manda el suyo propio.
+ * @param {"primario"|"ai"} [props.variante="primario"] - "ai" dibuja el botón como AiButton
+ *   (destellos, degradado y "Generando…" mientras carga). Solo lo usa el panel de resumen; los
+ *   tres reportes se quedan con el botón primario de siempre.
  * @param {React.ReactNode} props.children - Los campos del filtro
  */
 export default function FiltrosReporte({
@@ -33,6 +37,7 @@ export default function FiltrosReporte({
   acciones = null,
   desactualizado = false,
   textoBoton = BOTON_GENERAR,
+  variante = "primario",
   children,
 }) {
   // Los filtros se aplican con el botón, no en vivo: cada consulta es un GET y el backend
@@ -51,14 +56,22 @@ export default function FiltrosReporte({
       <div className="reporte-filtros-card__acciones">
         {acciones}
 
-        <Button
-          type="submit"
-          variant="primary"
-          className="reporte-filtros-card__boton"
-          disabled={cargando || deshabilitado}
-        >
-          {textoBoton}
-        </Button>
+        {variante === "ai" ? (
+          // Va sobre la tarjeta verde del resumen: tono oscuro. `cargando` lo deshabilita
+          // adentro del AiButton, igual que al primario.
+          <AiButton type="submit" tono="oscuro" cargando={cargando} disabled={deshabilitado}>
+            {textoBoton}
+          </AiButton>
+        ) : (
+          <Button
+            type="submit"
+            variant="primary"
+            className="reporte-filtros-card__boton"
+            disabled={cargando || deshabilitado}
+          >
+            {textoBoton}
+          </Button>
+        )}
       </div>
 
       {/* `role="status"` para que un lector de pantalla anuncie el motivo cuando aparece:

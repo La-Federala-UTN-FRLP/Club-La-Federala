@@ -128,29 +128,8 @@
   gap: var(--space-3);
 }
 
-/* Botón "Resumen para la reunión": mismo criterio visual que los demás controles de la
-   pantalla (alto y radio de control, borde suave, texto medio). No es la acción primaria de
-   la pantalla, así que no usa el verde de --color-action-primary. */
-.reporte-resumen-boton {
-  height: var(--reporte-alto-control);
-  padding: 0 var(--space-4);
-  color: var(--reporte-texto-medio);
-  background: var(--color-text-light);
-  border: 1px solid var(--reporte-borde-control);
-  border-radius: var(--reporte-radio-control);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.reporte-resumen-boton:hover {
-  border-color: var(--reporte-texto-suave);
-}
-
-.reporte-resumen-boton:focus-visible {
-  outline: 2px solid var(--color-action-primary);
-  outline-offset: 2px;
-}
+/* El botón "Resumen para la reunión" es un AiButton: su estilo vive en
+   components/Reportes/AiButton.css, junto con el de "Generar resumen". */
 
 /* Tarjeta "Resumen para la reunión" (40.4, etapa 4): un hijo directo más de
    `.reportes-pantalla`, con su lugar en el flex-wrap de arriba. Por defecto, apilada debajo

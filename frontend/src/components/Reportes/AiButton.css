@@ -1,0 +1,135 @@
+/* src/components/Reportes/AiButton.css */
+/* Botón de funciones de IA. El degradado sale de la paleta del club (tokens.css): verde
+   `--color-action-back` (#0d3730) → dorado `--color-action-highlight` (#ebb648). Nada de
+   violetas: la "marca IA" es el ícono de destellos más el borde en degradado.
+
+   Contraste (WCAG AA, texto 14px/600 necesita 4.5:1):
+   - claro:  texto #0d3730 sobre #ffffff ≈ 13:1; deshabilitado #5b6b63 sobre #f3f5f2 ≈ 5.3:1
+   - oscuro: texto #0d3730 sobre el dorado (#ebb648 → #f3d382) ≥ 7:1
+   El anillo de foco también cumple 3:1 contra su fondo en los dos tonos. */
+
+.ai-boton {
+  --ai-verde: var(--color-action-back, #0d3730);
+  --ai-dorado: var(--color-action-highlight, #ebb648);
+  --ai-dorado-claro: #f3d382;
+  --ai-dorado-oscuro: #8a6212;
+  --ai-degradado: linear-gradient(135deg, var(--ai-verde) 0%, var(--ai-dorado) 100%);
+
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2, 8px);
+  height: var(--reporte-alto-control, 44px);
+  padding: 0 var(--space-4, 16px);
+  color: var(--ai-verde);
+  border: 1.5px solid transparent;
+  border-radius: var(--reporte-radio-control, 12px);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    box-shadow 0.15s ease,
+    filter 0.15s ease,
+    background 0.15s ease;
+}
+
+.ai-boton__icono {
+  flex: 0 0 auto;
+}
+
+/* --- Tono claro: fondo blanco con borde en degradado (padding-box / border-box) --- */
+.ai-boton--claro {
+  background:
+    linear-gradient(#fff, #fff) padding-box,
+    var(--ai-degradado) border-box;
+}
+
+.ai-boton--claro .ai-boton__icono {
+  color: var(--ai-dorado-oscuro);
+}
+
+.ai-boton--claro:hover:not(:disabled) {
+  background:
+    linear-gradient(#fdf8ec, #fdf8ec) padding-box,
+    var(--ai-degradado) border-box;
+  box-shadow: 0 2px 10px rgba(13, 55, 48, 0.14);
+}
+
+.ai-boton--claro:focus-visible {
+  outline: 2px solid var(--ai-verde);
+  outline-offset: 2px;
+}
+
+/* --- Tono oscuro: relleno dorado sobre la tarjeta verde del resumen --- */
+.ai-boton--oscuro {
+  background:
+    linear-gradient(135deg, var(--ai-dorado) 0%, var(--ai-dorado-claro) 100%) padding-box,
+    linear-gradient(135deg, var(--ai-dorado-claro) 0%, var(--ai-dorado) 100%) border-box;
+}
+
+.ai-boton--oscuro:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: 0 0 0 3px rgba(235, 182, 72, 0.25);
+}
+
+.ai-boton--oscuro:focus-visible {
+  outline: 2px solid var(--ai-dorado);
+  outline-offset: 3px;
+}
+
+/* --- Deshabilitado (sin carga): plano y sin degradado, para que no parezca clickeable --- */
+.ai-boton:disabled {
+  cursor: not-allowed;
+}
+
+.ai-boton--claro:disabled:not([aria-busy="true"]) {
+  color: var(--reporte-texto-suave, #5b6b63);
+  background: #f3f5f2;
+  border-color: var(--reporte-borde-control, #d5ddd7);
+}
+
+.ai-boton--claro:disabled:not([aria-busy="true"]) .ai-boton__icono {
+  color: currentColor;
+}
+
+.ai-boton--oscuro:disabled:not([aria-busy="true"]) {
+  color: var(--ai-verde);
+  background: var(--reporte-destacada-suave, #c9d6cf);
+  border-color: transparent;
+}
+
+/* --- Cargando: conserva el degradado (está trabajando, no inhabilitado) --- */
+.ai-boton[aria-busy="true"] {
+  cursor: progress;
+}
+
+.ai-boton__spinner {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: ai-boton-giro 0.8s linear infinite;
+}
+
+@keyframes ai-boton-giro {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Sin movimiento: el anillo queda quieto y el texto "Generando…" es el que avisa. */
+@media (prefers-reduced-motion: reduce) {
+  .ai-boton {
+    transition: none;
+  }
+
+  .ai-boton__spinner {
+    animation: none;
+    border-right-color: currentColor;
+    opacity: 0.6;
+  }
+}
