@@ -169,34 +169,60 @@
   display: none;
 }
 
-/* A partir de 992px, en columna a la derecha del reporte. El selector del override lleva las
-   dos clases (`.reportes-pantalla.reportes-pantalla--con-resumen > .tab-content`, 0-3-0) para
-   ganarle a `.reportes-pantalla > .tab-content` (0-2-0): un empate se resolvería por orden en
-   el archivo, que es frágil. `min-width: 0` porque un ítem flex no baja de su contenido mínimo
-   por default, y sin eso las tablas anchas romperían la columna en vez de scrollear.
-   `align-self: start` en las dos columnas: el contenedor tiene `align-items: center`, y sin
-   esto quedarían centradas verticalmente entre sí en lugar de alineadas arriba. */
+/* A partir de 992px y con el resumen visible, la pantalla deja de ser un flex-wrap y pasa a
+   grid, con cada hijo directo colocado a mano en su fila y su columna.
+   Por qué grid y no flex: en flex el reparto en renglones se decide con el *hypothetical main
+   size*, que es la base del flex YA recortada por `max-width`. El `max-width` que le dejaba
+   el hueco a la tarjeta anulaba entonces el `flex-basis: 100%` del reporte, y el reporte se
+   subía al renglón de las pestañas cada vez que esa fila medía menos que la tarjeta: pasaba en
+   Cobranzas (un solo chip, 382px) desde ~1400px de ventana, donde la tarjeta llega a 388px.
+   Con colocación explícita el ancho de los chips ya no decide nada.
+   `align-items: center` se hereda del bloque de arriba y mantiene centrada la fila de pestañas
+   y chips; las dos columnas de abajo lo anulan con `align-self: start`. Los `order` de los
+   hijos siguen declarados porque los usa el modo flex (abajo de 992px y con el resumen
+   oculto); acá los ignora la colocación explícita. */
 @media (min-width: 992px) {
-  /* El ancho de la tarjeta sale de acá y no de un `clamp` repetido: lo necesitan la tarjeta
-     y el `max-width` del reporte, y tienen que moverse juntos. */
   .reportes-pantalla.reportes-pantalla--con-resumen {
+    /* El ancho de la tarjeta sale de acá y no de un valor repetido: lo usan la columna del
+       resumen y nada más, pero queda con nombre propio para que se lea de dónde sale. */
     --resumen-ancho: clamp(320px, 30%, 400px);
+
+    display: grid;
+    /* 1: la píldora de pestañas, que mide lo que mide. 2: el resto, que arriba ocupan los
+       chips y abajo el reporte. 3: la columna del resumen. `minmax(0, 1fr)` y no `1fr` para
+       que una tabla ancha scrollee en lugar de estirar la columna. */
+    grid-template-columns: auto minmax(0, 1fr) var(--resumen-ancho);
   }
 
-  /* `flex-basis: 100%` para que el reporte SIEMPRE arranque renglón propio: el reparto en
-     renglones se decide con la base, antes de repartir el espacio sobrante, así que una base
-     menor lo deja entrar en el renglón de las pestañas cuando ahí sobra lugar (pasa en
-     Cobranzas, que tiene un solo chip). El `max-width` le devuelve el hueco a la tarjeta, que
-     entonces sí entra al lado. */
+  .reportes-pantalla--con-resumen > .reportes-encabezado {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .reportes-pantalla--con-resumen > .nav-tabs.reportes-tabs {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  /* Los chips llegan hasta el borde derecho: en su fila no hay tarjeta que esquivar, así que
+     disponen del mismo ancho que hoy y no se parten en dos renglones en una ventana angosta. */
+  .reportes-pantalla--con-resumen > .reportes-chips {
+    grid-column: 2 / -1;
+    grid-row: 2;
+  }
+
+  /* El reporte ocupa las dos primeras columnas. Ya no lleva `max-width`: el hueco de la
+     tarjeta es la tercera columna, no un recorte sobre el ancho total. */
   .reportes-pantalla.reportes-pantalla--con-resumen > .tab-content {
-    flex: 1 1 100%;
-    max-width: calc(100% - var(--resumen-ancho) - var(--space-3));
+    grid-column: 1 / 3;
+    grid-row: 3;
     min-width: 0;
     align-self: start;
   }
 
-  .reporte-resumen-card {
-    flex: 0 0 var(--resumen-ancho);
+  .reportes-pantalla--con-resumen > .reporte-resumen-card {
+    grid-column: 3;
+    grid-row: 3;
     align-self: start;
     /* La tabla de lotes es larga; sin esto hay que scrollear hasta el final para volver a ver
        el resumen. */
