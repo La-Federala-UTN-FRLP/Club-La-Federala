@@ -3857,6 +3857,53 @@ Se cierra 301; 302 queda abierta con evidencia parcial. El bug 30 pasa a P2 con 
 - `docs/qa/estado-qa-local-2026-11-27.md`
 - `AI-DECISIONS.md`
 
+### AI-055 — Layout del resumen en Reportes: de flex con max-width a CSS Grid (fix)
+
+**Fecha:** 2026-11-29
+**Área:** Frontend / Reportes
+**Herramientas:** Claude Code y Claude
+
+#### Problema
+
+En Cobranzas, con la ventana a 1400 px o más, el panel "Resumen para la reunión" bajaba a la izquierda, los filtros pasaban a la derecha y las pestañas se desalineaban. En Comercial no ocurría. En la máquina de la autora (ventana de ~1234 px) se veía bien, por eso no se detectó antes de verlo en staging.
+
+#### Prompt / intención
+
+Etapa de diagnóstico de solo lectura y luego una etapa de corrección. Se pidió causa raíz, comparación de ambas pestañas y comportamiento por ancho antes de proponer nada, y que el arreglo no dependiera de un umbral.
+
+#### Propuesta generada por IA
+
+- Propuesta original (AI-047, etapa 5b): `flex: 1 1 100%` + `max-width: calc(100% - ancho del resumen - gap)` en `.tab-content` para forzar renglón propio.
+- Diagnóstico (Claude Code): flexbox arma los renglones con el tamaño hipotético ya recortado por `max-width`, así que el reporte compartía renglón con las pestañas y los chips cuando la tarjeta (clamp(320px, 30%, 400px)) superaba el ancho de esa fila (382 px en Cobranzas, 617 px en Comercial). Pasa desde ~1400 px.
+- Corrección: CSS Grid con colocación explícita de cada hijo (columnas `auto minmax(0, 1fr) var(--resumen-ancho)`), solo desde 992 px y con el resumen visible.
+
+#### Corrección humana
+
+- El arreglo de la etapa 5b se había validado en un solo ancho (1234 px), donde sobraban 47 px de margen, y funcionaba por casualidad. El error de diseño era de la propuesta original y se detectó porque otros integrantes lo veían roto en staging con la ventana maximizada.
+- Se rechazó la alternativa de forzar un salto de renglón con un pseudo-elemento: no elimina la dependencia del `max-width` y suma un `row-gap` de más.
+- La verificación final la hizo Claude (con Claude in Chrome sobre el navegador de la autora), midiendo posiciones y tamaños del DOM a 7 anchos de ventana emulados con iframes (1000 a 1920) en Comercial y Cobranzas, con el resumen visible y oculto, y por debajo de 992 px.
+
+#### Decisión adoptada
+
+- Grid solo bajo `@media (min-width: 992px)` y `.reportes-pantalla--con-resumen`. Por debajo de 992 px y con el resumen oculto se mantiene el modo flex anterior.
+- Se eliminó el `max-width` de `.tab-content`: en grid el 100% se resuelve contra el área de la grilla y habría descontado el ancho del resumen dos veces.
+
+#### Resultado
+
+- `npm run lint`: 162 problemas, igual que la línea base. `npm run build` OK.
+- Medición automatizada en Chrome (hecha por Claude, no por Claude Code): lado a lado y alineado arriba en Comercial y Cobranzas a 1000, 1100, 1234, 1399, 1400, 1600 y 1920 px; sticky correcto con el inventario completo; apilado correcto a 800 y 420 px.
+- No se reprodujo el fallo antes del arreglo en una sesión de medición; la causa se explica por el algoritmo de flexbox y por las capturas de otros integrantes.
+
+#### Limitaciones
+
+- Hay scroll horizontal por debajo de 992 px, sin determinar si es previo a este cambio.
+- No hay tests automatizados del frontend para el layout.
+
+#### Evidencia / archivos relacionados
+
+- `frontend/src/pages/Reportes.css`
+- `AI-DECISIONS.md`
+
 
 
 ## Plantilla para entradas nuevas
