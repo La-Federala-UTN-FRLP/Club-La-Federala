@@ -394,6 +394,7 @@ export default function VistaVentas() {
               filas={datos.filas ?? []}
               gridTemplate={GRID_TEMPLATE}
               filaKey={(fila) => fila.ventaId}
+              claveReinicio={datos}
               vacio={TEXTO_VACIO}
             />
           </TarjetaTabla>

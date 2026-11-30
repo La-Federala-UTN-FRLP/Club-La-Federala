@@ -354,6 +354,7 @@ export default function VistaCuotasVencidas() {
               filas={datos.filas ?? []}
               gridTemplate={GRID_TEMPLATE}
               filaKey={(fila) => fila.cuotaId}
+              claveReinicio={datos}
               vacio={TEXTO_VACIO}
             />
           </TarjetaTabla>

@@ -277,6 +277,7 @@ export default function VistaInventario() {
             filas={datos.filas ?? []}
             gridTemplate={GRID_TEMPLATE}
             filaKey={(fila) => fila.loteId}
+            claveReinicio={datos}
             vacio={TEXTO_VACIO}
           />
         </ResultadoReporte>

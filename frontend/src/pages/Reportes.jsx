@@ -13,6 +13,7 @@ import VistaInventario from "../components/Reportes/VistaInventario";
 import VistaVentas from "../components/Reportes/VistaVentas";
 import VistaCuotasVencidas from "../components/Reportes/VistaCuotasVencidas";
 import PanelResumen from "../components/Reportes/PanelResumen";
+import AiButton from "../components/Reportes/AiButton";
 import "./Reportes.css";
 
 const REPORTE_DEFAULT = "inventario";
@@ -108,14 +109,13 @@ export default function Reportes() {
         </p>
         <div className="reportes-titulo-fila">
           <h1 className="reportes-titulo-pagina">Reportes</h1>
-          <button
-            type="button"
-            className="reporte-resumen-boton"
+          <AiButton
+            tono="claro"
             aria-pressed={resumenVisible}
             onClick={() => setResumenVisible((v) => !v)}
           >
             {resumenVisible ? "Ocultar resumen" : "Resumen para la reunión"}
-          </button>
+          </AiButton>
         </div>
       </div>
 

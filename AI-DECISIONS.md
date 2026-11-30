@@ -3904,6 +3904,61 @@ Etapa de diagnóstico de solo lectura y luego una etapa de corrección. Se pidi�
 - `frontend/src/pages/Reportes.css`
 - `AI-DECISIONS.md`
 
+### AI-056 — Paginación en el cliente de las tablas de Reportes y estilo IA de los botones del resumen
+
+**Fecha:** 2026-11-30
+**Área:** Frontend / Reportes
+**Herramientas:** Claude Code
+
+#### Problema
+
+Las tablas de detalle de Reportes mostraban todas las filas de una vez: con "Todas las fracciones", Inventario de lotes trae unos 300 lotes en una sola tabla. Además, los botones "Resumen para la reunión" / "Ocultar resumen" y "Generar resumen" no se distinguían como funciones de IA, y "Generar resumen" no mostraba que estaba trabajando mientras se generaba el resumen.
+
+#### Prompt / intención
+
+Se pidió primero leer la página de Reportes y proponer un plan antes de tocar código. Las condiciones fueron: evaluar si paginar en el cliente o en el servidor sin cambiar contratos de API sin consultar; 25 filas por defecto con selector de 10, 25 o 50; Anterior / Siguiente y "Mostrando X–Y de N"; volver a la página 1 al cambiar filtros o generar de nuevo; totales y exportación con todos los datos; estilo IA centralizado en un componente reutilizable, con la paleta del club, WCAG AA y `prefers-reduced-motion`; no tocar el layout del panel de resumen ni la lógica o los endpoints del resumen.
+
+#### Propuesta generada por IA
+
+- **Paginación en el cliente:** los endpoints devuelven la lista filtrada completa, no aceptan `page` ni `limit` y calculan los totales sobre esa lista, así que paginar en el servidor exigía cambiar contratos.
+- **`usePaginacion` + `Paginacion`:** se integran en `TablaReportes`, que recibe la lista completa y dibuja solo la página visible.
+- **Vuelta a la página 1:** la señal es `datos`, que es un objeto nuevo en cada consulta, y el reinicio se hace durante el render y no en un efecto. La barra va fuera de `.tl-table` porque la tabla de Cuotas vencidas tiene scroll horizontal propio.
+- **`AiButton`:** ícono `Sparkles` de lucide-react y degradado `--color-action-back` → `--color-action-highlight`. Tiene dos tonos según el fondo: claro en el encabezado y oscuro sobre la tarjeta verde del resumen. Incluye estados de hover, focus, disabled y carga ("Generando…" con spinner, deshabilitado).
+- **`FiltrosReporte`:** suma `variante="ai"` para que solo el panel de resumen cambie de botón.
+- **Tests:** el frontend no tenía runner de tests de componentes. Se propusieron dos opciones: (A) agregar vitest, jsdom y Testing Library, o (B) usar `node --test` con render a string, sin probar interacción.
+
+#### Validación humana
+
+- Se aprobó el plan antes de implementar y se eligió la opción A para los tests.
+- Se decidió no incluir en este cambio el paso de tests de componentes en el CI del frontend que había propuesto la IA.
+- Los commits los rehizo la autora. La IA los había creado sin que se lo pidieran y se deshicieron con `git reset`. La configuración de vitest quedó dentro del commit de tests, porque sola no pasaba `npm test`.
+
+#### Decisión adoptada
+
+- Paginación en el cliente, sin cambios en la API. Los KPIs siguen usando la respuesta completa y la exportación a Excel sigue pidiéndose al backend con los filtros aplicados.
+- `AiButton` como único lugar del estilo IA. Los tres reportes conservan su botón primario "Generar reporte".
+- vitest + Testing Library como runner de tests de componentes (`npm test`), separado de los tests `node --test` existentes.
+
+#### Resultado
+
+- `npm test`: 20 tests OK. Para comprobar que los tests detectan fallas, se quitó a propósito la vuelta a la página 1 y fallaron los 3 tests que la cubren.
+- `npm run lint:baseline`: sin errores nuevos (112, igual que el baseline). `npm run build`, `test:preparation` y `test:lint-baseline`: OK.
+
+#### Limitaciones
+
+- La revisión visual en el navegador (botones IA y barra de paginación en los tres reportes) no formó parte de las validaciones automáticas.
+- Si algún reporte llega a miles de filas, habría que reevaluar la paginación en el servidor, lo que implica cambiar el contrato.
+- Los tests de componentes no corren en el CI.
+
+#### Evidencia / archivos relacionados
+
+- `frontend/src/components/Reportes/usePaginacion.js`, `Paginacion.jsx`, `Paginacion.css`
+- `frontend/src/components/Reportes/TablaReportes.jsx`, `TarjetaTabla.jsx`, `VistaInventario.jsx`, `VistaVentas.jsx`, `VistaCuotasVencidas.jsx`
+- `frontend/src/components/Reportes/AiButton.jsx`, `AiButton.css`, `FiltrosReporte.jsx`, `PanelResumen.jsx`
+- `frontend/src/pages/Reportes.jsx`, `frontend/src/pages/Reportes.css`
+- `frontend/src/components/Reportes/TablaReportes.test.jsx`, `AiButton.test.jsx`, `VistaInventario.test.jsx`
+- `frontend/vitest.config.js`, `frontend/src/test/setup.js`, `frontend/package.json`, `frontend/package-lock.json`
+- `AI-DECISIONS.md`
 
 
 ## Plantilla para entradas nuevas

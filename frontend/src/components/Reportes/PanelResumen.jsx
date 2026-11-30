@@ -122,6 +122,7 @@ export default function PanelResumen({ visible }) {
           motivo={motivo ?? ""}
           desactualizado={desactualizado}
           textoBoton="Generar resumen"
+          variante="ai"
         >
           <Form.Group className="reporte-filtro">
             <Form.Label htmlFor="res-desde">Desde</Form.Label>

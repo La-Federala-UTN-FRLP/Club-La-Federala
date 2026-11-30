@@ -1,9 +1,9 @@
 // src/components/Reportes/TarjetaTabla.jsx
 // Tarjeta que envuelve la tabla de un reporte: título a la izquierda y un detalle a la derecha.
 //
-// `detalle` es texto libre que arma la vista ("9 ventas", "15 cuotas vencidas") y no un
-// "Mostrando X de Y": ninguna de las tres listas del contrato está paginada, el backend
-// devuelve el universo filtrado completo, así que X siempre sería igual a Y.
+// `detalle` es texto libre que arma la vista ("9 ventas", "15 cuotas vencidas") y cuenta la
+// lista completa. El "Mostrando X–Y de N" de la página visible lo dibuja la paginación de
+// TablaReportes, debajo de la tabla.
 
 /**
  * @param {object} props
