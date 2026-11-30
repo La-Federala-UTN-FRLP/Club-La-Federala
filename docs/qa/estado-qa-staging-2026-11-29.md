@@ -3,8 +3,26 @@
 - **Fecha:** 2026-11-29 · **Ambiente:** Staging (Firebase Hosting `la-federala-staging-utn.web.app`, Cloud Run `federala-staging-api`, Cloud SQL privado y bucket GCS privado).
 - **Base de código:** `main` en `12b9289` (incluye #383 a #386).
 - **Datos:** dataset de demostración del PR #386, más los datos de prueba con prefijo `QA-E2E` (ver [Datos creados en staging](#datos-creados-en-staging)).
-- **Issues:** cierra #301 (archivos con storage real) y #302 (recorridos E2E). Estado local previo: [estado-qa-local-2026-11-27.md](estado-qa-local-2026-11-27.md).
-- **Estado general:** 0 bugs P0 y 0 P1 abiertos. Quedan 4 bugs P3 abiertos.
+- **Issues:** cierra #301; aporta evidencia a #302, que queda abierta (faltan 10 recorridos y la cadena completa con documento). Estado local previo: [estado-qa-local-2026-11-27.md](estado-qa-local-2026-11-27.md).
+- **Estado general:** 0 bugs P0 y 0 P1 abiertos. Quedan abiertos 1 bug P2 (bug 30) y 3 bugs P3 (13, 28 y 29).
+
+## Catálogos de casos
+
+Los identificadores (DOC-xx, E2E-xx, REP-xx) corresponden a la Guía de QA funcional v1.0 (341 casos), que es la base del registro Excel de QA. No son los IDs de la matriz G4 del PR #380 (52 casos), aunque algunos coinciden en el nombre.
+
+La tabla muestra qué casos de la guía se usaron en esta corrida para cada área de la matriz G4. Es una correspondencia por área, no uno a uno.
+
+| Área G4 | Casos de la guía usados en esta corrida |
+|---|---|
+| Sesión y roles | E2E-13 y E2E-14 |
+| Agencia A y espejo B | E2E-14 y DOC-02 |
+| Documentos | Los casos ejecutados entre DOC-01 y DOC-19 |
+| Cadena comercial | E2E-02, E2E-05 y E2E-06 |
+| Reportes | REP-07 |
+
+## Evidencia
+
+Resultados por caso en el registro Excel de QA del equipo (`La_Federala_QA_Registro.xlsx`, hojas Casos y Bugs), actualizado el 29/11.
 
 ## Smoke
 
@@ -54,6 +72,8 @@ Los archivos de prueba se purgaron al terminar. La exposición de `Content-Dispo
 
 Sobre el lote 15-41, con la reserva 27 (`QA-E2E-R1`) y la venta 21 (`QA-E2E-V1`).
 
+La cadena ejecutada fue Reserva → Venta → Plan → Pago, con un cliente del dataset. El paso Documento y el alta de Persona no se encadenaron en esta corrida.
+
 | Paso | Resultado |
 |---|---|
 | Reserva `QA-E2E-R1` | 201; el lote queda RESERVADO |
@@ -101,16 +121,24 @@ Los requests rechazados con 409 no crearon registros.
 
 ## Bugs y observaciones
 
-0 bugs P0 y 0 P1 abiertos.
+0 bugs P0 y 0 P1 abiertos. Quedan abiertos 1 bug P2 (bug 30) y 3 bugs P3 (13, 28 y 29).
 
-**Abiertos (P3)**
+**Abiertos**
 
-| Bug | Caso | Descripción |
-|---|---|---|
-| Bug 13 | — | Después del logout, el botón Atrás del navegador muestra la vista cacheada, sin exponer datos nuevos. |
-| Bug 28 | VEN-08 | Un número de venta repetido responde 409 con el mensaje genérico "Violación de unicidad." en lugar de avisar que ese número ya existe. |
-| Bug 29 | DOC-05 | Subir un archivo a un lote inexistente responde 500. |
-| Bug 30 | DOC-07 | Se acepta un archivo con un tipo MIME falso: se valida según lo que declara el navegador. |
+| Bug | Prioridad | Caso | Descripción |
+|---|---|---|---|
+| Bug 13 | P3 | — | Después del logout, el botón Atrás del navegador muestra la vista cacheada, sin exponer datos nuevos. |
+| Bug 28 | P3 | VEN-08 | Un número de venta repetido responde 409 con el mensaje genérico "Violación de unicidad." en lugar de avisar que ese número ya existe. |
+| Bug 29 | P3 | DOC-05 | Subir un archivo a un lote inexistente responde 500. |
+| Bug 30 | P2 | DOC-07 | Se acepta un archivo con un tipo MIME falso: se valida según lo que declara el navegador. |
+
+**Riesgo residual del bug 30**
+
+- **Riesgo:** un usuario con permiso de subida puede subir contenido disfrazado (un tipo de archivo que no es el que declara) que después otro usuario descarga.
+- **Controles vigentes:** autenticación y RBAC para subir (ADMINISTRADOR, GESTOR y TECNICO); lista de extensiones permitidas; límite de tamaño; bucket privado; URL firmada temporal. Los objetos se sirven desde `storage.googleapis.com` como `application/octet-stream`, fuera del origen de la aplicación.
+- **Control faltante:** validar el contenido real del archivo.
+
+Se acepta como P2 abierto para staging, con aceptación explícita del equipo en este PR.
 
 **Observaciones**
 
@@ -141,3 +169,5 @@ Todos los registros de prueba llevan el prefijo `QA-E2E`. Los requests rechazado
 | Pagos (venta 21) | `QA-E2E-P1`, `QA-E2E-P3` y `QA-E2E-P4` | Recorrido E2E |
 | Pagos (venta 21) | `QA-E2E-C1` | Concurrencia |
 | Lotes | 15-41 y 15-40 quedaron VENDIDOS | Recorrido E2E y concurrencia |
+
+**Decisión:** se conservan como evidencia trazable de los recorridos. Están identificados con el prefijo `QA-E2E`, no afectan la demo y su limpieza queda a cargo del equipo con las herramientas de administración.
