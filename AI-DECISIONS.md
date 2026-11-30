@@ -3819,6 +3819,44 @@ Acceso desde el navegador (C1): el coordinador decidió el 29/11/2026 deshabilit
 - `docs/cloud/g4/dataset-demo-staging.md`, `docs/cloud/g5/despliegue-continuo.md`, `docs/00-introduccion.md`
 - `AI-DECISIONS.md`
 
+### AI-054 — QA funcional en staging al 29/11: archivos con GCS real, roles, recorridos E2E y concurrencia
+
+**Fecha:** 2026-11-29
+**Área:** QA / staging / documentación
+**Herramientas:** Claude (chat) con el navegador para ejecutar las pruebas contra Hosting y la API, y consolidar el registro Excel; Claude Code para redactar el documento.
+
+#### Problema
+
+Falta registrar la QA funcional ejecutada en staging antes de la defensa.
+
+#### Prompt / intención
+
+Documentar la QA en staging del 29/11 (archivos con GCS real, roles, aislamiento, recorridos E2E y concurrencia) con el formato del estado de QA local del 27/11, y dejar listo un PR que cierre el issue #301 y aporte evidencia a #302. Solo documentación, sin credenciales, emails de usuarios demo ni URLs firmadas.
+
+#### Propuesta generada por IA
+
+Documento con smoke, roles, archivos GCS, recorridos E2E, concurrencia y hallazgos (`docs/qa/estado-qa-staging-2026-11-29.md`):
+- Smoke de la API y CORS desde Hosting.
+- Lo verificado por rol con los 5 usuarios demo, incluido el aislamiento entre inmobiliarias.
+- Archivos con GCS real: subida, URL firmada, sustitución, ciclo eliminar → restaurar → purgar y permisos; DOC-05 en FAIL (bug 29).
+- Recorrido E2E sobre el lote 15-41, con las cifras de la venta 21 separadas en dos etapas (al terminar el recorrido y después de la prueba de concurrencia).
+- Concurrencia: re-test de los bugs 18, 22, 23 y 24.
+- Bug 30 (P2, con riesgo residual documentado) y bugs P3 13, 28 y 29, observaciones, casos no ejecutados y datos de prueba creados en staging.
+
+#### Validación humana
+
+Justina hizo los logins de los 5 roles, aprobó las pruebas con escritura (autorizadas por Nico) y verificó en el Excel 0 P0 y 0 P1 abiertos. Tras la revisión del PR, se reclasificó el bug 30 a P2 con su riesgo residual documentado y se dejó abierta la 302; los bugs P3 quedan registrados.
+
+#### Decisión adoptada
+
+Se cierra 301; 302 queda abierta con evidencia parcial. El bug 30 pasa a P2 con riesgo residual documentado.
+
+#### Evidencia / archivos relacionados
+
+- `docs/qa/estado-qa-staging-2026-11-29.md`
+- `docs/qa/estado-qa-local-2026-11-27.md`
+- `AI-DECISIONS.md`
+
 
 
 ## Plantilla para entradas nuevas
