@@ -798,7 +798,11 @@ paths:
         reserva consumida por la venta conserva su estado y su vínculo, pero deja de bloquear el lote.
         La venta no cambia de lote: enviar `loteId` responde 400. Reasignar `inmobiliariaId` a una
         inmobiliaria ELIMINADO responde 409; reenviar la inmobiliaria actual de una venta histórica
-        no es una reasignación.
+        no es una reasignación. Cambiar `monto` cuando la venta tiene un plan de pagos vigente (con o
+        sin pagos, aunque esté saldado) responde 409 sin aplicar ningún cambio del request: el plan
+        se armó sobre ese monto (#399, RN-008). Reenviar el mismo monto o editar otros campos no se
+        bloquea. `estadoCobro` admite edición manual (ADMINISTRADOR y GESTOR); es un indicador que el
+        próximo pago, recargo o reemplazo de plan vuelve a calcular, no el saldo financiero.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -898,7 +902,9 @@ paths:
       description: >-
         Venta eliminada o cancelada → 409 (los pagos ya registrados de una venta cancelada se
         conservan). Los pagos concurrentes sobre la misma cuota se registran de a uno: cada uno ve el
-        saldo actualizado y, si lo supera, responde 409.
+        saldo actualizado y, si lo supera, responde 409. Pagos, recargos, alta y reemplazo de plan de
+        una misma venta se serializan (#399): si el plan se reemplazó mientras se registraba el pago,
+        responde 409 sin registrarlo; el pago no se traslada a una cuota del plan nuevo.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -934,7 +940,7 @@ paths:
       summary: Aplicar un recargo manual a una cuota
       description: >-
         Venta eliminada o cancelada → 409. Se aplica de a uno con los pagos de la misma cuota, sobre
-        el saldo actualizado.
+        el saldo actualizado. Si el plan se reemplazó mientras se aplicaba, 409 sin aplicarlo (#399).
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -964,8 +970,11 @@ paths:
       summary: Crear el plan de pago inicial
       description: >-
         La suma de las cuotas debe coincidir con el monto esperado según el tipo de financiación (400).
-        Venta eliminada o con plan vigente → 409. La respuesta es el plan tal como queda persistido:
-        sus montos son Decimal serializados como string.
+        Venta eliminada, cancelada o con plan vigente → 409. Dos altas simultáneas se serializan en la
+        venta: la segunda responde 409 (también si la restricción de un único plan vigente por venta,
+        cuando esté activa, rechaza la inserción). Si el monto de la venta o la seña cambiaron
+        mientras se creaba el plan, o la venta se canceló, 409 sin crearlo (#399). La respuesta es el
+        plan tal como queda persistido: sus montos son Decimal serializados como string.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -999,7 +1008,15 @@ paths:
       tags: [Pagos]
       operationId: reemplazarPlanPago
       summary: Reemplazar el plan de pago vigente
-      description: El plan nuevo cubre el saldo pendiente real; el anterior queda REEMPLAZADO. Montos como number.
+      description: >-
+        El plan nuevo cubre el saldo pendiente real (Σ exigible − Σ pagos del plan vigente); el anterior
+        queda REEMPLAZADO con sus cuotas y pagos como historial. Montos como number. Se decide con la
+        venta bloqueada (#399): si `planVigenteEsperadoId` ya no es el plan vigente (otro reemplazo
+        confirmó antes), la venta está cancelada o eliminada, o el saldo cambió por un pago o recargo
+        concurrente, responde 409 sin escrituras. Un formulario armado sobre un saldo anterior (mismo
+        plan, pero con un pago registrado después) se rechaza porque la suma de las cuotas ya no
+        coincide con el saldo real recalculado por el servidor (409, sin escrituras). Esa comparación
+        tolera hasta 0,01 por redondeo (#401).
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -3320,9 +3337,12 @@ components:
         observaciones: { type: string }
     PlanPagoReemplazar:
       type: object
-      required: [nombre, tipoFinanciacion, cantidadCuotas, fechaInicio, cuotas]
+      required: [nombre, tipoFinanciacion, cantidadCuotas, fechaInicio, cuotas, planVigenteEsperadoId]
       description: Mismas reglas de cuotas que PlanPagoCrear; el total lo fija el saldo pendiente real.
       properties:
+        planVigenteEsperadoId:
+          allOf: [{ $ref: '#/components/schemas/IdEntrada' }]
+          description: Id del plan vigente que el operador estaba viendo al preparar el reemplazo (#399).
         nombre: { type: string, minLength: 1, maxLength: 100 }
         tipoFinanciacion: { $ref: '#/components/schemas/TipoFinanciacion' }
         moneda: { $ref: '#/components/schemas/Moneda' }

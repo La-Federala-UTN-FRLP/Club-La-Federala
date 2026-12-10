@@ -446,6 +446,17 @@ select.field {
   word-wrap: break-word;
   max-width: calc(100% - calc(var(--sale-label-w, 180px) + 12px));
 }
+
+/* Explicación informativa bajo un campo bloqueado (misma alineación que .fieldError) */
+.fieldHint {
+  margin-top: 6px;
+  margin-left: calc(var(--sale-label-w, 180px) + 12px);
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.6);
+  line-height: 1.4;
+  word-wrap: break-word;
+  max-width: calc(100% - calc(var(--sale-label-w, 180px) + 12px));
+}
 .cclf-tab.thin {
   font-weight: 500;
 }

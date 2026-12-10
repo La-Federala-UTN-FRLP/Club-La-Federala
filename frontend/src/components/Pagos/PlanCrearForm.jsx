@@ -9,6 +9,7 @@ import { Trash2, Info } from "lucide-react";
 import { createPlanPagoInicial, reemplazarPlanPago } from "../../lib/api/pagos";
 import { toDateInputValue, fromDateInputToISO } from "../../utils/ventaDateUtils";
 import { mapPagoBackendError, mapReemplazarPlanPagoError } from "../../utils/pagoErrorMapper";
+import { construirPayloadReemplazo } from "./planReemplazoPayload";
 import { fmtMonto } from "../../utils/pagoUtils";
 import { planPagoCreateSchema } from "../../lib/validations/planPagoCreate.schema.js";
 import {
@@ -334,22 +335,12 @@ export default function PlanCrearForm({
       }));
 
       if (isReemplazo) {
-        const payload = {
-          nombre: String(data.nombre).trim(),
-          tipoFinanciacion: data.tipoFinanciacion,
-          cantidadCuotas: Number(data.cantidadCuotas),
-          fechaInicio: fromDateInputToISO(data.fechaInicio),
-          cuotas: cuotasPayload,
-        };
-        if (data.montoAnticipo !== undefined && data.montoAnticipo !== "") {
-          payload.montoAnticipo = Number(data.montoAnticipo);
-        }
-        if (data.observaciones?.trim()) {
-          payload.observaciones = data.observaciones.trim();
-        }
-        if (data.descripcion?.trim()) {
-          payload.descripcion = data.descripcion.trim();
-        }
+        const payload = construirPayloadReemplazo(
+          data,
+          cuotasPayload,
+          reemplazoContext?.planId,
+          fromDateInputToISO
+        );
         await reemplazarPlanPago(ventaId, payload);
       } else {
         const montoTotalPlanificadoNum =

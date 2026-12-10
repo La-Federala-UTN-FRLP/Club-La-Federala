@@ -16,8 +16,11 @@ import {
   roundMoney2,
   toNum,
   type PagoUserContext,
+  assertVentaAdmitePlanes,
+  conConflictoDeUnicidad,
 } from './pago.shared';
 import { MONTO_VENTA_RESERVA_TOLERANCIA } from '../domain/reserva/reservaMontoVenta.utils';
+import { bloquearVenta } from './ventaLock';
 
 type PagoConCuotaHistorica = Prisma.PagoRegistradoGetPayload<{
   include: {
@@ -342,6 +345,7 @@ export async function createPlanPagoInicial(
     where: { id: ventaId },
     select: {
       id: true,
+      estado: true,
       estadoOperativo: true,
       monto: true,
       reservaConsumo: { select: { sena: true } },
@@ -359,6 +363,7 @@ export async function createPlanPagoInicial(
     error.statusCode = 409;
     throw error;
   }
+  assertVentaAdmitePlanes(venta);
 
   const montoVenta = toNum(venta.monto);
   const rc = venta.reservaConsumo;
@@ -399,7 +404,44 @@ export async function createPlanPagoInicial(
   const montoFinanciado = calcularMontoFinanciado(payload.montoTotalPlanificado, anticipo);
   const createdBy = user?.email ?? null;
 
-  const result = await prisma.$transaction(async (tx) => {
+  const result = await conConflictoDeUnicidad('La venta ya tiene un plan de pago vigente', () => prisma.$transaction(async (tx) => {
+    // #399: con la venta bloqueada (ver ventaLock.ts) se repiten los controles sobre datos vigentes.
+    // Dos altas simultáneas se serializan: la segunda ve el plan de la primera y responde 409 sin
+    // escribir. Si el monto de la venta o la seña cambiaron desde la lectura previa, el cronograma
+    // recibido ya no corresponde al saldo a planificar: 409, sin crear el plan.
+    const ventaBloqueada = await bloquearVenta(tx, ventaId);
+    if (!ventaBloqueada) {
+      const error = new Error('Venta no encontrada') as any;
+      error.statusCode = 404;
+      throw error;
+    }
+    if (ventaBloqueada.estadoOperativo === 'ELIMINADO') {
+      const error = new Error('La venta está eliminada') as any;
+      error.statusCode = 409;
+      throw error;
+    }
+    // Una cancelación confirmada mientras se esperaba el lock también impide crear el plan.
+    assertVentaAdmitePlanes(ventaBloqueada);
+
+    const planVigente = await tx.planPago.findFirst({
+      where: { ventaId, esVigente: true },
+      select: { id: true },
+    });
+    if (planVigente) {
+      const error = new Error('La venta ya tiene un plan de pago vigente') as any;
+      error.statusCode = 409;
+      throw error;
+    }
+
+    const reservaVigente = await tx.reserva.findUnique({ where: { ventaId }, select: { sena: true } });
+    const senaVigente =
+      reservaVigente?.sena != null && toNum(reservaVigente.sena) > 0 ? roundMoney2(toNum(reservaVigente.sena)) : 0;
+    if (roundMoney2(toNum(ventaBloqueada.monto) - senaVigente) !== saldoAPlanificar) {
+      const error = new Error(MENSAJE_MONTO_VENTA_CAMBIO) as any;
+      error.statusCode = 409;
+      throw error;
+    }
+
     const plan = await tx.planPago.create({
       data: {
         ventaId,
@@ -440,13 +482,12 @@ export async function createPlanPagoInicial(
       where: { id: plan.id },
       include: PLAN_INCLUDE,
     });
-  });
+  }));
 
   return result;
 }
 
 const MENSAJE_VENTA_CANCELADA_SIN_PAGOS = 'No se pueden registrar pagos ni recargos sobre una venta cancelada';
-
 /**
  * Una venta eliminada o cancelada no admite pagos ni recargos (409). PAG-28: los pagos ya
  * registrados de una venta cancelada se conservan; solo se impide registrar nuevos.
@@ -464,19 +505,32 @@ function assertVentaAdmitePagos(venta: { estado: string; estadoOperativo: string
   }
 }
 
+export const MENSAJE_PLAN_REEMPLAZADO_PAGO =
+  'El plan de pagos fue reemplazado mientras se registraba el pago. El pago no se registró: actualizá la página y revisá el plan vigente.';
+export const MENSAJE_PLAN_REEMPLAZADO_RECARGO =
+  'El plan de pagos fue reemplazado mientras se aplicaba el recargo. El recargo no se aplicó: actualizá la página y revisá el plan vigente.';
+export const MENSAJE_MONTO_VENTA_CAMBIO =
+  'El monto de la venta cambió mientras se creaba el plan. Actualizá la página y volvé a intentarlo.';
+
 /**
- * Primer paso de la transacción de un pago o un recargo (bug QA 22): bloquea la fila de la cuota
- * y la de la venta (SELECT … FOR UPDATE) y devuelve la cuota releída con el lock tomado.
- * - Dos pagos (o un pago y un recargo) sobre la misma cuota se serializan: el segundo espera al
- *   primero y calcula montoPagado y saldo sobre los valores ya actualizados, sin lost update.
- * - El estado de la venta se relee con lock: si una cancelación (o baja) confirmó antes, responde
- *   409; si llega después, espera a que termine el pago.
- * Orden de locks: cuota → venta. La cancelación o la baja de una venta solo bloquean la venta.
+ * Primer paso de la transacción de un pago o un recargo (bug QA 22, #399): bloquea la venta (ver
+ * ventaLock.ts) y relee, con el lock tomado, el estado de la venta, el plan vigente y la cuota.
+ * - Pagos, recargos, alta y reemplazo de plan de una misma venta se serializan en la venta. Dos pagos
+ *   (o un pago y un recargo) sobre la misma cuota: el segundo espera al primero y calcula montoPagado
+ *   y saldo sobre los valores ya actualizados, sin lost update.
+ * - Si una cancelación (o baja) confirmó antes, responde 409; si llega después, espera al pago.
+ * - Si el plan se reemplazó después de la validación previa, la cuota ya no pertenece al plan
+ *   vigente: responde 409 sin registrar nada. El pago no se traslada a una cuota del plan nuevo.
+ * Orden de locks: venta → cuota (la escritura de la cuota). Antes era cuota → venta; ningún camino
+ * toma ahora la venta después de una cuota.
  */
-async function bloquearCuotaYVenta(tx: Prisma.TransactionClient, ventaId: number, cuotaId: number) {
-  await tx.$queryRaw`SELECT "id" FROM "public"."CuotaPlanPago" WHERE "id" = ${cuotaId} FOR UPDATE`;
-  const ventas = await tx.$queryRaw<Array<{ estado: string; estadoOperativo: string }>>`SELECT "estado", "estadoOperativo" FROM "public"."Venta" WHERE "id" = ${ventaId} FOR UPDATE`;
-  const venta = ventas[0];
+async function releerCuotaDelPlanVigente(
+  tx: Prisma.TransactionClient,
+  ventaId: number,
+  cuotaId: number,
+  mensajePlanReemplazado: string
+) {
+  const venta = await bloquearVenta(tx, ventaId);
   if (!venta) {
     const error = new Error('Venta no encontrada') as any;
     error.statusCode = 404;
@@ -484,10 +538,21 @@ async function bloquearCuotaYVenta(tx: Prisma.TransactionClient, ventaId: number
   }
   assertVentaAdmitePagos(venta);
 
-  const cuota = await tx.cuotaPlanPago.findUnique({ where: { id: cuotaId } });
+  const plan = await tx.planPago.findFirst({
+    where: { ventaId, esVigente: true },
+    include: PLAN_INCLUDE,
+  });
+  if (!plan) {
+    const error = new Error('La venta no tiene un plan de pago vigente') as any;
+    error.statusCode = 409;
+    throw error;
+  }
+
+  const cuota = plan.cuotas.find((c) => c.id === cuotaId);
   if (!cuota) {
-    const error = new Error('Cuota no encontrada') as any;
-    error.statusCode = 404;
+    // La validación previa la encontró en el plan vigente: entre tanto, el plan se reemplazó.
+    const error = new Error(mensajePlanReemplazado) as any;
+    error.statusCode = 409;
     throw error;
   }
   if (toNum(cuota.saldoPendiente) <= 0 || cuota.estadoCuota === 'PAGA') {
@@ -495,7 +560,7 @@ async function bloquearCuotaYVenta(tx: Prisma.TransactionClient, ventaId: number
     error.statusCode = 409;
     throw error;
   }
-  return cuota;
+  return { plan, cuota };
 }
 
 interface RegistrarPagoPayload {
@@ -586,8 +651,25 @@ export async function registrarPagoEnVenta(
   const registradoBy = user?.email ?? null;
 
   const result = await prisma.$transaction(async (tx) => {
-    // Bug QA 22: lock de cuota y venta, y validaciones sobre la cuota releída (no sobre la lectura previa)
-    const cuotaBloqueada = await bloquearCuotaYVenta(tx, ventaId, cuota.id);
+    // Bug QA 22 y #399: venta bloqueada; plan, cuota y saldo releídos (no la lectura previa).
+    const { plan: planVigente, cuota: cuotaBloqueada } = await releerCuotaDelPlanVigente(
+      tx,
+      ventaId,
+      cuota.id,
+      MENSAJE_PLAN_REEMPLAZADO_PAGO
+    );
+    const primeraPendienteVigente = obtenerPrimeraCuotaPendiente(
+      planVigente.cuotas.map((c) => ({
+        numeroCuota: c.numeroCuota,
+        fechaVencimiento: c.fechaVencimiento,
+        saldoPendiente: toNum(c.saldoPendiente),
+      }))
+    );
+    if (primeraPendienteVigente?.numeroCuota !== cuotaBloqueada.numeroCuota) {
+      const error = new Error('Solo puede registrarse pago sobre la primera cuota con saldo pendiente') as any;
+      error.statusCode = 409;
+      throw error;
+    }
     if (payload.monto > toNum(cuotaBloqueada.saldoPendiente)) {
       const error = new Error('El monto del pago supera el saldo pendiente de la cuota') as any;
       error.statusCode = 409;
@@ -597,7 +679,7 @@ export async function registrarPagoEnVenta(
     const pagoCreado = await tx.pagoRegistrado.create({
       data: {
         ventaId,
-        planPagoId: plan.id,
+        planPagoId: planVigente.id,
         cuotaId: cuota.id,
         fechaPago: new Date(payload.fechaPago),
         monto: payload.monto,
@@ -627,7 +709,7 @@ export async function registrarPagoEnVenta(
     });
 
     const cuotasActualizadas = await tx.cuotaPlanPago.findMany({
-      where: { planPagoId: plan.id },
+      where: { planPagoId: planVigente.id },
       orderBy: { numeroCuota: 'asc' },
     });
 
@@ -777,9 +859,15 @@ export async function aplicarRecargoManualEnVenta(
   const recargoAplicadoBy = user?.email ?? null;
 
   await prisma.$transaction(async (tx) => {
-    // Bug QA 22: el recargo toca la misma fila que los pagos. Lock de cuota y venta, y montos
-    // calculados sobre la cuota releída para no pisar un pago confirmado en el medio.
-    const cuotaBloqueada = await bloquearCuotaYVenta(tx, ventaId, cuota.id);
+    // Bug QA 22 y #399: el recargo toca la misma fila que los pagos. Venta bloqueada y montos
+    // calculados sobre la cuota releída del plan vigente, para no pisar un pago confirmado en el
+    // medio ni recargar una cuota de un plan ya reemplazado.
+    const { plan: planVigente, cuota: cuotaBloqueada } = await releerCuotaDelPlanVigente(
+      tx,
+      ventaId,
+      cuota.id,
+      MENSAJE_PLAN_REEMPLAZADO_RECARGO
+    );
     if (!estaCuotaVencida(cuotaBloqueada.fechaVencimiento, toNum(cuotaBloqueada.saldoPendiente), ahora)) {
       const error = new Error('Solo se puede aplicar recargo a una cuota vencida con saldo pendiente') as any;
       error.statusCode = 409;
@@ -808,7 +896,7 @@ export async function aplicarRecargoManualEnVenta(
     });
 
     const cuotasActualizadas = await tx.cuotaPlanPago.findMany({
-      where: { planPagoId: plan.id },
+      where: { planPagoId: planVigente.id },
       orderBy: { numeroCuota: 'asc' },
     });
 

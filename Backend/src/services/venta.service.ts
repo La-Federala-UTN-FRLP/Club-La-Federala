@@ -4,6 +4,7 @@ import { PostVentaRequest, PutVentaRequest } from '../types/interfacesCCLF';
 import { assertLoteOperableFor, whereReservaOcupaLote } from '../domain/loteState/loteState.rules';
 import { cerrarPromocionesActivasDelLote, liberarLoteDeVentaCancelada } from './promocion.service';
 import { bloquearLote } from './loteLock';
+import { bloquearVenta } from './ventaLock';
 import { 
     assertTransicionEstadoValida, 
     assertCamposObligatoriosPorEstado,
@@ -382,6 +383,34 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
     return newVenta;
 }
 
+export const MENSAJE_MONTO_CON_PLAN_VIGENTE =
+    'No se puede modificar el monto de una venta que tiene un plan de pagos vigente: el plan se armó sobre ese monto.';
+
+/**
+ * #399 (decisión aprobada): el monto de una venta no se modifica mientras tenga un plan de pagos
+ * vigente, tenga o no pagos y aunque esté totalmente pagado. Se decide con la venta bloqueada, sobre
+ * el monto y el plan vigentes. Reenviar el mismo monto no es un cambio: se quita del update y no se
+ * rechaza. No se ajustan cuotas ni importes del plan.
+ */
+async function validarCambioDeMonto(
+    tx: Prisma.TransactionClient,
+    ventaId: number,
+    montoActual: Prisma.Decimal,
+    montoNuevo: unknown,
+    data: Record<string, unknown>,
+): Promise<void> {
+    if (typeof montoNuevo === 'number' && new Prisma.Decimal(montoNuevo).equals(montoActual)) {
+        delete data.monto;
+        return;
+    }
+    const planVigente = await tx.planPago.findFirst({ where: { ventaId, esVigente: true }, select: { id: true } });
+    if (planVigente) {
+        const error = new Error(MENSAJE_MONTO_CON_PLAN_VIGENTE);
+        (error as any).statusCode = 409;
+        throw error;
+    }
+}
+
 export async function updateVenta(id: number, updateData: PutVentaRequest): Promise<Venta> {
     const ventaActual = await prisma.venta.findUnique({
         where: { id },
@@ -493,7 +522,8 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
             prismaUpdateData.compradorId = compradoresPayload[0].personaId; // legacy sync
         }
 
-        if (updateData.estado !== undefined) {
+        const cambiaMonto = updateData.monto !== undefined;
+        if (updateData.estado !== undefined || cambiaMonto) {
             // Cambio de estado (#395): la transición se validó sobre una lectura previa; acá se
             // confirma con la fila de la venta bloqueada. Si otra transición confirmó antes (p. ej.
             // se escrituró mientras se cancelaba), se revalida desde el estado vigente.
@@ -502,11 +532,15 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
             // efectos sobre el lote ocurren solo si esta transacción la pasa a CANCELADA, y una
             // cancelación repetida no reescribe la fecha ni el motivo originales.
             // Orden de locks: lote (solo en la cancelación, ver loteLock.ts) → venta → promoción.
+            // Monto (#399): con la venta bloqueada, si cambia efectivamente y la venta tiene un plan de
+            // pagos vigente, 409. Es el mismo lock que toman el alta y el reemplazo de planes: un plan que
+            // se crea en paralelo y un cambio de monto se serializan y el segundo ve al primero.
             const esCancelacion = updateData.estado === 'CANCELADA';
+            // El lock de la venta es el mismo que toman pagos, recargos y planes (#399, ventaLock.ts):
+            // una cancelación y un pago de la misma venta se serializan.
             return prisma.$transaction(async (tx) => {
                 if (esCancelacion) await bloquearLote(tx, ventaActual.loteId);
-                const [bloqueada] = await tx.$queryRaw<Array<{ estado: EstadoVenta }>>`
-                    SELECT "estado" FROM "Venta" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+                const bloqueada = await bloquearVenta(tx, id);
                 if (!bloqueada) {
                     const error = new Error('Venta no encontrada');
                     (error as any).statusCode = 404;
@@ -514,12 +548,15 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
                 }
 
                 const data = { ...prismaUpdateData };
+                if (cambiaMonto) {
+                    await validarCambioDeMonto(tx, id, bloqueada.monto, updateData.monto, data);
+                }
                 const yaCancelada = esCancelacion && bloqueada.estado === EstadoVenta.CANCELADA;
                 if (yaCancelada) {
                     delete data.estado;
                     delete data.fechaCancelacion;
                     delete data.motivoCancelacion;
-                } else if (bloqueada.estado !== ventaActual.estado) {
+                } else if (updateData.estado !== undefined && bloqueada.estado !== ventaActual.estado) {
                     assertTransicionEstadoValida(bloqueada.estado, updateData.estado as EstadoVenta);
                 }
 

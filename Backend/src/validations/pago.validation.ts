@@ -144,9 +144,13 @@ export const createPlanPagoSchema = planPagoCuotasBaseSchema
 /**
  * Reemplazo de plan: mismo cuerpo que creación salvo moneda (opcional, solo para verificación)
  * y sin montoTotalPlanificado (el servidor usa el saldo pendiente real del plan vigente).
+ * planVigenteEsperadoId (#399): id del plan vigente que el operador estaba viendo al preparar el
+ * reemplazo. Si otra operación lo reemplazó entre tanto, el servidor responde 409 en lugar de
+ * reemplazar un plan distinto.
  */
 export const reemplazarPlanPagoSchema = planPagoCuotasBaseSchema.safeExtend({
   moneda: monedaEnum.optional(),
+  planVigenteEsperadoId: idDelBody('del plan vigente que se reemplaza'),
 });
 
 // Body: registrar pago sobre una cuota

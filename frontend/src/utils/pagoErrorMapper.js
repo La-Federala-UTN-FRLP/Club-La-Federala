@@ -49,6 +49,9 @@ function mapRegistrarPagoConflictMessage(raw) {
       "Solo se puede cobrar la próxima cuota en orden. Los datos pueden haber cambiado." + HINT_ACTUALIZAR,
     "El monto del pago supera el saldo pendiente de la cuota":
       "El monto supera el saldo pendiente de la cuota (puede haberse actualizado)." + HINT_ACTUALIZAR,
+    "El plan de pagos fue reemplazado mientras se registraba el pago. El pago no se registró: actualizá la página y revisá el plan vigente.":
+      "Otra operación reemplazó el plan de pagos mientras registrabas el pago. El pago no se registró." +
+      HINT_ACTUALIZAR,
   };
   if (table[msg]) return table[msg];
   if (msg.toLowerCase().includes("supera el saldo")) {
@@ -95,6 +98,9 @@ function mapAplicarRecargoConflictMessage(raw) {
     "Solo se puede aplicar recargo a una cuota vencida con saldo pendiente":
       "Solo se puede aplicar recargo a una cuota vencida con saldo pendiente. Verificá fechas y saldo." +
       HINT_ACTUALIZAR,
+    "El plan de pagos fue reemplazado mientras se aplicaba el recargo. El recargo no se aplicó: actualizá la página y revisá el plan vigente.":
+      "Otra operación reemplazó el plan de pagos mientras aplicabas el recargo. El recargo no se aplicó." +
+      HINT_ACTUALIZAR,
   };
   if (table[msg]) return table[msg];
   if (msg.toLowerCase().includes("vencida")) {
@@ -138,8 +144,19 @@ function mapReemplazarPlanConflictMessage(raw) {
       "No se puede cambiar la moneda al reemplazar el plan. La moneda debe ser la del plan actual.",
     "El plan no puede reemplazarse porque no existe saldo pendiente":
       "No hay saldo pendiente para redistribuir; no corresponde reemplazar el plan.",
+    "No se pueden crear ni reemplazar planes de pago sobre una venta cancelada":
+      "La venta está cancelada: no se puede reemplazar su plan de pagos. No se hicieron cambios.",
+    // El backend recalcula el saldo real bajo lock; si no coincide con la suma enviada puede ser un
+    // error de carga o que otro operador registró un pago/recargo con el formulario abierto (#399).
     "El nuevo cronograma debe coincidir con el saldo pendiente real":
-      "La suma del nuevo cronograma no coincide con el saldo pendiente real. Revisá los montos de las cuotas.",
+      "La suma del nuevo cronograma no coincide con el saldo pendiente actual del plan. No se hicieron cambios. " +
+      "Revisá los montos de las cuotas; si se registró un pago o un recargo mientras tenías el formulario abierto, " +
+      "cerrá el formulario para ver el saldo actualizado.",
+    "El plan de pagos ya no es el que se estaba reemplazando: otra operación lo modificó. Actualizá la página y revisá el plan vigente antes de volver a intentarlo.":
+      "Otra operación reemplazó el plan que estabas viendo. No se hicieron cambios." + HINT_REEMPLAZO,
+    "El saldo pendiente del plan cambió mientras se preparaba el reemplazo (se registró un pago o un recargo). Actualizá la página y revisá el saldo antes de volver a intentarlo.":
+      "Se registró un pago o un recargo mientras preparabas el reemplazo y el saldo pendiente cambió. No se hicieron cambios." +
+      HINT_REEMPLAZO,
   };
   if (table[msg]) return table[msg];
   if (msg.toLowerCase().includes("saldo pendiente real") || msg.toLowerCase().includes("monto esperado")) {

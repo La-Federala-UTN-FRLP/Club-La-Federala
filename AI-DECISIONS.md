@@ -4169,6 +4169,182 @@ El equipo aprobó R-02 y R-04. Revisión del PR pendiente.
 - `docs/domain/reglas-negocio.md` (RN-001, RN-002).
 
 
+### AI-061 — Integridad y concurrencia financiera: la venta como punto de serialización de pagos y planes (#399)
+
+**Fecha:** 2026-12-10
+**Área:** Backend / Pagos y planes de financiación / Concurrencia; Frontend / Pagos de la venta
+**Herramientas:** Claude Code (Cursor) + Docker Desktop (PostgreSQL 17 descartable)
+
+#### Problema
+
+AI-038 dejó como observación que el reemplazo de plan y el registro de un pago no se serializaban. La rama sale de `main` (24eba9e, con D2.1 y D2.2) y no incluye D2.3 (AI-060), que no toca pagos ni planes. Sobre el código vigente:
+
+- **Pago:** validaba plan vigente, pertenencia de la cuota y primera cuota pendiente **antes** de la transacción. Dentro, bloqueaba cuota → venta (`FOR UPDATE`) y releía solo la cuota y el estado de la venta, no el plan. Imputaba el pago al plan leído antes.
+- **Reemplazo:** no bloqueaba nada. Calculaba el saldo real (Σ exigible − Σ pagos del plan) dentro de la transacción, pero sin lock: un pago podía confirmar entre ese cálculo y el commit. La versión nueva salía de la lectura previa.
+- **Alta del plan inicial:** comprobaba la ausencia de plan vigente y el monto de la venta fuera de la transacción.
+
+Reproducido con services reales sobre PostgreSQL 17 antes de corregir (7 escenarios en rojo, 9 garantías existentes en verde):
+
+| Escenario | Antes | Causa |
+|---|---|---|
+| B: reemplazo confirma mientras el pago espera | el pago se imputa al plan Reemplazado | el plan no se relee bajo lock |
+| A: pago confirma mientras el reemplazo está en curso | el plan nuevo refinancia el saldo sin ese pago | saldo calculado sin lock sobre los pagos |
+| recargo mientras se reemplaza el plan | el recargo se aplica a una cuota del plan Reemplazado | ídem B |
+| C: dos reemplazos simultáneos | el segundo cae en P2002 (`ventaId, version`): 409 genérico "Violación de unicidad" | sin serialización ni relectura |
+| reemplazo preparado sobre un plan ya reemplazado (v2 con pagos) | reemplaza v2 en silencio si la suma coincide | no identifica el plan que se quería reemplazar |
+| D: dos altas simultáneas del plan inicial | P2002, 409 genérico | ídem C |
+| alta con el monto de la venta editado en paralelo | plan por $9.000 sobre una venta de $9.500 | monto leído antes de la transacción |
+
+Datos persistidos en A y en B (venta de $9.000, plan 3 × $3.000, pago previo de $1.000, pago concurrente de $500): pagos por $1.500 imputados al plan v1 Reemplazado y plan v2 por $8.000. La deuda total quedó en $9.500: $500 cobrados dos veces.
+
+No hubo deadlocks. Las garantías de AI-038 seguían funcionando: dos pagos sobre la misma cuota, límite del saldo, pago contra cancelación en los dos órdenes, ventas distintas sin espera y atomicidad ante fallos.
+
+#### Prompt / intención
+
+Resolver #399 completo: pagos sobre cuotas válidas, reemplazos sobre información vigente, ningún pago omitido ni imputado a un plan reemplazado, historial conservado, atomicidad y conflictos controlados, sin deadlocks con el protocolo comercial de D2. Reproducir antes de corregir, no redefinir reglas financieras y exponer las decisiones pendientes.
+
+#### Propuesta generada por IA
+
+- **La venta como punto de serialización financiero** (`src/services/ventaLock.ts`, `bloquearVenta`, `FOR NO KEY UPDATE`). Pago, recargo, alta y reemplazo de plan bloquean primero la venta y releen bajo el lock lo que deciden: estado de la venta, plan vigente, cuota, saldo y pagos.
+  - `FOR NO KEY UPDATE` serializa con los cambios de estado de la venta y entre operaciones financieras, y no bloquea los KEY SHARE de las FK que la referencian (archivos, reservas consumidas, planes y pagos de la propia transacción).
+  - Los cambios de estado de `venta.service` usan el mismo helper; es el mismo lock que ya tomaban.
+- **Pago y recargo:**
+  - `releerCuotaDelPlanVigente` reemplaza a `bloquearCuotaYVenta`. Si la cuota ya no pertenece al plan vigente, responde 409 ("El plan de pagos fue reemplazado mientras se registraba el pago…") sin registrar nada. No traslada el pago y la cuota anterior no cambia.
+  - Bajo el lock se revalidan la primera cuota pendiente y el saldo. El pago se imputa al plan releído.
+  - Sin lock explícito de la cuota: todas sus escrituras pasan por la venta.
+- **Reemplazo:**
+  - El body exige `planVigenteEsperadoId` (el plan que el operador estaba viendo). Si no es el vigente, 409 antes de abrir la transacción.
+  - Bajo el lock se relee el plan vigente (otro reemplazo confirmó antes → 409) y se recalcula el saldo real. Si difiere de la lectura previa (pago o recargo concurrente), 409: el cronograma se armó sobre un saldo que ya no existe.
+  - El plan anterior se cierra con `updateMany` condicionado a `esVigente`, como defensa.
+- **Alta del plan inicial:** bajo el lock se revalidan la ausencia de plan vigente (409 claro en lugar de P2002) y que monto − seña siga siendo el saldo a planificar (409 si cambió).
+- **Semántica preservada:** la fórmula del saldo real, el plan inicial sobre venta − seña, la regla "reemplazo solo con pagos", la moneda fija, el cálculo de `estadoCobro` y las validaciones de cuotas no cambian. Se verificó con Decimal exacto, sin tolerancias, que Σ pagos + saldo del plan vigente = monto de la venta, gane quien gane.
+- **Frontend:**
+  - El formulario de reemplazo envía `planVigenteEsperadoId` (helper `planReemplazoPayload.js`).
+  - Los cuatro conflictos nuevos tienen mensaje propio en `pagoErrorMapper`.
+  - Al cerrar un formulario de pagos (por ejemplo, después de un 409) la página vuelve a leer el contexto con el `fetchContext` existente, sin reintentar la operación.
+  - Los errores HTTP ya se propagaban y el éxito solo se mostraba tras un 2xx.
+- **OpenAPI:** descripciones de `registrarPago`, `aplicarRecargo`, `crearPlanPago`, `reemplazarPlanPago` y, en el cierre, `actualizarVenta`; `PlanPagoReemplazar.planVigenteEsperadoId` obligatorio. Mismo número de operaciones.
+- **Orden de bloqueos:**
+
+  | Camino | Antes | Ahora |
+  |---|---|---|
+  | registrar pago | cuota → venta | venta → (plan, cuota) → escritura de cuota y venta |
+  | aplicar recargo | cuota → venta | venta → (plan, cuota) → escritura de cuota y venta |
+  | reemplazar plan | sin lock (plan → venta por las escrituras) | venta → plan anterior → plan y cuotas nuevos |
+  | alta del plan inicial | sin lock | venta → plan y cuotas |
+  | cancelar venta (AI-059, sin cambios) | lote → venta → promoción | lote → venta → promoción |
+  | otro cambio de estado de venta (sin cambios) | venta | venta |
+  | cambio de monto de venta (cierre) | sin lock | venta → lectura del plan vigente |
+  | pase a No Disponible (sin cambios) | lote → ventas | lote → ventas |
+
+  Ningún camino financiero bloquea el lote ni toma la venta teniendo una cuota, así que no se forma un ciclo con lote → venta.
+
+- **Restricción de base:** `migraciones-pendientes/20261210130000_plan_vigente_unico_por_venta/` (ver "Cierre funcional").
+  - Índice: `CREATE UNIQUE INDEX "PlanPago_ventaId_vigente_key" ON "PlanPago"("ventaId") WHERE "esVigente" = true`.
+  - `@@unique([ventaId, version])` impide versiones repetidas, no dos planes vigentes con versiones distintas. Con los services corregidos no se reprodujo un doble vigente: el índice es una defensa frente a escrituras que no pasan por ellos.
+  - Detección de solo lectura: `SELECT "ventaId", count(*) FROM "PlanPago" WHERE "esVigente" GROUP BY "ventaId" HAVING count(*) > 1`.
+  - Demostrado sobre la base descartable:
+    - bloquea el segundo vigente y admite el historial;
+    - falla sin modificar datos si hay duplicados;
+    - no interfiere con alta, pago y reemplazo.
+
+    También se aplicó el archivo completo con `psql` y se eliminó.
+
+#### Cierre funcional (segunda pasada)
+
+Decisiones aprobadas por el equipo después de la primera pasada, implementadas en esta rama:
+
+1. **Venta cancelada:** no admite alta ni reemplazo de plan. `assertVentaAdmitePlanes` (`pago.shared.ts`) responde 409 en la prelectura y otra vez bajo el lock de la venta, así que una cancelación que confirma antes gana en los dos órdenes. No se cierran planes existentes, no se tocan saldos históricos y la venta eliminada sigue con su propio 409.
+2. **Monto con plan vigente:** `updateVenta` toma el lock de la venta también cuando el body trae `monto`, y `validarCambioDeMonto` decide bajo ese lock:
+   - un monto igual (comparación Decimal) se descarta del update;
+   - un monto distinto con plan vigente, con o sin pagos y aunque esté saldado, responde 409 sin aplicar ningún campo del request;
+   - las cuotas no se ajustan;
+   - no se agrega un camino venta → lote: el lote solo se bloquea, como antes, al cancelar.
+
+   En el frontend, `tienePlanVigente` (`ventaState.js`) usa el `planPagos` filtrado por `esVigente` que el backend ya incluye en listado y detalle (`VENTA_INCLUDE`), sin consultas nuevas. `VentaEditarCard` deshabilita el campo con una explicación y no envía el monto. El 409 se muestra en el campo: antes `errors.monto` no se renderizaba.
+3. **`estadoCobro` manual:** se mantiene por pedido explícito del cliente; no es deuda técnica. Se documentó en RN-008 qué representa y cómo convive con el recálculo. Hechos verificados en el código:
+   - Valores PENDIENTE, EN_CURSO y PAGO_COMPLETO.
+   - Escritura manual por `PUT /ventas/:id` (ADMINISTRADOR, GESTOR), desde el selector "Estado de cobro" de `VentaEditarCard`. `puedeEditarEstadoCobro` lo oculta en canceladas; el backend no restringe. `createVenta` usa el valor enviado o PENDIENTE.
+   - Recálculo solo en tres operaciones, con `determinarEstadoCobro(pagado, saldo)`: PAGO_COMPLETO si saldo ≤ 0, PENDIENTE si pagado ≤ 0, si no EN_CURSO.
+     - `registrarPagoEnVenta` y `aplicarRecargoManualEnVenta` usan Σ `montoPagado` y Σ `saldoPendiente` de las cuotas del plan vigente.
+     - `reemplazarPlanPagoVigente` usa Σ de todos los pagos de la venta y Σ saldo del plan nuevo.
+   - No recalculan: el alta del plan inicial, la cancelación y el resto de `updateVenta`.
+   - El valor manual se sobrescribe en la próxima operación que lo recalcula. No modifica cuotas, pagos ni saldo.
+   - ESCRITURADO + PAGO_COMPLETO es "venta finalizada" (`isVentaFinalizada`) y habilita la baja lógica (`assertVentaEliminable`). La pantalla lo usa para badges, filtros y la lógica de baja.
+
+   No se agregó un flag de override ni estados nuevos.
+4. **Índice aprobado, pendiente de activación:** el SQL sigue en `migraciones-pendientes/` y no en `prisma/migrations`.
+   - `conConflictoDeUnicidad` traduce un P2002 del alta o del reemplazo a 409 con mensaje claro, sin escrituras parciales.
+   - Una prueba de integración nueva fuerza la carrera contra una inserción directa con el índice aplicado.
+   - La activación sigue seis pasos, descritos en `ACTIVACION.md` junto al SQL: detección, conciliación (#315), verificar la versión desplegada, incorporar a la cadena de Prisma, despliegue coordinado y verificación.
+   - El archivo explica cómo sumarlo al README común de D2.3 cuando ambas ramas estén en `main`, sin crear un conflicto add/add.
+
+**Formulario de reemplazo desactualizado sobre el mismo plan:** el caso es un formulario abierto con saldo $8.000, mientras otro operador registra $500 sobre ese plan. No hace falta un campo nuevo.
+- La prevalidación del reemplazo vuelve a correr la validación Zod de la suma con el saldo real que calcula el backend. El formulario se rechaza con 409 ("La suma de las cuotas (8000.00) no coincide con el monto esperado (7500.00)") sin escrituras.
+- Si el pago confirma entre la prevalidación y el lock, el saldo bajo lock difiere de la lectura previa y también responde 409.
+- El frontend traduce el mensaje a "no coincide con el saldo pendiente actual… cerrá el formulario para ver el saldo actualizado". Al cerrar, la página relee el contexto.
+- Es distinto de la tolerancia de #401, que se trata en "Limitaciones".
+
+#### Validación humana
+
+Las cuatro decisiones del cierre funcional fueron aprobadas por el equipo. La activación del índice queda sujeta a la coordinación descrita en `ACTIVACION.md`. El resto de la implementación queda sujeto a la revisión del PR.
+
+#### Decisión adoptada
+
+- La venta es el primer bloqueo de toda operación financiera y de los cambios de monto (tabla de arriba).
+- El reemplazo identifica el plan sobre el que se armó.
+- Las ventas canceladas no admiten planes nuevos.
+- El monto queda congelado mientras haya plan vigente.
+- `estadoCobro` sigue editable a mano y queda documentado.
+- El índice de plan vigente único queda aprobado y pendiente de activación.
+
+Se conservan las demás reglas de pagos, saldos y planes. No se registra como aprobada ninguna otra interpretación financiera.
+
+#### Limitaciones
+
+- **Pendientes para D3.2 (sin decisión ni implementación en esta rama):**
+  - **R-08:**
+    - planes heredados con la seña incluida (I8 2A), con base distinta entre frontend (`resumen.saldoPendienteTotal`) y backend (Σ exigible − Σ pagos del plan);
+    - modificación de reservas ya consumidas por una venta;
+    - cómo corregir legítimamente un monto mal cargado cuando ya hay plan vigente.
+  - **R-14 / #400:** corrección de un plan sin pagos. Hoy el reemplazo exige pagos y no existe otro camino.
+  - **Recálculo de `estadoCobro`:** un recargo sobre el plan nuevo antes de su primer pago lo calcula solo con los pagos de ese plan y puede pasarlo a PENDIENTE aunque la venta tenga pagos anteriores. El reemplazo, en cambio, cuenta todos los pagos de la venta. Identificado por inspección, no reproducido.
+  - **#401, precisión decimal:** los montos se operan como `number` con `roundMoney2` y la suma de cuotas tolera 0,01. Una diferencia de saldo de hasta 0,01, por ejemplo un pago concurrente de 0,01, puede pasar la validación con cuotas que suman 0,01 más que el saldo real. Bajo el lock el saldo se compara exacto contra la prelectura, lo que cubre el caso concurrente posterior a la prevalidación. No se migró a Decimal.
+  - **#315, datos financieros heredados:** conciliación de ventas con más de un plan vigente antes de activar el índice, y de planes heredados inconsistentes.
+- **Lecturas:** `getPagosContextByVentaId` arma el contexto con varias consultas fuera de una transacción. Durante una operación concurrente puede mostrar una foto mixta: la pantalla se actualiza después y el backend revalida todo bajo lock.
+- **Escrituras por fuera de los services** (scripts, cargas manuales) no toman el lock de la venta. El índice, cuando se active, cubre el doble vigente. No se propone una FK compuesta pago ↔ cuota ↔ plan.
+- **Detección del plan en el editor de ventas:** si la venta llegara sin `planPagos`, el campo no se bloquea en pantalla. El backend sigue rechazando con 409 y el mensaje se muestra en el campo.
+- **Compatibilidad del contrato:** un cliente que no envíe `planVigenteEsperadoId` recibe 400 en el reemplazo. Frontend y backend se despliegan por separado, así que una pestaña abierta con el frontend anterior debe recargarse.
+- **Integración con D2.3 (AI-060):** se integra aparte. Puede haber conflictos textuales al final de este archivo, en `docs/domain/reglas-negocio.md` (RN-008 después de RN-007) y en `documentacionApi.yaml`, en zonas distintas. El índice de esta rama se suma al README de D2.3 según `ACTIVACION.md`.
+
+#### Evidencia / archivos relacionados
+
+- `Backend/tests/integration/pagos.concurrencia.int.test.ts` (32 casos):
+  - primera pasada: escenarios A–D, recargo con reemplazo, solicitud desactualizada, alta contra edición de monto, pagos concurrentes, cancelación en los dos órdenes, ventas distintas y atomicidad con un trigger que hace fallar la escritura de cuotas. Antes de la corrección: 7 en rojo;
+  - cierre: formulario desactualizado sobre el mismo plan, planes sobre venta cancelada, cancelación contra alta y contra reemplazo en los dos órdenes, monto sin plan, monto con plan (sin pagos, parcial, saldado), mismo monto con otros campos, alta contra monto, reemplazo contra monto en los dos órdenes, y `estadoCobro` manual sobrescrito por el siguiente pago.
+- `Backend/tests/integration/planes.restriccion.pendiente.int.test.ts` (6 casos, incluida la carrera contra una inserción directa con el índice aplicado).
+- Tests unitarios:
+  - `Backend/tests/unit/services/pago.service.test.ts` (protocolo actualizado);
+  - `pago.planes.service.test.ts` (nuevo: venta cancelada y P2002 → 409);
+  - `venta.service.test.ts` (monto con plan vigente);
+  - contratos en `body.ids.adoption`, `body.numbers.adoption` y `params.contract.routes`.
+- Backend:
+  - `src/services/ventaLock.ts` (nuevo), `pago.shared.ts`, `pago.service.ts`, `pagoPlanReemplazo.service.ts`, `venta.service.ts`;
+  - `src/validations/pago.validation.ts`;
+  - `documents/documentacionApi.yaml`;
+  - `migraciones-pendientes/20261210130000_plan_vigente_unico_por_venta/` (`migration.sql`, `ACTIVACION.md`).
+- Frontend:
+  - `src/components/Pagos/planReemplazoPayload.js` (+ test), `PlanCrearForm.jsx`;
+  - `src/pages/VentaPagosPage.jsx` (+ test);
+  - `src/utils/pagoErrorMapper.js` (+ test), `ventaErrorMapper.js`, `ventaState.js` (+ test `ventaState.planVigente.test.js`);
+  - `src/components/Cards/Ventas/VentaEditarCard.jsx` (+ test `VentaEditarCard.monto.test.jsx`), `Cards/Base/cards.css` (`.fieldHint`).
+- `docs/domain/reglas-negocio.md` (RN-008).
+- Validación local con Node v22.23.4 (no Node 24, sin CI):
+  - backend: 122 suites y 4335 tests; OpenAPI y rutas 32 suites y 1696 tests; typecheck y build OK;
+  - integración: 9 suites y 146/146 en tres corridas completas;
+  - frontend: 13 archivos y 62/62, build OK, ESLint sin errores nuevos (112 de 112 en la línea base), `test:lint-baseline` y `test:preparation` OK.
+
+
 ## Plantilla para entradas nuevas
 
 Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.

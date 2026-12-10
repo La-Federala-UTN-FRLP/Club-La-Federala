@@ -180,7 +180,7 @@ const RUTAS: Ruta[] = [
     {
         ruta: 'POST /api/ventas/:ventaId/pagos/plan/reemplazar',
         param: 'ventaId',
-        enviar: (id) => post(`/api/ventas/${id}/pagos/plan/reemplazar`, PLAN),
+        enviar: (id) => post(`/api/ventas/${id}/pagos/plan/reemplazar`, { ...PLAN, planVigenteEsperadoId: 1 }),
         service: mock(pagoService.reemplazarPlanPagoVigente),
     },
     {

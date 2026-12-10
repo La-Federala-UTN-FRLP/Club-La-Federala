@@ -79,3 +79,41 @@ Una condición temporal no debe alterar el inventario permanentemente, ni deshac
 Un lote de $1.000 en promoción a $800 se reserva. La promoción vence durante la reserva: se cierra, el lote sigue Reservado con precio de lista $1.000 y la oferta de $800 de la reserva no cambia. Al cancelarse la reserva el lote queda Disponible a $1.000. Si en cambio la reserva se cancela antes del vencimiento, el lote vuelve a En Promoción a $800.
 ### Estado
 Vigente
+
+## RN-008 - Pagos y planes se deciden sobre la situación financiera vigente de la venta
+### Descripción
+Una venta tiene como máximo un plan de pagos vigente (`esVigente`), versionado. Reglas recuperadas del comportamiento implementado (AI-038, AI-061); las aprobadas explícitamente se indican:
+- **Registrar un pago:** solo sobre la primera cuota con saldo del plan vigente y por un monto que no supere su saldo. Un pago parcial deja la cuota en Pago parcial; el que completa el saldo, en Paga. El estado de cobro de la venta se recalcula en la misma operación (Pago completo cuando el plan vigente no tiene saldo). Una venta eliminada o cancelada no admite pagos ni recargos y conserva los ya registrados (PAG-28, decisión del equipo).
+- **Plan inicial:** cubre el monto de la venta menos la seña de la reserva consumida. Solo si la venta no tiene plan vigente.
+- **Reemplazo de plan:** solo cuando el plan vigente ya tiene pagos y saldo. El plan nuevo (versión siguiente, misma moneda) refinancia el saldo real del plan vigente: Σ exigible de sus cuotas (con recargos) − Σ pagos imputados a él. El plan anterior queda Reemplazado, con sus cuotas y pagos sin cambios; los pagos no se trasladan al plan nuevo.
+- **Venta cancelada (aprobado, cierre de #399):** no admite crear ni reemplazar planes. Su plan vigente, sus cuotas, sus pagos y sus saldos quedan como estaban: la cancelación no cierra planes ni recalcula nada.
+- **Monto de la venta (aprobado, cierre de #399):**
+  - No se modifica mientras la venta tenga un plan vigente, con o sin pagos, aunque esté saldado. El plan se armó sobre ese monto y las cuotas no se ajustan solas.
+  - Reenviar el mismo monto o editar otros campos de la venta no se bloquea.
+  - El editor de ventas deshabilita el campo y explica el motivo cuando los datos de la venta indican un plan vigente.
+  - La corrección de un monto mal cargado con plan vigente queda pendiente de definición (D3.2).
+- **Estado de cobro:** indicador de la venta con tres valores, Pendiente, En curso y Pago completo. No es el saldo financiero: el saldo surge de las cuotas y los pagos del plan vigente, y el estado de cobro no lo modifica.
+  - **Edición manual:** Administrador y Gestor pueden fijarlo a mano desde el editor de ventas, por pedido explícito del cliente. La pantalla no lo ofrece en ventas canceladas; la API no impone esa restricción. Editarlo no toca cuotas, pagos ni saldo.
+  - **Recálculo automático:** ocurre solo al registrar un pago, al aplicar un recargo y al reemplazar el plan. Es Pago completo si el saldo considerado es 0, Pendiente si no hay importe pagado y En curso en otro caso:
+    - pago y recargo consideran las cuotas del plan vigente (Σ pagado y Σ saldo de esas cuotas);
+    - el reemplazo considera todos los pagos de la venta y el saldo del plan nuevo.
+  - **Sin recálculo:** el alta del plan inicial, la cancelación y los demás cambios de la venta no lo recalculan; conserva el valor anterior, manual o calculado.
+  - **Sobrescritura:** un valor fijado a mano se sobrescribe sin aviso en la próxima operación que lo recalcula.
+  - **Efectos:** se muestra en la tabla, la ficha y la pantalla de pagos de la venta. Escriturado más Pago completo es la condición de venta finalizada, que habilita su baja.
+- **Concurrencia (#399):** pagos, recargos, alta y reemplazo de plan, cambios de estado y cambios de monto de una misma venta se aplican de a uno, cada uno sobre el plan, las cuotas, los pagos y el estado confirmados en ese momento. Si la situación cambió desde que el operador la consultó, la operación se rechaza sin modificar nada y se informa que hay que actualizar:
+  - un pago o recargo sobre una cuota cuyo plan fue reemplazado no se registra;
+  - un reemplazo preparado sobre un plan que otra operación ya reemplazó, o sobre un saldo que cambió por un pago o recargo, no se confirma;
+  - un formulario de reemplazo abierto antes de un pago sobre el mismo plan se rechaza: la suma de sus cuotas ya no coincide con el saldo real;
+  - de dos altas simultáneas del plan inicial, solo una lo crea;
+  - un alta o reemplazo que llega después de cancelar la venta se rechaza, y un cambio de monto que llega después del alta del plan, también.
+- **Restricción de base (aprobada, pendiente de activación):** índice único para que la base no admita dos planes vigentes de la misma venta. La activación coordinada se describe en `Backend/migraciones-pendientes/20261210130000_plan_vigente_unico_por_venta/ACTIVACION.md`.
+
+Ninguna operación modifica retroactivamente pagos, fechas, importes, señas, montos de venta ni planes históricos.
+### Justificación
+El saldo refinanciado tiene que incluir todos los pagos confirmados: si un pago queda fuera del cálculo, o se imputa a un plan ya reemplazado, el cliente debería dos veces el mismo importe.
+### Impacto en el sistema
+`pago.service`, `pagoPlanReemplazo.service`, `ventaLock.ts` (bloqueo de la venta, también usado por los cambios de estado y de monto de `venta.service`), `pago.validation` (`planVigenteEsperadoId`), pantalla de pagos y editor de la venta.
+### Ejemplo
+Venta de $9.000 con plan de 3 cuotas de $3.000 y un pago de $1.000. Un operador prepara un reemplazo por el saldo de $8.000 mientras otro registra $500. Si el pago confirma primero, el reemplazo se rechaza: el saldo ya es $7.500. Si el reemplazo confirma primero, el pago se rechaza y la cuota del plan anterior queda como estaba. En ningún caso la deuda total supera los $9.000.
+### Estado
+Vigente
