@@ -3961,6 +3961,59 @@ Se pidió primero leer la página de Reportes y proponer un plan antes de tocar 
 - `AI-DECISIONS.md`
 
 
+### AI-057 — Guardas de seeds de desarrollo, base de integración descartable y PostgreSQL 17 local
+
+**Fecha:** 2026-12-09
+**Área:** Backend / Datos / CI / Entorno local
+**Herramientas:** Claude Code (Cursor) + Docker Desktop (PostgreSQL 17.12 local descartable)
+
+#### Problema
+
+Antes de empezar las correcciones comerciales y financieras hacía falta un entorno de desarrollo y pruebas seguro (#390, #391 y #392):
+
+- Los seeds heredados `seed:core`, `seed:personas` y `seed:lrv` no tenían guarda de destino. Sin variables cargaban `Backend/.env`, que apunta a la base compartida del equipo. `SEED_RESET=1` borraba usuarios, personas, lotes, reservas y ventas, y `seed:core` creaba cuentas con contraseñas fijas versionadas.
+- `seed:qa` y `qa:api` validaban solo el hostname: `?host=/cloudsql/...` con `localhost` pasaba la guarda, y `qa:api` no verificaba el nombre de la base.
+- La base de integración y el CI ya usaban PostgreSQL 17, pero las migraciones locales dependían de un comando bash sin validar la URL, y el `TRUNCATE` no verificaba la conexión efectiva.
+- `docker-compose.yml` usaba `postgres:14-alpine` y la guía QA `postgres:16`. Cloud SQL de staging es PostgreSQL 17.
+
+#### Prompt / intención
+
+Implementar el bloque D1 (#390, #391 y #392) sin otra auditoría general. Guardas fail-closed que no dependan de `NODE_ENV` ni se puedan desactivar con una variable genérica. Validar el destino efectivo antes de escribir y reutilizar la infraestructura existente. Conservar el seed de staging y su sobre cifrado de credenciales. Alinear PostgreSQL 17 sin reutilizar, borrar ni migrar volúmenes existentes. Sin cambios de reglas de negocio, autenticación, RBAC, GCP ni workflows productivos. Sin commits.
+
+#### Propuesta generada por IA
+
+- **`Backend/scripts/guards/localDatabase.ts`**, compartido por los seeds, `qa:api` y la integración. Tiene dos capas:
+  - URL, sin conectarse: loopback, solo el parámetro `schema` y nombre de base marcado (`dev|qa|local|test|ci` para seeds, `test|ci` para integración).
+  - Conexión, antes de escribir: `current_database()` debe ser la base autorizada y el servidor no debe tener roles o parámetros de servicios administrados. Eso cubre un Cloud SQL Auth Proxy en `127.0.0.1`.
+- **Autorización explícita por ejecución:** `SEED_EXPECT_DB` en los seeds base y `QA_DB_NAME` en `seed:qa` y `qa:api`, que debe coincidir con la base de la URL. `DIRECT_URL` debe apuntar al mismo servidor y base. Se rechazan `NODE_ENV=production` y Cloud Run. Los mensajes no incluyen URL, credenciales ni host remoto.
+- **`seed:core`:** contraseñas aleatorias en cada ejecución, que no se imprimen. Al correrlo de nuevo se reemplazan también en bases locales ya cargadas. Se conservan los IDs fijos que usa `seed:lrv`.
+- **Integración:** `resetDb` verifica la conexión una vez por proceso. `npm run test:integration:migrate` valida `TEST_DATABASE_URL` y verifica la conexión efectiva antes de pasársela a `prisma migrate deploy`; también lo usa el CI. Se agrega la suite `infra.int.test.ts` (PostgreSQL 17, migraciones completas, reset y guardas contra la base real).
+- **Compose:** `db` pasa a `postgres:17-alpine` con un volumen nuevo, `postgres17_data`. El volumen de PostgreSQL 14 deja de declararse, así que `down -v` no lo borra. Se agrega el servicio `db-test` (perfil `test`, `tmpfs`, `127.0.0.1:55432`). La base QA pasa a `postgres:17` con contenedor y volumen nuevos.
+- No se eliminó ningún seed: los tres heredados los usa `seed:qa -- --base`.
+
+#### Validación humana
+
+Pendiente: revisión del PR.
+
+#### Decisión adoptada
+
+Pendiente de la revisión del PR.
+
+#### Limitaciones
+
+- La detección de servicios administrados se basa en roles y parámetros conocidos. Un PostgreSQL autogestionado remoto expuesto por túnel en loopback y con un nombre de base marcado no se distinguiría. Para ese caso queda la autorización explícita por nombre de base.
+- Los emails de las cuentas de `seed:core` siguen siendo direcciones `@gmail.com` heredadas. Cambiarlas afecta a `seed:qa` y a las bases QA existentes, y queda fuera de este bloque.
+- El CI actualizado solo se valida al ejecutarse en el PR.
+
+#### Evidencia / archivos relacionados
+
+- `Backend/scripts/guards/localDatabase.ts`, `Backend/scripts/test-db/migrate.ts`, `Backend/package.json`
+- `Backend/prisma/seeds/seed.users_inmobiliarias.ts`, `seed-personas.ts`, `seed.lotes_reservas_ventas.ts`, `seed.qa.ts`, `Backend/scripts/qa/api-permisos.qa.ts`
+- `Backend/tests/integration/support/testDatabaseUrl.ts`, `support/db.ts`, `infra.int.test.ts`, `Backend/tests/unit/scripts/localDatabase.guard.test.ts`
+- `docker-compose.yml`, `.github/workflows/backend-ci.yml`, `Backend/.env.qa.example`
+- `docs/development/setup-local.md`, `docs/development/ci-backend.md`, `docs/qa/preparacion-entorno-qa.md`
+
+
 ## Plantilla para entradas nuevas
 
 Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.

@@ -52,8 +52,12 @@ services:
     networks:
       - app-network
 
+  # PostgreSQL 17, la versión de Cloud SQL. Usa un volumen nuevo (postgres17_data): el volumen anterior
+  # (postgres_data) fue inicializado por PostgreSQL 14, que no es compatible con otra versión major.
+  # Ese volumen ya no se declara acá, así que `docker compose down -v` no lo borra. Cómo conservar o
+  # migrar sus datos: docs/development/setup-local.md#postgresql-17-y-volúmenes-anteriores
   db:
-    image: postgres:14-alpine
+    image: postgres:17-alpine
     container_name: grupo01_db
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -62,7 +66,7 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres17_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
@@ -71,10 +75,32 @@ services:
     networks:
       - app-network
 
+  # Base de los tests de integración (npm run test:integration). Descartable: los datos viven en
+  # memoria (tmpfs) y se pierden al bajar el contenedor. Solo en loopback y fuera de app-network.
+  # Credenciales ficticias, sin valor fuera de esta máquina. No arranca con `docker compose up`:
+  #   docker compose --profile test up -d db-test
+  db-test:
+    image: postgres:17-alpine
+    container_name: grupo01_db_test
+    profiles: ["test"]
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+      POSTGRES_DB: fed_test
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test -d fed_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
 networks:
   app-network:
     driver: bridge
 
 volumes:
-  postgres_data:
+  postgres17_data:
     driver: local

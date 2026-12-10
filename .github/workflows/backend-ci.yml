@@ -90,11 +90,9 @@ jobs:
       - name: Tests unitarios
         run: npm test
 
+      # Valida TEST_DATABASE_URL con el contrato de los tests y la pasa a Prisma como DATABASE_URL y DIRECT_URL.
       - name: Aplicar migraciones (base descartable)
-        env:
-          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
-          DIRECT_URL: ${{ env.TEST_DATABASE_URL }}
-        run: npx prisma migrate deploy
+        run: npm run test:integration:migrate
 
       # setup.ts apunta DATABASE_URL y DIRECT_URL a TEST_DATABASE_URL antes de importar Prisma.
       - name: Tests de integración

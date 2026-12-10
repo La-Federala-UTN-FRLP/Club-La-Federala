@@ -1,8 +1,9 @@
 /**
  * Seed QA (CCLF-28): datos para la Guía de QA funcional sobre la base LOCAL descartable.
  *
- * - Carga Backend/.env.qa (pisa cualquier variable ya cargada) y ABORTA si DATABASE_URL no apunta
- *   a localhost/127.0.0.1 o si la base conectada no es la de QA_DB_NAME.
+ * - Carga Backend/.env.qa (pisa cualquier variable ya cargada) y ABORTA antes de escribir si el destino
+ *   no es una PostgreSQL local y descartable o si la base no es la de QA_DB_NAME
+ *   (scripts/guards/localDatabase.ts, las mismas guardas que los seeds base).
  * - Idempotente: cada dato se busca por una clave natural (email, mapId, numero, nombreArchivo…)
  *   y se actualiza al estado esperado o se crea. Correrlo de nuevo devuelve los datos QA a ese estado.
  * - --base: antes corre seed:core, seed:personas y seed:lrv contra la misma base local. seed:lrv no
@@ -41,50 +42,29 @@ import {
   EstadoCuota,
   MedioPago,
 } from "../../src/generated/prisma";
+import { openDevSeedClient } from "../../scripts/guards/localDatabase";
 
 const BACKEND_DIR = path.resolve(__dirname, "../..");
 dotenv.config({ path: path.join(BACKEND_DIR, ".env.qa"), override: true, quiet: true });
 
 // ===================
-// Guard: solo base local
+// Guard: solo base local QA
 // ===================
-
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
-
-function assertLocalDatabaseUrl(raw: string | undefined): string {
-  if (!raw) {
-    abort("DATABASE_URL no está definida. ¿Existe Backend/.env.qa?");
-  }
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    abort("DATABASE_URL no es una URL válida.");
-  }
-  if (!url.protocol.startsWith("postgres") || !LOCAL_HOSTS.has(url.hostname)) {
-    abort(`DATABASE_URL apunta a "${url.hostname}", no a una base local. Este seed solo corre contra la base QA de Docker.`);
-  }
-  return raw;
-}
 
 function abort(message: string): never {
   console.error(`\n⛔ seed:qa abortado: ${message}\n`);
   process.exit(1);
 }
 
-const DATABASE_URL = assertLocalDatabaseUrl(process.env.DATABASE_URL);
-if (process.env.DIRECT_URL) assertLocalDatabaseUrl(process.env.DIRECT_URL);
-
-// URL explícita: no depende de que el cliente generado lea otro .env al importarse.
-const prisma = new PrismaClient({ datasources: { db: { url: DATABASE_URL } } });
-
-async function assertQaDatabase() {
-  const [row] = await prisma.$queryRaw<Array<{ db: string }>>`SELECT current_database() AS db`;
-  const expected = process.env.QA_DB_NAME;
-  if (!expected || row?.db !== expected) {
-    abort(`la base conectada es "${row?.db}" y se esperaba QA_DB_NAME="${expected ?? "(sin definir)"}".`);
-  }
-}
+// QA_DB_NAME autoriza la base. URL explícita: no depende de que el cliente generado lea otro .env.
+const seedTarget = openDevSeedClient(
+  "seed:qa",
+  (url) => new PrismaClient({ datasources: { db: { url } } }),
+  (client) => (sql) => client.$queryRawUnsafe(sql),
+  "QA_DB_NAME",
+);
+const prisma = seedTarget.prisma;
+const DATABASE_URL = process.env.DATABASE_URL as string;
 
 // ===================
 // Helpers
@@ -110,7 +90,8 @@ const registrar = (dato: string, id: number | string, casos: string) => resumen.
 // ===================
 
 async function runBaseSeeds() {
-  const env = { ...process.env, DATABASE_URL, DIRECT_URL: process.env.DIRECT_URL ?? DATABASE_URL };
+  // Los seeds base vuelven a validar el destino con SEED_EXPECT_DB = la base QA ya verificada.
+  const env = { ...process.env, DATABASE_URL, DIRECT_URL: process.env.DIRECT_URL ?? DATABASE_URL, SEED_EXPECT_DB: seedTarget.database };
   const run = (script: string) => {
     console.log(`\n▶ npm run ${script} (base local)`);
     execSync(`npm run ${script}`, { cwd: BACKEND_DIR, env, stdio: "inherit" });
@@ -502,7 +483,7 @@ async function upsertArchivo(
 // ===================
 
 async function main() {
-  await assertQaDatabase();
+  await seedTarget.verifyConnection();
   console.log(`\n=== SEED QA sobre ${process.env.QA_DB_NAME} (local) ===`);
 
   if (process.argv.includes("--base")) {

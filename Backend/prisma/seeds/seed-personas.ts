@@ -1,22 +1,27 @@
 /**
- * Seed para Personas
+ * Seed para Personas (solo base local de desarrollo/QA)
  * Idempotente: puede ejecutarse múltiples veces sin duplicar datos
- * 
- * Para resetear: SEED_RESET=1 npm run seed:personas
+ *
+ * Uso: SEED_EXPECT_DB=<base local> npm run seed:personas
+ * Para resetear: SEED_RESET=1 SEED_EXPECT_DB=<base local> npm run seed:personas
+ * Aborta antes de escribir si el destino no es una PostgreSQL local y descartable
+ * (scripts/guards/localDatabase.ts).
  */
 
 import { PrismaClient, IdentificadorTipo, EstadoOperativo } from "../../src/generated/prisma";
 import dotenv from "dotenv";
+import { openDevSeedClient } from "../../scripts/guards/localDatabase";
 
-// Cargar variables de entorno
-dotenv.config();
+// Cargar variables de entorno (no pisa las ya definidas)
+dotenv.config({ quiet: true });
 
-const prisma = new PrismaClient();
-
-// Validar DATABASE_URL
-if (!process.env.DATABASE_URL) {
-  throw new Error("DATABASE_URL no está definido en .env");
-}
+// URL explícita y validada: no depende de que el cliente generado lea otro .env al importarse.
+const seedTarget = openDevSeedClient(
+  "seed:personas",
+  (url) => new PrismaClient({ datasources: { db: { url } } }),
+  (client) => (sql) => client.$queryRawUnsafe(sql),
+);
+const prisma = seedTarget.prisma;
 
 // Helper para normalizar identificadorValor (igual que en persona.service.ts)
 function normalizeIdentificador(tipo: IdentificadorTipo, valor: string): string {
@@ -102,6 +107,7 @@ const PERSONAS_DATA: PersonaSeedData[] = [
 ];
 
 async function main() {
+  await seedTarget.verifyConnection();
   console.log("\n=== INICIANDO SEED: Personas ===\n");
   
   // Loggear fingerprint

@@ -1,10 +1,12 @@
 /**
- * Seed para Lotes, Reservas y Ventas
+ * Seed para Lotes, Reservas y Ventas (solo base local de desarrollo/QA)
  * Requiere que se hayan ejecutado previamente:
  * 1. seed.users_inmobiliarias.ts (IDs fijos)
  * 2. seed-personas.ts (IDs dinámicos, pero DNI constante)
- * 
- * Comando: SEED_RESET=1 npm run seed:lrv
+ *
+ * Comando: SEED_EXPECT_DB=<base local> npm run seed:lrv   (SEED_RESET=1 borra antes lotes, reservas y ventas)
+ * Aborta antes de escribir si el destino no es una PostgreSQL local y descartable
+ * (scripts/guards/localDatabase.ts).
  */
 
 import { 
@@ -20,10 +22,18 @@ import {
   OwnerPrioridad
 } from "../../src/generated/prisma";
 import dotenv from "dotenv";
+import { openDevSeedClient } from "../../scripts/guards/localDatabase";
 
-dotenv.config();
+// Cargar variables de entorno (no pisa las ya definidas)
+dotenv.config({ quiet: true });
 
-const prisma = new PrismaClient();
+// URL explícita y validada: no depende de que el cliente generado lea otro .env al importarse.
+const seedTarget = openDevSeedClient(
+  "seed:lrv",
+  (url) => new PrismaClient({ datasources: { db: { url } } }),
+  (client) => (sql) => client.$queryRawUnsafe(sql),
+);
+const prisma = seedTarget.prisma;
 
 // Helper para buscar Persona por identificador (ya que el ID puede variar)
 async function findPersonaByDNI(dni: string) {
@@ -51,6 +61,7 @@ async function getInmobiliariaIdByUserId(userId: number) {
 }
 
 async function main() {
+  await seedTarget.verifyConnection();
   console.log("\n=== INICIANDO SEED: Lotes, Reservas, Ventas ===\n");
 
   const shouldReset = process.env.SEED_RESET === "1";
