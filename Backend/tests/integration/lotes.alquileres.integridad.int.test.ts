@@ -10,6 +10,7 @@ import { createVenta } from '../../src/services/venta.service';
 import { createPrioridad } from '../../src/services/prioridad.service';
 import { aplicarPromocion, quitarPromocion } from '../../src/services/promocion.service';
 import { createLote, getLoteById, MENSAJE_ESTADO_INICIAL_LOTE, updatedLote } from '../../src/services/lote.service';
+import { deletePersonaDefinitivo, eliminarPersona } from '../../src/services/persona.service';
 import { expirePromotions } from '../../src/jobs/expirePromotions';
 import {
     bloquearLote, crearLote, crearPersona, esperarBloqueados, prisma, resetDb, resultado, retenerLock,
@@ -57,6 +58,17 @@ function formularioViejo(abierto: { propietarioId: number }, cambios: Record<str
         ...cambios,
     };
 }
+
+/** El mismo formulario completo, pero informando los valores que vio al abrirse (ya desactualizados). */
+const VISTO_AL_ABRIR = { estadoEsperado: 'Disponible', precioEsperado: 1000, alquilerActivoEsperadoId: null };
+
+/** Lo que devuelve updatedLote, con la ocupación resultante (PR #426). */
+type RespuestaLote = {
+    ocupacion?: string;
+    inquilinoId?: number | null;
+    alquilerActivo?: { id: number; inquilino: { id: number } } | null;
+};
+const respuesta = (r: unknown) => r as RespuestaLote;
 
 async function reservar(loteId: number) {
     const cliente = await crearPersona();
@@ -121,18 +133,52 @@ describe('#396 edición descriptiva después de una operación comercial posteri
         ['prioridad', darPrioridad, 'CON_PRIORIDAD', '1000.00'],
     ] as const;
 
-    test.each(CASOS)('%s: el formulario viejo completo no pisa el estado ni el precio vigentes', async (_n, operar, estado, precio) => {
+    // Valores esperados omitidos (cliente anterior a #396): 400 por el contrato, antes de evaluar nada.
+    test.each(CASOS)('%s: el formulario viejo completo sin valores esperados se rechaza (400) sin escribir', async (_n, operar, estado, precio) => {
         const abierto = await loteDisponible();
         await operar(abierto.id);
 
         await expect(editar(abierto.id, formularioViejo(abierto, { descripcion: 'Frente al lago' }))).rejects.toMatchObject({
-            statusCode: expect.any(Number),
+            statusCode: 400,
+            message: expect.stringMatching(/estadoEsperado, precioEsperado, alquilerActivoEsperadoId/),
         });
 
         const actual = await lote(abierto.id);
         expect(actual.estado).toBe(estado);
         expect(actual.precio).toEqual(new Prisma.Decimal(precio));
         expect(actual.descripcion).not.toBe('Frente al lago'); // atómico: no quedó a medias
+    });
+
+    // Valores esperados presentes pero desactualizados: la operación posterior cambió el estado (y en la
+    // promoción también el precio). 409 con el lote bloqueado, sin escribir nada.
+    test.each(CASOS)('%s: el formulario viejo con los valores que vio al abrir se rechaza (409) sin escribir', async (_n, operar, estado, precio) => {
+        const abierto = await loteDisponible();
+        await operar(abierto.id);
+        const antes = await lote(abierto.id);
+
+        await expect(editar(abierto.id, formularioViejo(abierto, { descripcion: 'Frente al lago', ...VISTO_AL_ABRIR }))).rejects.toMatchObject({
+            statusCode: 409,
+            message: expect.stringMatching(/cambió desde que abriste el formulario/),
+        });
+
+        expect(await lote(abierto.id)).toEqual(antes);
+        expect(antes).toMatchObject({ estado, precio: new Prisma.Decimal(precio) });
+        expect(await prisma.alquiler.count({ where: { loteId: abierto.id } })).toBe(0);
+    });
+
+    // Valores esperados coincidentes: la operación se evalúa con sus reglas. Acá, una ocupación que el
+    // formulario vio vigente (sin alquiler) junto con la descripción: no hay alquiler que finalizar y
+    // se escribe la descripción. Los cambios reales con valores coincidentes (estado, precio, alquiler)
+    // se cubren en los describe de R-01, precio y alquileres.
+    test.each(CASOS)('%s: con valores esperados vigentes la edición se evalúa normalmente', async (_n, operar, estado, precio) => {
+        const abierto = await loteDisponible();
+        await operar(abierto.id);
+
+        await editar(abierto.id, { descripcion: 'Frente al lago', ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: null });
+
+        const actual = await lote(abierto.id);
+        expect(actual).toMatchObject({ estado, descripcion: 'Frente al lago' });
+        expect(actual.precio).toEqual(new Prisma.Decimal(precio));
     });
 
     test.each(CASOS)('%s: el editor corregido (solo campos modificados) guarda la descripción sin tocar lo comercial', async (_n, operar, estado, precio) => {
@@ -359,10 +405,13 @@ describe('#398 alquileres activos', () => {
     test('atomicidad: si el resto de la edición falla, el alquiler no se crea', async () => {
         const abierto = await loteDisponible();
 
+        // El propietario inexistente falla en el UPDATE del lote, después de crear el alquiler en la
+        // misma transacción (P2025 del connect, que el service informa como 404).
         await expect(editar(abierto.id, { ocupacion: 'ALQUILADO', inquilinoId: await inquilino(), alquilerActivoEsperadoId: null, propietarioId: 999999 }))
-            .rejects.toBeDefined();
+            .rejects.toMatchObject({ statusCode: 404 });
 
         expect(await prisma.alquiler.count({ where: { loteId: abierto.id } })).toBe(0);
+        expect((await lote(abierto.id)).propietarioId).toBe(abierto.propietarioId);
     });
 
     test('carrera: el lote pasa a No Disponible mientras se pide alquilarlo; el alta ve el estado vigente (400)', async () => {
@@ -591,5 +640,155 @@ describe('alta de lotes: estado inicial (decisión aprobada)', () => {
         await expect(createLote(datos)).rejects.toMatchObject({ statusCode: 400, message: MENSAJE_ESTADO_INICIAL_LOTE });
 
         expect(await prisma.lote.count()).toBe(antes);
+    });
+});
+
+describe('respuesta de la actualización: alquiler activo resultante (PR #426)', () => {
+    async function alquilado() {
+        const abierto = await loteDisponible();
+        const inquilinoId = (await crearPersona()).id;
+        await ocupar(abierto.id, 'ALQUILADO', inquilinoId);
+        const [alquiler] = await activos(abierto.id);
+        return { id: abierto.id, inquilinoId, alquiler };
+    }
+
+    test('edición descriptiva de un lote alquilado: la respuesta conserva su alquiler activo', async () => {
+        const { id, inquilinoId, alquiler } = await alquilado();
+
+        const r = respuesta(await editar(id, { descripcion: 'Con cerco' }));
+
+        expect(r).toMatchObject({ ocupacion: 'ALQUILADO', inquilinoId, alquilerActivo: { id: alquiler.id, inquilino: { id: inquilinoId } } });
+    });
+
+    test('alta: la respuesta trae el alquiler creado', async () => {
+        const abierto = await loteDisponible();
+        const inquilinoId = (await crearPersona()).id;
+
+        const r = respuesta(await ocupar(abierto.id, 'ALQUILADO', inquilinoId));
+
+        const [creado] = await activos(abierto.id);
+        expect(r).toMatchObject({ ocupacion: 'ALQUILADO', inquilinoId, alquilerActivo: { id: creado.id, inquilino: { id: inquilinoId } } });
+    });
+
+    test('cambio de inquilino: la respuesta trae el alquiler nuevo', async () => {
+        const { id, alquiler } = await alquilado();
+        const nuevo = (await crearPersona()).id;
+
+        const r = respuesta(await editar(id, { ocupacion: 'ALQUILADO', inquilinoId: nuevo, alquilerActivoEsperadoId: alquiler.id }));
+
+        const [vigente] = await activos(id);
+        expect(vigente.id).not.toBe(alquiler.id);
+        expect(r).toMatchObject({ ocupacion: 'ALQUILADO', inquilinoId: nuevo, alquilerActivo: { id: vigente.id, inquilino: { id: nuevo } } });
+    });
+
+    test('finalización: la respuesta queda sin alquiler activo', async () => {
+        const { id, alquiler } = await alquilado();
+
+        const r = respuesta(await editar(id, { ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: alquiler.id }));
+
+        expect(r).toMatchObject({ ocupacion: 'NO_ALQUILADO', alquilerActivo: null });
+    });
+
+    test('pasar a No Disponible: la respuesta conserva el alquiler activo', async () => {
+        const { id, inquilinoId, alquiler } = await alquilado();
+
+        const r = respuesta(await editarEstado(id, 'No Disponible'));
+
+        expect(r).toMatchObject({ estado: 'NO_DISPONIBLE', ocupacion: 'ALQUILADO', alquilerActivo: { id: alquiler.id, inquilino: { id: inquilinoId } } });
+    });
+
+    test('reabrir con la respuesta como detalle: finalizar el alquiler no da un 409 falso', async () => {
+        const { id, alquiler } = await alquilado();
+        const r = respuesta(await editar(id, { descripcion: 'Con cerco' }));
+
+        // El editor reabierto sin recargar informa el alquiler que trajo la respuesta anterior.
+        await editar(id, { ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: r.alquilerActivo?.id ?? null });
+
+        expect(await activos(id)).toHaveLength(0);
+        expect((await prisma.alquiler.findUniqueOrThrow({ where: { id: alquiler.id } })).estado).toBe('FINALIZADO');
+    });
+
+    test('dato heredado con dos alquileres activos: la respuesta lo muestra alquilado sin elegir ni finalizar ninguno', async () => {
+        const abierto = await loteDisponible();
+        for (let k = 0; k < 2; k++) {
+            await prisma.alquiler.create({ data: { loteId: abierto.id, inquilinoId: (await crearPersona()).id, estado: 'ACTIVO' } });
+        }
+        const antes = await prisma.alquiler.findMany({ where: { loteId: abierto.id }, orderBy: { id: 'asc' } });
+
+        const r = respuesta(await editar(abierto.id, { descripcion: 'Con cerco' }));
+
+        expect(r.ocupacion).toBe('ALQUILADO');
+        expect(antes.map((a) => a.id)).toContain(r.alquilerActivo?.id);
+        expect(await prisma.alquiler.findMany({ where: { loteId: abierto.id }, orderBy: { id: 'asc' } })).toEqual(antes);
+        // Informar el que mostró la respuesta no habilita cambiar la ocupación: se sigue exigiendo conciliar.
+        await expect(editar(abierto.id, { ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: r.alquilerActivo?.id ?? null }))
+            .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/más de un alquiler activo/) });
+    });
+});
+
+describe('persona inquilina validada con el lote bloqueado (PR #426)', () => {
+    /** Retiene el lote, arranca el alta (pasa la validación previa y queda esperando) y ejecuta `entretanto`. */
+    async function altaDemoradaPor(loteId: number, inquilinoId: number, entretanto: () => Promise<unknown>) {
+        const bloqueo = retenerLock(bloquearLote(loteId));
+        await bloqueo.tomado;
+        const alta = resultado(editar(loteId, { ocupacion: 'ALQUILADO', inquilinoId, alquilerActivoEsperadoId: null }));
+        await esperarBloqueados(1);
+        await entretanto();
+        bloqueo.liberar();
+        await bloqueo.terminado;
+        return alta;
+    }
+
+    test('baja lógica de la persona mientras el alta espera el lote: 400 y no se crea el alquiler', async () => {
+        const abierto = await loteDisponible();
+        const inquilinoId = (await crearPersona()).id;
+
+        const alta = await altaDemoradaPor(abierto.id, inquilinoId, () => eliminarPersona(inquilinoId));
+
+        expect(alta.ok).toBe(false);
+        expect((alta as any).error).toMatchObject({ statusCode: 400, message: 'No se puede asignar un inquilino inactivo' });
+        expect(await prisma.alquiler.count({ where: { loteId: abierto.id } })).toBe(0);
+        expect((await prisma.persona.findUniqueOrThrow({ where: { id: inquilinoId } })).estadoOperativo).toBe('ELIMINADO');
+    });
+
+    test('borrado definitivo de la persona mientras el alta espera el lote: 404 claro y no se crea el alquiler', async () => {
+        const abierto = await loteDisponible();
+        const inquilinoId = (await crearPersona()).id;
+
+        const alta = await altaDemoradaPor(abierto.id, inquilinoId, () => deletePersonaDefinitivo(inquilinoId));
+
+        expect(alta.ok).toBe(false);
+        expect((alta as any).error).toMatchObject({ statusCode: 404, message: 'Persona inquilino no encontrada' });
+        expect(await prisma.alquiler.count({ where: { loteId: abierto.id } })).toBe(0);
+    });
+
+    test('baja lógica que confirma después del alta: la baja ve el alquiler y se rechaza (409)', async () => {
+        const abierto = await loteDisponible();
+        const inquilinoId = (await crearPersona()).id;
+
+        // Un lock compartido externo sobre la persona demora la baja hasta que el alta confirmó.
+        const lectura = retenerLock((tx) => tx.$queryRaw`SELECT "id" FROM "Persona" WHERE "id" = ${inquilinoId} FOR SHARE`);
+        await lectura.tomado;
+        const baja = resultado(eliminarPersona(inquilinoId));
+        await esperarBloqueados(1);
+        await ocupar(abierto.id, 'ALQUILADO', inquilinoId); // FOR SHARE es compatible: el alta no espera
+        lectura.liberar();
+        await lectura.terminado;
+
+        const b = await baja;
+        expect(b.ok).toBe(false);
+        expect((b as any).error).toMatchObject({ statusCode: 409 });
+        expect((await prisma.persona.findUniqueOrThrow({ where: { id: inquilinoId } })).estadoOperativo).toBe('OPERATIVO');
+        expect(await activos(abierto.id)).toHaveLength(1);
+    });
+
+    test('inquilino inactivo o inexistente: se rechaza sin crear el alquiler (reglas existentes)', async () => {
+        const abierto = await loteDisponible();
+        const inactivo = (await crearPersona()).id;
+        await prisma.persona.update({ where: { id: inactivo }, data: { estadoOperativo: 'ELIMINADO' } });
+
+        await expect(ocupar(abierto.id, 'ALQUILADO', inactivo)).rejects.toMatchObject({ statusCode: 400, message: 'No se puede asignar un inquilino inactivo' });
+        await expect(ocupar(abierto.id, 'ALQUILADO', 999999)).rejects.toMatchObject({ statusCode: 404, message: 'Persona inquilino no encontrada' });
+        expect(await prisma.alquiler.count({ where: { loteId: abierto.id } })).toBe(0);
     });
 });

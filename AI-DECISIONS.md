@@ -4191,9 +4191,9 @@ Completar #396 y #398 reutilizando el protocolo de D2.1/D2.2 (lote como primer b
   - `evaluarTransicionManualLote` (regla pura, `loteState.rules.ts`) con las operaciones vigentes leídas bajo el lock: 400 para los estados derivados; 409 para Vendido sin venta y para Disponible con venta (`whereVentaOcupaLote`, R-05), reserva vigente (`whereReservaOcupaLote`), prioridad activa o la promoción activa de un lote En Promoción, con el mensaje de la operación que corresponde usar.
   - Control optimista localizado: `estadoEsperado`, `precioEsperado` y `alquilerActivoEsperadoId` (no se escriben; obligatorios con su cambio desde el cierre, ver Decisión adoptada) deben coincidir con los vigentes; si no, 409 sin escribir. Sin columnas de versión ni ETags.
   - Las ediciones descriptivas no requieren operaciones adicionales y se conservan aunque el lote haya cambiado comercialmente.
-- **Frontend (`lotePayload.js`):** el editor manda solo los campos modificados respecto del lote cargado (con normalización de números, valores vacíos y cambios deshechos) y, para estado, precio y ocupación, el valor esperado. Sin cambios no llama al backend. Los mensajes de conflicto del backend se muestran tal cual.
+- **Frontend (`lotePayload.js`):** el editor manda solo los campos modificados respecto de la referencia que inicializó el formulario (con normalización de números, valores vacíos y cambios deshechos) y, para estado, precio y ocupación, el valor esperado de esa misma referencia (ver "Correcciones de la revisión"). Sin cambios no llama al backend. Los mensajes de conflicto del backend se muestran tal cual.
 - **Alquileres (`sincronizarAlquiler`):** dentro de la misma transacción. Alquilado con el mismo inquilino no hace nada; con otro, finaliza el activo y crea uno nuevo (comportamiento existente); No alquilado finaliza el activo y repetirlo no tiene efectos. Con datos heredados de varios activos responde 409 sin tocarlos (corregido en el cierre: la primera versión los finalizaba). No hay reactivación ni cambio de lote de un alquiler: no existen esas capacidades.
-- **Orden de bloqueos de `updatedLote`:** lote → alquiler (y la FK de la persona) → ubicación → ventas, reservas y prioridades canceladas (No Disponible) → lote. El resto de los caminos (AI-058, AI-059) no cambia; todos toman el lote primero.
+- **Orden de bloqueos de `updatedLote`:** lote → persona inquilina (FOR SHARE, solo al alquilar; ver "Correcciones de la revisión") → alquiler → ubicación → ventas, reservas y prioridades canceladas (No Disponible) → lote. El resto de los caminos (AI-058, AI-059) no cambia; todos toman el lote primero.
 
 #### Evaluación T-10 (sin migraciones)
 
@@ -4218,7 +4218,7 @@ Una migración seguiría el patrón de `20261113120000_prioridad_una_activa_por_
 
 #### Validación humana
 
-El equipo aprobó las decisiones de R-01 y T-10 y, en el cierre, conservar el rechazo del cambio de inquilino en lotes No Disponibles (ver Decisión adoptada). Revisión del PR pendiente.
+El equipo aprobó las decisiones de R-01 y T-10 y, en el cierre, conservar el rechazo del cambio de inquilino en lotes No Disponibles (ver Decisión adoptada). La revisión del PR #426 confirmó el backend, las pruebas unitarias, las 169 de integración y el build del frontend, y pidió dos correcciones y tres ajustes menores, resueltos en "Correcciones de la revisión". Pendiente la nueva revisión.
 
 #### Decisión adoptada
 
@@ -4236,6 +4236,43 @@ El equipo aprobó las decisiones de R-01 y T-10 y, en el cierre, conservar el re
 - Ninguna borra, concilia ni cambia estados. Si entra un duplicado entre la comprobación y la creación, `CREATE UNIQUE INDEX` también falla: la migración no queda a medias. La creación toma un lock SHARE sobre la tabla durante la construcción (milisegundos con el volumen esperado); conviene una ventana de baja actividad. `CONCURRENTLY` no se usa porque no admite el bloque transaccional ni la comprobación previa.
 - Validado sobre PostgreSQL 17 descartable (`restricciones.pendientes.int.test.ts`): permite historial (finalizadas y consumidas; alquileres finalizados), impide duplicados vigentes, consumir y cancelar permite una reserva nueva, finalizar permite alquilar de nuevo, la detección encuentra duplicados y la migración falla sin modificar los datos, y los servicios traducen la violación del índice a 409 sin escrituras parciales. También se aplicaron con `psql -f` y se revirtieron. `tests/unit/architecture/restricciones.pendientes.test.ts` ata el predicado de reservas a `ESTADOS_RESERVA_OCUPA_LOTE` y verifica que no estén activadas.
 
+#### Correcciones de la revisión (PR #426)
+
+Ambos defectos se reprodujeron antes de corregirlos: con el componente real y con servicios reales sobre PostgreSQL 17.
+
+- **Referencia inicial del editor (bloqueante).**
+  - *Causa:* `LoteEditarCard` inicializaba el formulario solo al cambiar `[detalle?.id, open]`, pero armaba el payload contra `buildInitialForm(detalle)` del `detalle` del momento. El Dashboard abre el editor con la fila del listado y después `fetchAndMergeLote` fusiona el detalle fresco con la misma id. La referencia pasaba a ser el dato fresco y el formulario seguía mostrando el viejo.
+  - *Efecto reproducido:* en un lote No Disponible habilitado por otro operador, editar solo la descripción enviaba `estado: "No Disponible"` con `estadoEsperado: "Disponible"`. El backend lo aceptaba, porque el esperado era el vigente. Lo mismo pasaba con el precio y con la ocupación: si el lote se había alquilado, se enviaba la finalización del alquiler nuevo con su id correcto. De 17 escenarios del componente, 11 quedaron en rojo.
+  - *Solución:* la estrategia B. La sesión de edición guarda una referencia (`crearReferencia`): el lote que inicializó el formulario y sus valores iniciales. El payload toma de ella los campos modificados, los valores esperados, el alquiler activo y la ubicación.
+    - Al abrir o cambiar de lote, formulario y referencia se inicializan juntos.
+    - Si llega un detalle fresco del mismo lote y el usuario no modificó nada, se adoptan los dos juntos. El formulario muestra el dato fresco y un cambio intencional posterior informa ese valor como esperado.
+    - Si el usuario ya modificó algo, se conservan su formulario y la referencia sobre la que editó. Un cambio comercial hecho sobre datos viejos lo rechaza el backend con 409.
+    - Nunca se actualiza la referencia sola. Restablecer y Cancelar reinician los dos desde el detalle vigente.
+    - Se descartó la estrategia A, conservar la referencia toda la sesión: dejaría en pantalla el dato de la fila durante toda la edición y haría fallar cambios comerciales legítimos sobre un dato que ya había llegado.
+- **Respuesta del PUT sin `alquilerActivo` (bloqueante).**
+  - *Causa:* `updatedLote` devolvía el `tx.lote.update` sin los alquileres. El editor convertía la ausencia en `alquilerActivo: null`. Al reabrirlo sin recargar, finalizar el alquiler enviaba `alquilerActivoEsperadoId: null` y recibía un 409 falso.
+  - *Solución:*
+    - Una sola regla de selección para listado, detalle y respuesta: `INCLUDE_ALQUILER_ACTIVO` y `conOcupacion`. Se agregó `orderBy: { id: 'asc' }` para que el caso heredado sea determinista, sin elegir ni conciliar.
+    - La respuesta lee el alquiler en el mismo UPDATE, después de `sincronizarAlquiler`, así que es el estado resultante de la transacción.
+    - En el editor, si una respuesta no informa la ocupación, se conserva lo último conocido en lugar de suponer "sin alquiler".
+- **Expectativas de pruebas (menor).** El `test.each` del formulario viejo aprobaba con cualquier status, porque omitía los esperados (400). Ahora hay tres casos explícitos con verificación de lo persistido:
+  - esperados omitidos → 400 que nombra los campos;
+  - presentes pero desactualizados → 409;
+  - coincidentes → evaluación normal.
+
+  El caso de atomicidad del alquiler también dejó de aceptar cualquier error.
+- **`updateLoteState` (menor).** No tenía consumidores: ningún servicio, controlador, ruta, script ni frontend lo usaba. Solo aparecía en su propio test y en dos mocks; `reserva.service` ni siquiera importa `lote.service`, así que esas aserciones nunca podían fallar. Se eliminó con sus tests. Las aserciones de reservas pasaron a comprobar que el lote no se escribe en la transacción donde eso es lo esperado.
+- **Persona inquilina en la transacción (menor).** La validación previa podía quedar vieja mientras la edición esperaba el lote. Se reprodujeron tres carreras:
+  - una baja lógica concurrente dejaba un alquiler activo con inquilino ELIMINADO;
+  - un borrado definitivo terminaba en un error de FK genérico;
+  - una baja que confirmaba después del alta dejaba a la persona ELIMINADO con alquiler activo, porque `eliminarPersona` comprobaba y actualizaba sin lock.
+
+  Mover la consulta a la transacción no alcanzaba. La solución tiene dos partes:
+  - `revalidarInquilino` relee la persona con FOR SHARE dentro de la transacción del lote, solo al alquilar o cambiar de inquilino. Aplica las mismas reglas: existe (404) y está operativa (400).
+  - `eliminarPersona` decide la comprobación de alquileres activos y la baja con la persona bloqueada (FOR NO KEY UPDATE). Las dos operaciones se excluyen: la que llega segunda ve el resultado de la primera. El borrado definitivo ya bloqueaba la persona FOR UPDATE.
+
+  Orden de bloqueos: lote → persona. La baja y el borrado de personas no bloquean lotes, así que no hay inversión. No se agregaron reglas sobre personas.
+
 #### Limitaciones
 
 - **Activación pendiente** de las dos restricciones: detección sobre datos reales, conciliación (#315), verificación de la versión desplegada en staging y traslado a `prisma/migrations` con un timestamp posterior a la última aplicada (ver README).
@@ -4245,8 +4282,9 @@ El equipo aprobó las decisiones de R-01 y T-10 y, en el cierre, conservar el re
 
 #### Evidencia / archivos relacionados
 
-- `tests/integration/lotes.alquileres.integridad.int.test.ts` (54 casos en el cierre, PostgreSQL 17) y `tests/integration/restricciones.pendientes.int.test.ts` (7 casos). Antes de la corrección, 23 en rojo: los defectos reales (formulario viejo que pisa estado y precio en los cuatro casos, estados derivados y Vendido aceptados, dos altas concurrentes con dos alquileres activos, alquiler creado aunque la edición falle) y los casos de valores esperados, que todavía no existían.
-- Backend: `src/services/lote.service.ts`, `src/domain/loteState/loteState.rules.ts`, `src/services/promocion.service.ts` (`whereVentaOcupaLote`), `src/validations/lote.validation.ts`, `documents/documentacionApi.yaml`; tests unitarios de reglas y del servicio de lotes.
+- PR #426: `frontend/src/components/Cards/Lotes/LoteEditarCard.referencia.test.jsx` (17 escenarios del componente real; 11 en rojo antes de corregir) y, en `lotes.alquileres.integridad.int.test.ts`, la respuesta del PUT (7), la persona inquilina con el lote bloqueado (4, 3 carreras en rojo antes de corregir) y las expectativas 400/409/coincidentes del formulario viejo; unitarios de `revalidarInquilino` en `lote.service.test.ts`.
+- `tests/integration/lotes.alquileres.integridad.int.test.ts` (54 casos en el cierre, 73 tras la revisión, PostgreSQL 17) y `tests/integration/restricciones.pendientes.int.test.ts` (7 casos). Antes de la corrección, 23 en rojo: los defectos reales (formulario viejo que pisa estado y precio en los cuatro casos, estados derivados y Vendido aceptados, dos altas concurrentes con dos alquileres activos, alquiler creado aunque la edición falle) y los casos de valores esperados, que todavía no existían.
+- Backend: `src/services/lote.service.ts`, `src/services/persona.service.ts` (PR #426: `eliminarPersona` con la persona bloqueada), `src/domain/loteState/loteState.rules.ts`, `src/services/promocion.service.ts` (`whereVentaOcupaLote`), `src/validations/lote.validation.ts`, `documents/documentacionApi.yaml`; tests unitarios de reglas y del servicio de lotes.
 - Frontend: `src/components/Cards/Lotes/lotePayload.js` (+ test), `LoteEditarCard.jsx`, `LoteCrearCard.jsx`, `src/lib/validations/loteCreate.schema.js` (+ test), `src/lib/api/lotes.update.test.js`.
 - `Backend/migraciones-pendientes/` (SQL candidato y README).
 - `docs/domain/reglas-negocio.md` (RN-006, RN-007).

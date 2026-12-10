@@ -277,7 +277,12 @@ paths:
         `precioEsperado` con `precio`, `alquilerActivoEsperadoId` con `ocupacion`. Son los valores que
         vio el formulario al abrirse (null: sin precio o sin alquiler activo) y no se escriben.
         Omitirlos responde 400; si no coinciden con los vigentes porque otra operación cambió el lote,
-        409 sin escribir nada. Todo se decide con el lote bloqueado.
+        409 sin escribir nada. Todo se decide con el lote bloqueado, incluida la persona inquilina
+        (existente, 404, y operativa, 400), que se revalida dentro de la transacción.
+
+        Respuesta: el lote resultante de la transacción, con `ocupacion` y `alquilerActivo` (el
+        alquiler creado, el que se conserva o null si se finalizó), para que el editor reabierto sin
+        recargar informe el `alquilerActivoEsperadoId` correcto.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -3123,6 +3128,27 @@ components:
         propietarioId: { type: integer }
         inquilinoId: { type: integer, nullable: true }
         ocupacion: { $ref: '#/components/schemas/Ocupacion' }
+        alquilerActivo:
+          type: object
+          nullable: true
+          description: >-
+            Alquiler ACTIVO del lote (null: ninguno). Lo informan el listado, el detalle y la respuesta
+            de la actualización, con la misma regla; su `id` es el que el editor envía como
+            `alquilerActivoEsperadoId`. Con varios activos heredados se muestra el de menor id, sin
+            elegirlo ni conciliarlo.
+          required: [id, inquilino, fechaInicio]
+          properties:
+            id: { type: integer }
+            fechaInicio: { type: string, format: date-time }
+            inquilino:
+              type: object
+              properties:
+                id: { type: integer }
+                nombre: { type: string, nullable: true }
+                apellido: { type: string, nullable: true }
+                razonSocial: { type: string, nullable: true }
+                identificadorTipo: { type: string, nullable: true }
+                identificadorValor: { type: string, nullable: true }
         createdAt: { type: string, format: date-time }
         updateAt: { type: string, format: date-time, nullable: true }
     LoteMutacionResponse:

@@ -85,11 +85,11 @@ Vigente
 Desde el editor de lotes se asignan manualmente Disponible, No Disponible y Vendido (R-01, #396). Reservado, En Promoción y Con Prioridad resultan de su operación (reserva, promoción, prioridad) y no se asignan desde el editor. Vendido exige una venta registrada. Disponible no deja sin efecto una venta, una reserva vigente, una prioridad activa ni la promoción activa de un lote En Promoción: cada una se termina con su operación. El pase a No Disponible conserva sus reglas (venta en curso operativa → se cancela primero; cancelación de reservas y prioridades activas en la misma transacción).
 **Habilitar un lote No Disponible:** sin promoción aplicable vuelve a Disponible; con una promoción activa y vigente vuelve a En Promoción (sin extender su fin); una promoción activa pero vencida se finaliza en ese momento, aunque el job todavía no la haya procesado, y el lote vuelve a Disponible. Una promoción quitada antes no se recupera, y el precio modificado después de aplicar la promoción no se pisa (RN-005).
 **Alta habitual:** un lote nuevo solo se crea Disponible o No Disponible. El alta habitual no es el procedimiento de importación de datos históricos (#315).
-El editor envía solo los campos que el usuario modificó. Un cambio de estado, precio u ocupación informa además, obligatoriamente, el valor que vio al abrir el formulario: si otra operación lo cambió mientras tanto, el cambio se rechaza sin escribir nada.
+El editor envía solo los campos que el usuario modificó. Un cambio de estado, precio u ocupación informa además, obligatoriamente, el valor que vio al abrir el formulario: si otra operación lo cambió mientras tanto, el cambio se rechaza sin escribir nada. Los campos modificados y los valores esperados se calculan contra los mismos datos que muestra el formulario. Si llegan datos más recientes del lote antes de que el usuario modifique algo, el formulario los adopta; si ya modificó algo, conserva lo cargado y los datos sobre los que editó, y un dato reciente nunca se interpreta como un cambio del usuario.
 ### Justificación
 Una edición descriptiva no debe deshacer una operación comercial registrada después de abrir el formulario, ni el editor servir para saltear las validaciones de reservas, ventas, promociones y prioridades.
 ### Impacto en el sistema
-`updatedLote` (transacción con el lote bloqueado), regla `evaluarTransicionManualLote`, editor de lotes del frontend (`lotePayload.js`).
+`updatedLote` (transacción con el lote bloqueado), regla `evaluarTransicionManualLote`, editor de lotes del frontend (`LoteEditarCard`, `lotePayload.js`).
 ### Ejemplo
 Un usuario abre el editor de un lote Disponible; otra persona lo reserva; el primero corrige la descripción y guarda: la descripción se guarda y el lote sigue Reservado.
 ### Estado
@@ -100,10 +100,11 @@ Vigente
 Un alquiler activo es el que está en estado Activo; como máximo uno por lote (#398). La ocupación se gestiona desde el lote: Alquilado crea el alquiler activo o, con otro inquilino, finaliza el anterior y crea uno nuevo; No alquilado lo finaliza. Los alquileres finalizados se conservan como historial.
 **Disponibilidad comercial y ocupación son independientes.** Pasar un lote a No Disponible no finaliza su alquiler ni cambia el inquilino, su historial ni sus condiciones. En un lote No Disponible el alquiler existente se conserva y se puede finalizar, pero no se crea uno nuevo ni se cambia de inquilino (cambiarlo implica finalizar el alquiler y crear otro); el rechazo no modifica el alquiler vigente ni su historial.
 **Datos heredados:** si un lote tiene más de un alquiler activo, no se elige ni se finaliza ninguno automáticamente; los cambios de ocupación se rechazan hasta conciliarlo (#315). Las demás ediciones del lote siguen funcionando.
+**Inquilino:** la persona tiene que existir y estar activa en el momento en que se crea el alquiler. Una baja de la persona que confirma mientras tanto impide el alquiler, y una persona con un alquiler activo no se da de baja. La respuesta de cada actualización del lote informa el alquiler activo resultante.
 ### Justificación
 La ocupación del lote y su inquilino deben ser unívocos.
 ### Impacto en el sistema
-`Alquiler`, `updatedLote` (`sincronizarAlquiler`, con el lote bloqueado).
+`Alquiler`, `updatedLote` (`sincronizarAlquiler` y `revalidarInquilino`, con el lote bloqueado), `eliminarPersona` (con la persona bloqueada).
 ### Ejemplo
 Dos personas marcan el mismo lote como alquilado a la vez: queda un solo alquiler activo.
 ### Estado

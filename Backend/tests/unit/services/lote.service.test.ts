@@ -13,7 +13,6 @@ import {
     getAllLotes,
     getLoteById,
     updatedLote,
-    updateLoteState,
 } from '../../../src/services/lote.service';
 import { cancelActivesOnNoDisponible } from '../../../src/domain/loteState/loteState.effects';
 import { Prisma } from '../../../src/generated/prisma';
@@ -112,6 +111,12 @@ function stubCreateLookups(fraccion: { numero: number } | null = { numero: 3 }, 
     prismaMock.lote.findFirst.mockResolvedValue(existing);
 }
 
+/** $queryRaw de la transacción: lock del lote o relectura de la persona inquilina (PR #426). */
+function stubRawEnTransaccion(loteBloqueado: Record<string, unknown>, persona: Record<string, unknown> | null) {
+    prismaMock.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) =>
+        sql.join('').includes('"Persona"') ? (persona ? [persona] : []) : [loteBloqueado]);
+}
+
 function stubLoteActual(estado = 'DISPONIBLE', extra: Record<string, unknown> = {}) {
     prismaMock.lote.findUnique.mockResolvedValue({
         id: 1,
@@ -119,8 +124,9 @@ function stubLoteActual(estado = 'DISPONIBLE', extra: Record<string, unknown> = 
         ubicacion: { id: 5, calle: 'MACA', numero: 10 },
         ...extra,
     });
-    // Mismo estado leído con el lote bloqueado dentro de la transacción de updatedLote.
-    prismaMock.$queryRaw.mockResolvedValue([{ estado, precio: null }]);
+    // Mismo estado leído con el lote bloqueado dentro de la transacción de updatedLote; la persona
+    // inquilina releída con FOR SHARE (PR #426) sigue OPERATIVO salvo que el test diga otra cosa.
+    stubRawEnTransaccion({ estado, precio: null }, { estadoOperativo: 'OPERATIVO' });
     // Sin operaciones vigentes ni alquileres activos, salvo que el test diga otra cosa.
     prismaMock.venta.count.mockResolvedValue(0);
     prismaMock.reserva.count.mockResolvedValue(0);
@@ -619,6 +625,40 @@ describe('updatedLote — TECNICO', () => {
 });
 
 describe('updatedLote — ocupación / alquiler', () => {
+    test('PR #426: la persona dada de baja después de la validación previa se rechaza con el lote bloqueado (400)', async () => {
+        stubLoteActual();
+        prismaMock.persona.findUnique.mockResolvedValue({ estadoOperativo: 'OPERATIVO' }); // validación previa
+        stubRawEnTransaccion({ estado: 'DISPONIBLE', precio: null }, { estadoOperativo: 'ELIMINADO' });
+
+        await expect(updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20, alquilerActivoEsperadoId: null })).rejects.toMatchObject({
+            statusCode: 400, message: 'No se puede asignar un inquilino inactivo',
+        });
+        expect(prismaMock.alquiler.create).not.toHaveBeenCalled();
+        expect(prismaMock.lote.update).not.toHaveBeenCalled();
+    });
+
+    test('PR #426: la persona borrada después de la validación previa se rechaza con el lote bloqueado (404)', async () => {
+        stubLoteActual();
+        prismaMock.persona.findUnique.mockResolvedValue({ estadoOperativo: 'OPERATIVO' });
+        stubRawEnTransaccion({ estado: 'DISPONIBLE', precio: null }, null);
+
+        await expect(updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20, alquilerActivoEsperadoId: null })).rejects.toMatchObject({
+            statusCode: 404, message: 'Persona inquilino no encontrada',
+        });
+        expect(prismaMock.alquiler.create).not.toHaveBeenCalled();
+    });
+
+    test('PR #426: finalizar el alquiler no relee la persona (solo un alta o cambio de inquilino la asigna)', async () => {
+        stubLoteActual();
+        prismaMock.alquiler.findMany.mockResolvedValue([{ id: 7, inquilinoId: 20 }]);
+        prismaMock.lote.update.mockResolvedValue(buildPrismaLote());
+
+        await updatedLote(1, { ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: 7 });
+
+        const consultas = prismaMock.$queryRaw.mock.calls.map(([sql]) => (sql as TemplateStringsArray).join(''));
+        expect(consultas.some((q) => q.includes('"Persona"'))).toBe(false);
+    });
+
     test('ALQUILADO sobre lote NO_DISPONIBLE lanza 400', async () => {
         stubLoteActual('NO_DISPONIBLE');
         // El estado se comprueba con el lote bloqueado, después de validar el inquilino.
@@ -982,31 +1022,5 @@ describe('deleteLote', () => {
         prismaMock.lote.delete.mockRejectedValue(boom);
 
         await expect(deleteLote(1, 'ADMINISTRADOR')).rejects.toBe(boom);
-    });
-});
-
-describe('updateLoteState', () => {
-    test('mapea DTO español a enum Prisma sobre el id indicado', async () => {
-        prismaMock.lote.update.mockResolvedValue(buildPrismaLote({ estado: 'RESERVADO' }));
-
-        await updateLoteState(10, 'Reservado');
-
-        expect(prismaMock.lote.update).toHaveBeenCalledWith({
-            where: { id: 10 },
-            data: { estado: 'RESERVADO' },
-        });
-    });
-
-    test('con transaction client usa tx.lote.update y no el prisma global', async () => {
-        const tx = { lote: { update: jest.fn().mockResolvedValue(buildPrismaLote({ estado: 'DISPONIBLE' })) } };
-        prismaMock.lote.update.mockResolvedValue(buildPrismaLote({ estado: 'RESERVADO' }));
-
-        await updateLoteState(10, 'Disponible', tx as never);
-
-        expect(tx.lote.update).toHaveBeenCalledWith({
-            where: { id: 10 },
-            data: { estado: 'DISPONIBLE' },
-        });
-        expect(prismaMock.lote.update).not.toHaveBeenCalled();
     });
 });

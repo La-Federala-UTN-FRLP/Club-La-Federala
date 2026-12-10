@@ -172,6 +172,35 @@ async function sincronizarAlquiler(
   }
 }
 
+/** Reglas existentes para asignar una persona como inquilina: tiene que existir y estar OPERATIVO. */
+function assertInquilinoAsignable(persona: { estadoOperativo: string } | null): void {
+  if (!persona) {
+    const error: any = new Error('Persona inquilino no encontrada');
+    error.statusCode = 404;
+    throw error;
+  }
+  if (persona.estadoOperativo !== 'OPERATIVO') {
+    const error: any = new Error('No se puede asignar un inquilino inactivo');
+    error.statusCode = 400;
+    throw error;
+  }
+}
+
+/**
+ * Revalida la persona inquilina dentro de la transacción del lote (PR #426). La validación previa
+ * puede quedar vieja: una baja lógica o un borrado definitivo pueden confirmar mientras la edición
+ * espera el lote. FOR SHARE protege la fila hasta el commit:
+ * - si la baja (eliminarPersona, FOR NO KEY UPDATE) o el borrado (FOR UPDATE) confirmaron antes, acá
+ *   se ve la persona dada de baja (400) o inexistente (404) y no se crea el alquiler;
+ * - si llegan después, esperan este commit y al revisar los alquileres activos ven el nuevo (409).
+ * Orden de locks: lote → persona. La baja y el borrado de personas no bloquean lotes: sin ciclo.
+ */
+async function revalidarInquilino(tx: Prisma.TransactionClient, inquilinoId: number): Promise<void> {
+  const [persona] = await tx.$queryRaw<Array<{ estadoOperativo: string }>>`
+    SELECT "estadoOperativo"::text AS "estadoOperativo" FROM "Persona" WHERE "id" = ${inquilinoId} FOR SHARE`;
+  assertInquilinoAsignable(persona ?? null);
+}
+
 // Normaliza filtros de query (DTO) a enums Prisma
 function buildWhereFromQueryDTO(query: any, role?: string) {
   const where: any = {};
@@ -233,6 +262,43 @@ function filterByOcupacion(lotes: any[], ocupacion?: 'ALQUILADO' | 'NO_ALQUILADO
 // ---------------------------------------
 
 // inmobiliariaId: tenant del actor (req.user), para distinguir prioridades propias de ajenas.
+/**
+ * Alquiler activo que informan el listado, el detalle y la respuesta de la edición (#398, PR #426):
+ * una sola regla de selección para los tres. Con datos heredados de varios activos (#315) se muestra
+ * el de menor id, sin elegirlo ni conciliarlo: cambiar la ocupación sigue respondiendo 409 hasta
+ * conciliarlos (sincronizarAlquiler).
+ */
+const INCLUDE_ALQUILER_ACTIVO = {
+  alquileres: {
+    where: { estado: 'ACTIVO' },
+    include: {
+      inquilino: {
+        select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true },
+      },
+    },
+    orderBy: { id: 'asc' },
+    take: 1,
+  },
+} satisfies Prisma.LoteInclude;
+
+type AlquilerActivoIncluido = { id: number; inquilinoId: number; fechaInicio: Date; inquilino: unknown };
+
+/** Agrega alquilerActivo y ocupacion a un lote leído con INCLUDE_ALQUILER_ACTIVO. */
+function conOcupacion<L extends { alquileres: AlquilerActivoIncluido[]; inquilino?: unknown; inquilinoId?: number | null }>(lote: L) {
+  const alquilerActivo = lote.alquileres[0] ?? null;
+  const ocupacion: OcupacionLote = alquilerActivo ? 'ALQUILADO' : 'NO_ALQUILADO';
+  return {
+    ...lote,
+    alquilerActivo: alquilerActivo
+      ? { id: alquilerActivo.id, inquilino: alquilerActivo.inquilino, fechaInicio: alquilerActivo.fechaInicio }
+      : null,
+    ocupacion,
+    // Inquilino legacy por compatibilidad (se prefiere el del alquiler activo)
+    inquilino: alquilerActivo?.inquilino || lote.inquilino || null,
+    inquilinoId: alquilerActivo?.inquilinoId || lote.inquilinoId || null,
+  };
+}
+
 export async function getAllLotes(query: any = {}, role?: string, inmobiliariaId?: number | null) {
   const where = buildWhereFromQueryDTO(query, role);
 
@@ -245,22 +311,7 @@ export async function getAllLotes(query: any = {}, role?: string, inmobiliariaId
         propietario: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
         fraccion: { select: { numero: true } },
         inquilino: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
-        alquileres: {
-          where: { estado: 'ACTIVO' },
-          include: {
-            inquilino: {
-              select: {
-                id: true,
-                nombre: true,
-                apellido: true,
-                razonSocial: true,
-                identificadorTipo: true,
-                identificadorValor: true,
-              },
-            },
-          },
-          take: 1,
-        },
+        ...INCLUDE_ALQUILER_ACTIVO,
         promociones: {
           where: { activa: true },
           select: {
@@ -291,23 +342,7 @@ export async function getAllLotes(query: any = {}, role?: string, inmobiliariaId
   ]);
 
   // Enriquecer lotes con alquilerActivo y ocupacion
-  const lotesEnriquecidos = lotes.map((lote) => {
-    const alquilerActivo = lote.alquileres?.[0] || null;
-    const ocupacion: OcupacionLote = alquilerActivo ? 'ALQUILADO' : 'NO_ALQUILADO';
-    
-    return {
-      ...lote,
-      alquilerActivo: alquilerActivo ? {
-        id: alquilerActivo.id,
-        inquilino: alquilerActivo.inquilino,
-        fechaInicio: alquilerActivo.fechaInicio,
-      } : null,
-      ocupacion,
-      // Mantener inquilino legacy por compatibilidad (usar alquilerActivo.inquilino si existe)
-      inquilino: alquilerActivo?.inquilino || lote.inquilino || null,
-      inquilinoId: alquilerActivo?.inquilinoId || lote.inquilinoId || null,
-    };
-  });
+  const lotesEnriquecidos = lotes.map(conOcupacion);
 
   // Filtrar por ocupación si viene en query
   let lotesFiltrados = lotesEnriquecidos;
@@ -334,22 +369,7 @@ export async function getLoteById(id: number, role?: string, inmobiliariaId?: nu
       propietario: { select: { nombre: true, apellido: true, razonSocial: true, id: true, identificadorTipo: true, identificadorValor: true } },
       fraccion: { select: { numero: true } },
       inquilino: { select: { nombre: true, apellido: true, razonSocial: true, id: true, identificadorTipo: true, identificadorValor: true } },
-      alquileres: {
-        where: { estado: 'ACTIVO' },
-        include: {
-          inquilino: {
-            select: {
-              id: true,
-              nombre: true,
-              apellido: true,
-              razonSocial: true,
-              identificadorTipo: true,
-              identificadorValor: true,
-            },
-          },
-        },
-        take: 1,
-      },
+      ...INCLUDE_ALQUILER_ACTIVO,
       promociones: {
         where: { activa: true },
         select: {
@@ -370,21 +390,7 @@ export async function getLoteById(id: number, role?: string, inmobiliariaId?: nu
   }
 
   // Enriquecer con alquilerActivo y ocupacion
-  const alquilerActivo = lote.alquileres?.[0] || null;
-  const ocupacion: OcupacionLote = alquilerActivo ? 'ALQUILADO' : 'NO_ALQUILADO';
-  
-  const loteEnriquecido = {
-    ...lote,
-    alquilerActivo: alquilerActivo ? {
-      id: alquilerActivo.id,
-      inquilino: alquilerActivo.inquilino,
-      fechaInicio: alquilerActivo.fechaInicio,
-    } : null,
-    ocupacion,
-    // Mantener inquilino legacy por compatibilidad
-    inquilino: alquilerActivo?.inquilino || lote.inquilino || null,
-    inquilinoId: alquilerActivo?.inquilinoId || lote.inquilinoId || null,
-  };
+  const loteEnriquecido = conOcupacion(lote);
 
   if (role === 'TECNICO') {
     return stripFieldsForTecnico(loteEnriquecido);
@@ -519,7 +525,7 @@ export async function createLote(data: any): Promise<Lote> {
   });
 }
 
-export async function updatedLote(id: number, data: any, role?: string): Promise<Lote> {
+export async function updatedLote(id: number, data: any, role?: string) {
   let payload = data;
   if (role === 'TECNICO') {
     const allowedFields = ['subestado', 'superficie', 'archivos'];
@@ -618,21 +624,12 @@ export async function updatedLote(id: number, data: any, role?: string): Promise
       error.statusCode = 400;
       throw error;
     }
-    // Validar que la persona inquilino esté activa
+    // Validación previa para fallar rápido; la que decide corre con el lote bloqueado (abajo).
     const personaInquilino = await prisma.persona.findUnique({
       where: { id: inquilinoId },
       select: { estadoOperativo: true },
     });
-    if (!personaInquilino) {
-      const error: any = new Error('Persona inquilino no encontrada');
-      error.statusCode = 404;
-      throw error;
-    }
-    if (personaInquilino.estadoOperativo !== 'OPERATIVO') {
-      const error: any = new Error('No se puede asignar un inquilino inactivo');
-      error.statusCode = 400;
-      throw error;
-    }
+    assertInquilinoAsignable(personaInquilino);
   }
 
   // Procesar estado (la transición se valida con el lote bloqueado, más abajo)
@@ -676,6 +673,10 @@ export async function updatedLote(id: number, data: any, role?: string): Promise
         },
         take: 1,
       },
+      // PR #426: la respuesta informa el alquiler activo resultante de esta transacción (se lee en el
+      // mismo UPDATE, después de sincronizarAlquiler). Sin él, el editor reabierto sin recargar
+      // informaba alquilerActivoEsperadoId: null y finalizar un alquiler existente daba 409.
+      ...INCLUDE_ALQUILER_ACTIVO,
     } satisfies Prisma.LoteInclude;
 
     // #396 / #398: todo lo que depende del estado comercial del lote se decide y se escribe en una
@@ -712,6 +713,7 @@ export async function updatedLote(id: number, data: any, role?: string): Promise
           error.statusCode = 400;
           throw error;
         }
+        if (ocupacion === 'ALQUILADO') await revalidarInquilino(tx, inquilinoId);
         await sincronizarAlquiler(tx, id, ocupacion, inquilinoId, alquilerActivoEsperadoId);
       }
 
@@ -739,7 +741,7 @@ export async function updatedLote(id: number, data: any, role?: string): Promise
         await cancelActivesOnNoDisponible(id, tx);
       }
 
-      return tx.lote.update({ where: { id }, data: dataToUpdate, include });
+      return conOcupacion(await tx.lote.update({ where: { id }, data: dataToUpdate, include }));
     });
   } catch (e: any) {
     if (e.code === 'P2025') { // Código de error de Prisma para "registro no encontrado"
@@ -877,17 +879,3 @@ export async function deleteLote(id: number, role?: string): Promise<DeleteLoteR
   }
   return { message: 'Lote eliminado correctamente' };
 }
-
-export async function updateLoteState(
-  id: number,
-  newState: EstadoLoteDto,
-  tx?: Prisma.TransactionClient,
-): Promise<Lote> {
-  const client = tx ?? prisma;
-  return client.lote.update({
-    where: { id },
-    data: { estado: estadoLoteToPrisma(newState) },
-  });
-}
-
-

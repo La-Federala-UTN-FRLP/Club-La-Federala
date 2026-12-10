@@ -870,42 +870,55 @@ export async function eliminarPersona(
   user?: { role: string; inmobiliariaId?: number | null }
 ): Promise<DeletePersonaResponse> {
   try {
-    const existingPersona = await prisma.persona.findUnique({
-      where: { id },
-      include: {
-        alquileres: {
-          where: { estado: 'ACTIVO' },
-          select: { id: true, loteId: true },
+    // PR #426: la comprobación de alquileres activos y la baja se deciden con la persona bloqueada
+    // (FOR NO KEY UPDATE). Un alta de alquiler en curso la tiene tomada FOR SHARE (lote.service,
+    // revalidarInquilino): la baja espera su commit y después ve el alquiler nuevo. Sin el lock, la
+    // baja podía confirmar con un alquiler activo recién creado. Solo bloquea la persona.
+    await prisma.$transaction(async (tx) => {
+      const bloqueada = await tx.$queryRaw<Array<{ id: number }>>`SELECT "id" FROM "public"."Persona" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+      if (bloqueada.length === 0) {
+        const error = new Error('Persona no encontrada') as any;
+        error.statusCode = 404;
+        throw error;
+      }
+
+      const existingPersona = await tx.persona.findUnique({
+        where: { id },
+        include: {
+          alquileres: {
+            where: { estado: 'ACTIVO' },
+            select: { id: true, loteId: true },
+          },
         },
-      },
-    });
+      });
 
-    if (!existingPersona) {
-      const error = new Error('Persona no encontrada') as any;
-      error.statusCode = 404;
-      throw error;
-    }
+      if (!existingPersona) {
+        const error = new Error('Persona no encontrada') as any;
+        error.statusCode = 404;
+        throw error;
+      }
 
-    if (existingPersona.estadoOperativo === 'ELIMINADO') {
-      const error = new Error('La persona ya está eliminada.') as any;
-      error.statusCode = 409;
-      throw error;
-    }
+      if (existingPersona.estadoOperativo === 'ELIMINADO') {
+        const error = new Error('La persona ya está eliminada.') as any;
+        error.statusCode = 409;
+        throw error;
+      }
 
-    // Validar: no se puede desactivar si tiene alquileres activos
-    if (existingPersona.alquileres && existingPersona.alquileres.length > 0) {
-      const error = new Error('No se puede desactivar: la persona es inquilino activo de un lote. Finaliza el alquiler antes.') as any;
-      error.statusCode = 409;
-      throw error;
-    }
+      // Validar: no se puede desactivar si tiene alquileres activos
+      if (existingPersona.alquileres && existingPersona.alquileres.length > 0) {
+        const error = new Error('No se puede desactivar: la persona es inquilino activo de un lote. Finaliza el alquiler antes.') as any;
+        error.statusCode = 409;
+        throw error;
+      }
 
-    await prisma.persona.update({
-      where: { id },
-      data: {
-        estadoOperativo: 'ELIMINADO',
-        fechaBaja: new Date(),
-        updateAt: new Date(),
-      },
+      await tx.persona.update({
+        where: { id },
+        data: {
+          estadoOperativo: 'ELIMINADO',
+          fechaBaja: new Date(),
+          updateAt: new Date(),
+        },
+      });
     });
 
     return { message: 'Persona desactivada con éxito' };
