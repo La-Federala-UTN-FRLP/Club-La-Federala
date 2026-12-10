@@ -8,17 +8,8 @@ import NiceSelect from "../../Base/NiceSelect.jsx";
 import { updateReserva, getReservaById } from "../../../lib/api/reservas.js";
 import { useAuth } from "../../../app/providers/AuthProvider.jsx";
 import { canEditByEstadoOperativo, isEliminado } from "../../../utils/estadoOperativo";
+import { esReservaConsumida, estadosReservaDisponibles } from "./reservaEstados.js";
 import { reservaCreateSchema } from "../../../lib/validations/reservaCreate.schema.js"; // Reutilizamos el schema o creamos uno partial si hiciera falta. Para update completo sirve.
-
-/** Estados de reserva: value técnico + label Title Case */
-const ESTADOS_RESERVA = [
-  { value: "ACTIVA", label: "Activa" },
-  { value: "CANCELADA", label: "Cancelada" },
-  { value: "ACEPTADA", label: "Aceptada" },
-  { value: "RECHAZADA", label: "Rechazada" },
-  { value: "EXPIRADA", label: "Expirada" },
-  { value: "CONTRAOFERTA", label: "Contraoferta" },
-];
 
 /* -------------------------- Helpers fechas -------------------------- */
 function toDateInputValue(v) {
@@ -388,49 +379,13 @@ export default function ReservaEditarCard({
   const fechaAct = detalle?.updatedAt ? new Date(detalle.updatedAt).toLocaleDateString("es-AR") : NA;
   const fechaCre = detalle?.createdAt ? new Date(detalle.createdAt).toLocaleDateString("es-AR") : NA;
   
-  // Disponibilidad de estados según transiciones permitidas
-  const estadosDisponibles = useMemo(() => {
-    const estadoActual = String(detalle?.estado ?? "").toUpperCase();
-    
-    // Función helper para filtrar estados
-    const filterByValues = (allowedValues) => {
-      return ESTADOS_RESERVA.filter(e => allowedValues.includes(e.value));
-    };
-
-    // Reglas de transición por estado actual
-    switch (estadoActual) {
-      case "CANCELADA":
-        // Solo puede volver a ACTIVA
-        return filterByValues(["CANCELADA", "ACTIVA"]);
-      
-      case "ACEPTADA":
-        // Solo puede ir a RECHAZADA o CANCELADA
-        return filterByValues(["ACEPTADA", "RECHAZADA", "CANCELADA"]);
-      
-      case "ACTIVA":
-        // Solo puede ir a CANCELADA (otros estados via negociaciones)
-        if (isInmobiliaria) {
-          return filterByValues(["ACTIVA", "CANCELADA"]);
-        }
-        return filterByValues(["ACTIVA", "CANCELADA"]);
-      
-      case "RECHAZADA":
-        // Solo puede volver a ACTIVA
-        return filterByValues(["RECHAZADA", "ACTIVA"]);
-      
-      case "CONTRAOFERTA":
-        // No se puede cambiar manualmente (solo via negociaciones)
-        return filterByValues(["CONTRAOFERTA"]);
-      
-      case "EXPIRADA":
-        // Solo puede volver a ACTIVA  
-        return filterByValues(["EXPIRADA", "ACTIVA"]);
-      
-      default:
-        // Por defecto, solo mostrar el estado actual
-        return ESTADOS_RESERVA.filter(e => e.value === estadoActual);
-    }
-  }, [isInmobiliaria, detalle?.estado]);
+  // Disponibilidad de estados según transiciones permitidas. R-02: una reserva consumida por una
+  // venta solo muestra su estado actual (el backend rechaza cualquier cambio).
+  const consumida = esReservaConsumida(detalle);
+  const estadosDisponibles = useMemo(
+    () => estadosReservaDisponibles(detalle?.estado, { consumida }),
+    [detalle?.estado, consumida],
+  );
 
   if (!open || !detalle) return null;
 
@@ -537,10 +492,15 @@ export default function ReservaEditarCard({
                             placeholder=""
                             showPlaceholderOption={false}
                             onChange={(val) => !estaEliminada && onChange(val)}
-                            disabled={estaEliminada || (isInmobiliaria && String(detalle?.estado ?? "").toUpperCase() === "CANCELADA")}
+                            disabled={estaEliminada || consumida || (isInmobiliaria && String(detalle?.estado ?? "").toUpperCase() === "CANCELADA")}
                           />
                       )}
                    />
+                   {consumida && (
+                     <div role="note" style={{ marginTop: 4, fontSize: 12, color: "#6b7280" }}>
+                       Reserva consumida por una venta: se conserva como historial y no admite cambios de estado.
+                     </div>
+                   )}
                 </div>
               </div>
             </div>

@@ -243,7 +243,7 @@ async function apiCreate(payload) {
 async function apiUpdate(id, payload) {
   const body = {};
 
-  if (payload.loteId != null) body.loteId = payload.loteId;
+  // loteId no se envía: la venta no cambia de lote (#397).
   if (payload.fechaVenta != null) body.fechaVenta = payload.fechaVenta;
   if (payload.monto != null) body.monto = payload.monto;
   if (payload.estado != null) body.estado = payload.estado;

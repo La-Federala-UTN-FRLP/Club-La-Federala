@@ -1,5 +1,6 @@
 // cancelActivesOnNoDisponible (Prisma mockeado).
-// Bug QA 24: las ventas que cancela al pasar el lote a No Disponible quedan con fecha y motivo.
+// Bug QA 24 / #356: las ventas que cancela al pasar el lote a No Disponible quedan con fecha y motivo,
+// sin reescribir los ya registrados, y todo corre en la transacción de updatedLote.
 // (Una venta en curso operativa ya bloquea antes el pase a No Disponible en updatedLote.)
 jest.mock('../../../src/config/prisma', () => ({
     __esModule: true,
@@ -27,31 +28,56 @@ const prisma = prismaReal as unknown as {
 beforeEach(() => jest.clearAllMocks());
 
 describe('cancelActivesOnNoDisponible', () => {
-    test('las ventas en curso que cancela quedan con fechaCancelacion y motivoCancelacion', async () => {
-        await cancelActivesOnNoDisponible(4);
+    const AHORA = new Date('2026-12-10T15:00:00.000Z');
+    const txCon = (ventas: unknown[]) => ({
+        venta: { findMany: jest.fn().mockResolvedValue(ventas), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        reserva: { updateMany: jest.fn() },
+        prioridad: { updateMany: jest.fn() },
+    });
 
-        expect(prisma.venta.updateMany).toHaveBeenCalledWith({
+    test('las ventas en curso que cancela quedan con fechaCancelacion y motivoCancelacion (#356)', async () => {
+        const tx = txCon([{ id: 1, estado: 'INICIADA', fechaCancelacion: null, motivoCancelacion: null }]);
+
+        await cancelActivesOnNoDisponible(4, tx as unknown as Prisma.TransactionClient, AHORA);
+
+        expect(tx.venta.findMany).toHaveBeenCalledWith(expect.objectContaining({
             where: { loteId: 4, estado: { in: ['INICIADA', 'CON_BOLETO'] } },
-            data: {
-                estado: 'CANCELADA',
-                fechaCancelacion: expect.any(Date),
-                motivoCancelacion: MOTIVO_CANCELACION_LOTE_NO_DISPONIBLE,
-            },
+        }));
+        expect(tx.venta.updateMany).toHaveBeenCalledWith({
+            where: { id: 1, estado: 'INICIADA' },
+            data: { estado: 'CANCELADA', fechaCancelacion: AHORA, motivoCancelacion: MOTIVO_CANCELACION_LOTE_NO_DISPONIBLE },
         });
         expect(MOTIVO_CANCELACION_LOTE_NO_DISPONIBLE).toBe('Lote pasado a No Disponible');
     });
 
-    test('reservas y prioridades ACTIVA se cancelan como antes', async () => {
-        await cancelActivesOnNoDisponible(4);
+    test('no reescribe una fecha ni un motivo de cancelación ya registrados', async () => {
+        const previa = new Date('2026-11-20T12:00:00.000Z');
+        const tx = txCon([{ id: 2, estado: 'CON_BOLETO', fechaCancelacion: previa, motivoCancelacion: 'Registrado antes' }]);
 
-        expect(prisma.reserva.updateMany).toHaveBeenCalledWith({
+        await cancelActivesOnNoDisponible(4, tx as unknown as Prisma.TransactionClient, AHORA);
+
+        expect(tx.venta.updateMany).toHaveBeenCalledWith({
+            where: { id: 2, estado: 'CON_BOLETO' },
+            data: { estado: 'CANCELADA', fechaCancelacion: previa, motivoCancelacion: 'Registrado antes' },
+        });
+    });
+
+    test('reservas y prioridades ACTIVA se cancelan como antes, todo con el tx recibido', async () => {
+        const tx = txCon([]);
+
+        await cancelActivesOnNoDisponible(4, tx as unknown as Prisma.TransactionClient, AHORA);
+
+        expect(tx.venta.updateMany).not.toHaveBeenCalled();
+        expect(tx.reserva.updateMany).toHaveBeenCalledWith({
             where: { loteId: 4, estado: 'ACTIVA' },
             data: { estado: 'CANCELADA' },
         });
-        expect(prisma.prioridad.updateMany).toHaveBeenCalledWith({
+        expect(tx.prioridad.updateMany).toHaveBeenCalledWith({
             where: { loteId: 4, estado: 'ACTIVA' },
             data: { estado: 'CANCELADA' },
         });
+        expect(prisma.venta.updateMany).not.toHaveBeenCalled();
+        expect(prisma.reserva.updateMany).not.toHaveBeenCalled();
     });
 });
 

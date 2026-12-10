@@ -55,6 +55,9 @@ const fromApi = (row = {}) => {
     fechaReserva: row.fechaReserva ?? row.fecha ?? row.createdAt,
     seña: row.seña ?? row.sena ?? row.signal ?? row.amount,
     estado: row.estado ?? null, // Preservar estado para el badge
+    // R-02: vínculo con la venta que consumió la reserva (historial; deja de ocupar el lote).
+    ventaId: row.ventaId ?? row.venta?.id ?? null,
+    consumida: (row.ventaId ?? row.venta?.id ?? null) != null,
     fechaFinReserva: row.fechaFinReserva ?? row.fecha_fin_reserva ?? null,
     inmobiliariaId:
       row.inmobiliariaId ?? row.inmobiliaria?.id ?? row.inmobiliaria?.idInmobiliaria,
@@ -614,6 +617,13 @@ export const createOferta = async (reservaId, data) => {
             method: 'POST',
             body: data
         });
+        // httpJson no lanza ante 4xx: un rechazo del backend (p. ej. 409 porque la reserva cambió
+        // mientras tanto, #394) llega como { success: false, message } y no debe mostrarse como éxito.
+        if (response?.success === false) {
+            const error = new Error(response.message || 'Error al registrar la oferta');
+            error.response = { data: response };
+            throw error;
+        }
         return { success: true, data: response.data, message: response.message };
     } catch (error) {
         console.error('❌ Error creating offer:', error);

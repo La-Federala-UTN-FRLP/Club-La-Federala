@@ -22,18 +22,36 @@ export function assertLoteOperableFor(operation: string, loteEstado: EstadoLote 
   // if (estadoStr === 'ALQUILADO' && operation.includes('venta')) { ... }
 }
 
-/** Valida unicidad: solo puede haber 1 reserva vigente (ACTIVA o ACEPTADA) por lote */
+/**
+ * Reservas que ocupan comercialmente el lote: en negociación o aceptadas (ACTIVA, CONTRAOFERTA,
+ * ACEPTADA) y no consumidas por una venta. Una reserva consumida (`ventaId` no nulo) es historial:
+ * conserva su estado y su vínculo con la venta, pero no cuenta como vigente aunque la venta se haya
+ * cancelado después (#395). Es el mismo criterio que ya usaban createVenta y el job de expiración.
+ */
+export const ESTADOS_RESERVA_OCUPA_LOTE: EstadoReserva[] = [
+  EstadoReserva.ACTIVA,
+  EstadoReserva.CONTRAOFERTA,
+  EstadoReserva.ACEPTADA,
+];
+
+export function whereReservaOcupaLote(loteId: number, excluirReservaId?: number) {
+  return {
+    loteId,
+    estado: { in: ESTADOS_RESERVA_OCUPA_LOTE },
+    ventaId: null,
+    ...(excluirReservaId !== undefined ? { id: { not: excluirReservaId } } : {}),
+  };
+}
+
+/** Valida unicidad: solo puede haber 1 reserva vigente por lote (whereReservaOcupaLote). */
 export async function assertReservaUnicaVigente(loteId: number): Promise<void> {
   const reservaVigente = await prisma.reserva.findFirst({
-    where: {
-      loteId: loteId,
-      estado: { in: [EstadoReserva.ACTIVA, EstadoReserva.ACEPTADA] },
-    },
+    where: whereReservaOcupaLote(loteId),
     select: { id: true, estado: true },
   });
 
   if (reservaVigente) {
-    const err: any = new Error('Ya existe una reserva vigente para este lote (Activa/Aceptada)');
+    const err: any = new Error('Ya existe una reserva vigente para este lote');
     err.status = 409;
     throw err;
   }

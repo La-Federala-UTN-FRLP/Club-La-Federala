@@ -44,18 +44,24 @@ function pickVariant(estado) {
   }
 }
 
-export default function StatusBadge({ value }) {
+// R-02: una reserva consumida por una venta conserva su estado (p. ej. Aceptada); el sufijo la
+// distingue de una reserva vigente con el mismo estado. No es un estado nuevo.
+export const SUFIJO_CONSUMIDA = 'con venta';
+const TITULO_CONSUMIDA = 'Reserva consumida por una venta: se conserva como historial y no ocupa el lote';
+
+export default function StatusBadge({ value, consumida = false }) {
   const estadoRaw = value || '';
   const label = humanize(estadoRaw);
-  const variant = pickVariant(estadoRaw);
+  const variant = consumida ? 'muted' : pickVariant(estadoRaw);
+  const texto = consumida ? `${label} · ${SUFIJO_CONSUMIDA}` : label;
 
   return (
     <span
       className={`tl-badge tl-badge--${variant}`}
       style={{ ...baseStyle, ...variants[variant] }}
-      title={label}
+      title={consumida ? TITULO_CONSUMIDA : label}
     >
-      {label}
+      {texto}
     </span>
   );
 }

@@ -252,7 +252,9 @@ paths:
         `superficie`: si envía cualquier otro campo del schema, o ninguno de esos dos, recibe 403. `calle` + `numeroCalle` actualizan la
         ubicación existente o crean una; `ubicacionId` conecta una existente. Pasar el lote a
         "No Disponible" con una venta en curso (INICIADA o CON_BOLETO, operativa) responde 409: la
-        venta se cancela primero desde Ventas.
+        venta se cancela primero desde Ventas. El pase a "No Disponible" y la cancelación de las
+        operaciones activas ocurren juntos; las ventas canceladas quedan con fecha y motivo, sin
+        reescribir los ya registrados.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -504,7 +506,11 @@ paths:
       description: >-
         Actualización parcial (al menos un campo). No se puede cambiar `loteId` ni `inmobiliariaId`
         de una reserva creada (400); reenviar el mismo valor no es un cambio. Los cambios de `estado`
-        respetan las transiciones del lifecycle (400/409).
+        respetan las transiciones del lifecycle (400/409) y se confirman contra el estado vigente: si
+        otra operación cambió la reserva mientras tanto (expiración, aceptación, una venta), responde
+        409 sin tocar el lote. Una reserva consumida por una venta no cambia de estado (400) y no
+        cuenta como vigente. Reactivar exige, al confirmar, que el lote siga Disponible o En Promoción,
+        sin otra reserva vigente ni prioridad activa (409).
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -630,7 +636,10 @@ paths:
       tags: [Reservas]
       operationId: crearOfertaReserva
       summary: Registrar oferta, contraoferta, aceptación o rechazo
-      description: INMOBILIARIA solo sobre reservas propias (403). Una reserva ya consumida por una venta no admite ofertas (400).
+      description: >-
+        INMOBILIARIA solo sobre reservas propias (403). Una reserva ya consumida por una venta no
+        admite ofertas (400). Si la reserva cambió de estado mientras tanto (expiró, se canceló, otra
+        oferta o una venta la modificó), responde 409 sin registrar la oferta.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -659,6 +668,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '500': { $ref: '#/components/responses/InternalError' }
 
@@ -696,8 +706,13 @@ paths:
         los compradores (400). `inmobiliariaId` debe ser una inmobiliaria OPERATIVO: una ELIMINADO
         responde 409 "La inmobiliaria seleccionada no está disponible para operar." Si dos o más
         ventas compiten por el mismo lote, se crea una sola y las demás responden 409 sin crear
-        nada. Si el lote tiene una promoción activa, la venta la consume y la cierra en la misma
-        operación; el monto de la venta es el informado.
+        nada. No se concreta una venta mientras el lote tenga una reserva vigente en CONTRAOFERTA:
+        responde 409 "No se puede concretar la venta mientras el lote tenga una reserva en
+        contraoferta. Resolvé la negociación antes de continuar." sin crear ni modificar nada
+        (aceptada la contraoferta, la venta sale desde la reserva; rechazada o expirada, como venta
+        directa). Una reserva consumida por una venta anterior no cuenta como vigente. Si la reserva
+        vigente cambió mientras se registraba la venta, responde 409 sin crear nada. Si el lote tiene una promoción activa, la venta la
+        consume y la cierra en la misma operación; el monto de la venta es el informado.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -776,8 +791,14 @@ paths:
       summary: Actualizar venta
       description: >-
         Actualización parcial (al menos un campo). Los cambios de `estado` respetan las transiciones
-        válidas. Reasignar `inmobiliariaId` a una inmobiliaria ELIMINADO responde 409; reenviar la
-        inmobiliaria actual de una venta histórica no es una reasignación.
+        válidas y se confirman contra el estado vigente: si otra operación cambió la venta mientras
+        tanto, la transición se revalida desde ese estado (400 si ya no es válida). Cancelar libera el
+        lote solo si la venta sigue siendo su dueña (lote Vendido y sin otra venta en curso o
+        escriturada); repetir la cancelación no reescribe la fecha ni el motivo originales. La
+        reserva consumida por la venta conserva su estado y su vínculo, pero deja de bloquear el lote.
+        La venta no cambia de lote: enviar `loteId` responde 400. Reasignar `inmobiliariaId` a una
+        inmobiliaria ELIMINADO responde 409; reenviar la inmobiliaria actual de una venta histórica
+        no es una reasignación.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -3217,8 +3238,8 @@ components:
     VentaActualizar:
       type: object
       minProperties: 1
+      description: El lote de la venta no se modifica (`loteId` responde 400).
       properties:
-        loteId: { $ref: '#/components/schemas/IdEntrada' }
         fechaVenta: { $ref: '#/components/schemas/FechaEntrada' }
         monto: { $ref: '#/components/schemas/NumeroEntrada' }
         estado: { $ref: '#/components/schemas/EstadoVenta' }

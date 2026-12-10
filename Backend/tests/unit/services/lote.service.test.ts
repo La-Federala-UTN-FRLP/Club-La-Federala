@@ -119,6 +119,8 @@ function stubLoteActual(estado = 'DISPONIBLE', extra: Record<string, unknown> = 
         ubicacion: { id: 5, calle: 'MACA', numero: 10 },
         ...extra,
     });
+    // Mismo estado leído con el lote bloqueado dentro de la transacción del pase a No Disponible.
+    prismaMock.$queryRaw.mockResolvedValue([{ estado, precio: null }]);
 }
 
 async function expectStatus(fn: () => Promise<unknown>, statusCode: number) {
@@ -688,9 +690,24 @@ describe('updatedLote — NO_DISPONIBLE + effects', () => {
 
         await updatedLote(1, { estado: 'No Disponible' });
 
+        // #356: lock del lote, cancelaciones y cambio de estado en la misma transacción.
+        expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
         expect(cancelActives).toHaveBeenCalledTimes(1);
-        expect(cancelActives).toHaveBeenCalledWith(1);
+        expect(cancelActives).toHaveBeenCalledWith(1, prismaMock);
+        expect(prismaMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(cancelActives.mock.invocationCallOrder[0]);
+        expect(cancelActives.mock.invocationCallOrder[0]).toBeLessThan(prismaMock.lote.update.mock.invocationCallOrder[0]);
         expect(prismaMock.lote.update.mock.calls[0][0].data.estado).toBe('NO_DISPONIBLE');
+    });
+
+    test('#356: una venta en curso que aparece con el lote bloqueado hace fallar el retiro (409) sin cancelar nada', async () => {
+        stubLoteActual('VENDIDO');
+        // La validación previa no la ve; la relectura dentro de la transacción, sí.
+        prismaMock.venta.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 12 });
+
+        await expect(updatedLote(1, { estado: 'No Disponible' })).rejects.toMatchObject({ statusCode: 409 });
+
+        expect(cancelActives).not.toHaveBeenCalled();
+        expect(prismaMock.lote.update).not.toHaveBeenCalled();
     });
 
     test('si ya estaba NO_DISPONIBLE no vuelve a cancelar', async () => {
@@ -732,7 +749,7 @@ describe('updatedLote — NO_DISPONIBLE + effects', () => {
 
         await updatedLote(1, { estado: 'No Disponible' });
 
-        expect(cancelActives).toHaveBeenCalledWith(1);
+        expect(cancelActives).toHaveBeenCalledWith(1, prismaMock);
         expect(prismaMock.lote.update.mock.calls[0][0].data.estado).toBe('NO_DISPONIBLE');
     });
 

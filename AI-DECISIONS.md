@@ -4090,6 +4090,85 @@ Reglas R-03.1 a R-03.6 e invariante económico definidos por el equipo. La prime
 - `Backend/documents/documentacionApi.yaml`, `docs/domain/reglas-negocio.md` (RN-005)
 
 
+### AI-059 — Integridad comercial de reservas y ventas: transiciones condicionadas y lote como punto de serialización (#394, #395, #397, #356)
+
+**Fecha:** 2026-12-10
+**Área:** Backend / Reservas, Ventas, Prioridades y Lotes / Concurrencia
+**Herramientas:** Claude Code (Cursor) + Docker Desktop (PostgreSQL 17 descartable)
+
+#### Problema
+
+Sobre la base de AI-058 (#393), que ya liberaba el lote según la promoción vigente, con escritura condicionada y control de la operación dueña del lote:
+
+- **#394:** las transiciones de una reserva (cancelar, rechazar, expirar, reactivar, ofertar, aceptar) se validaban sobre una lectura previa y se escribían sin condición. Una transición concurrente pisaba otra ya confirmada (expiración sobre una cancelación o una aceptación), y la reactivación marcaba el lote Reservado sin condición, aunque mientras tanto se hubiera vendido o reservado.
+- **#395:** una reserva consumida por una venta cancelada seguía contando como vigente (`assertReservaUnicaVigente`, la reactivación y el control de AI-058), así que el lote liberado no admitía nuevas reservas. La cancelación repetida reescribía la fecha y el motivo originales, y un cambio de estado concurrente (escriturar mientras se cancelaba) se pisaba.
+- **Deadlocks reales:** crear una venta (lote → reserva/prioridad) contra terminar la reserva o cerrar la prioridad (reserva/prioridad → lote), y crear una reserva sobre un lote con prioridad (lote → prioridad) contra cancelar esa prioridad.
+- **#397:** `PUT /ventas/:id` aceptaba `loteId` y trasladaba la venta a otro lote sin tocar el estado de ninguno de los dos.
+- **#356:** ya estaba resuelto lo principal (AI-038, bug QA 24: fecha y motivo al cancelar). Faltaba que no reescribiera fechas ya registradas y que el pase a No Disponible fuera atómico con sus cancelaciones: una venta que confirmaba mientras tanto quedaba sobre un lote retirado.
+
+#### Prompt / intención
+
+Completar #394 y #395 sin rehacer lo de D2.1, resolver #397 y #356, reproducir cada defecto con pruebas sobre PostgreSQL real antes de corregirlo, y establecer un orden de bloqueos coherente sin rediseñar la concurrencia ni tomar decisiones de negocio pendientes.
+
+#### Propuesta generada por IA
+
+- **El lote como punto de serialización** (`src/services/loteLock.ts`, `bloquearLote`, `FOR NO KEY UPDATE`): toda transición comercial bloquea primero la fila del lote y después las de la reserva, la venta, la prioridad o la promoción. Los `loteId` leídos antes del lock no cambian después de crearse (reserva y prioridad ya lo impedían; venta, desde #397).
+- **Reservas (#394):**
+  - `updateReserva`: con el lote bloqueado, `updateMany` condicionado al estado validado y a `ventaId: null`; con 0 filas, 409 sin tocar el lote. La reactivación revalida bajo el lock que no haya otra reserva vigente ni prioridad activa y marca el lote Reservado solo si sigue Disponible o En Promoción (`ocuparLoteAlReactivar`).
+  - `createOfertaReserva`: mismo patrón; la oferta se registra solo si la transición confirma.
+  - `createVenta`: la reserva se consume con un `updateMany` condicionado al estado validado y a `ventaId: null`; si cambió (por ejemplo, a Contraoferta), la venta entera se revierte con 409.
+  - La liberación del lote sigue siendo `liberarLoteDeOperacion` (AI-058), sin duplicarla.
+- **Reserva consumida (#395, R-02):** `whereReservaOcupaLote` (Activa, Contraoferta, Aceptada y `ventaId: null`) es el criterio único de reserva vigente: `assertReservaUnicaVigente`, reactivación y `liberarLoteDeOperacion`. Es el criterio que ya usaban `createVenta` y el job de expiración. La reserva consumida conserva estado, montos y vínculo con la venta.
+- **Ventas (#395):** todo cambio de estado corre en una transacción con la venta bloqueada; si cambió desde la lectura previa, la transición se revalida desde el estado vigente. La cancelación bloquea primero el lote; si la venta ya estaba cancelada, no reescribe estado, fecha ni motivo y no repite efectos. Pagos y planes no se tocan.
+- **Prioridades:** el cierre (cancelar, finalizar, expirar) y el alta bloquean primero el lote. Antes, `createPrioridad` insertaba la prioridad y después marcaba el lote: su primer lock era el KEY SHARE que la FK toma sobre el lote, compatible con el FOR NO KEY UPDATE comercial, así que no se serializaba con las demás operaciones. No se produjo deadlock, pero el alta perdía siempre aunque llegara primera al lote (probado contra crear reserva, crear venta, No Disponible y expiración de promoción). El índice único parcial se conserva.
+- **R-04:** `createVenta`, con el lote bloqueado y antes de cualquier escritura, responde 409 si hay una reserva vigente (`whereReservaOcupaLote`) en CONTRAOFERTA: no crea la venta, no consume la reserva, no cierra promociones ni toca precios o prioridades.
+- **Frontend (R-02):** `fromApi` conserva `ventaId` y deriva `consumida`. El badge de estado de la tabla muestra el estado original con el sufijo "con venta"; el editor solo ofrece el estado actual y explica por qué, y la tarjeta de ofertas no ofrece acciones (helper `reservaEstados.js`). No hay estado nuevo ni cambios en filtros o listados.
+- **#397:** `updateVentaSchema` declara `loteId` solo para rechazarlo con 400 ("El lote de una venta no se puede modificar"); el servicio lo rechaza también y `loteId` sale de la lista de campos escribibles. El frontend nunca lo enviaba; se quitó del adaptador.
+- **#356:** `cancelActivesOnNoDisponible` recibe la transacción de `updatedLote` y conserva fecha y motivo ya registrados. El pase a No Disponible bloquea el lote, revalida la venta en curso operativa y cancela las operaciones en la misma transacción que el cambio de estado.
+- **Frontend:** `createOferta` lanzaba éxito ante un 4xx (`httpJson` no lanza): ahora propaga el mensaje del backend. Las demás pantallas ya mostraban `message`.
+- **Orden de bloqueos final:**
+
+  | Camino | Antes | Ahora |
+  |---|---|---|
+  | crear reserva | lote → reserva → prioridad | sin cambios |
+  | crear venta | lote → promoción → venta → prioridad → reserva | lote → (control R-04) → promoción → venta → prioridad → reserva |
+  | crear prioridad | prioridad (FK: KEY SHARE del lote) → lote | lote → prioridad |
+  | fin, reactivación u oferta de reserva | reserva → lote → promoción | lote → reserva → promoción |
+  | cierre de prioridad | prioridad → lote → promoción | lote → prioridad → promoción |
+  | cancelar venta | venta → lote → promoción | lote → venta → promoción |
+  | otro cambio de estado de venta | sin lock | venta |
+  | pase a No Disponible | sin transacción | lote → ventas, reservas, prioridades |
+  | pago o recargo (AI-038, sin cambios) | cuota → venta | cuota → venta |
+
+  Sobre un mismo lote todas las operaciones comerciales se serializan en el lote, así que no pueden esperarse en cruz. Pagos no bloquean el lote; la cancelación toma la venta después del lote y ningún camino toma el lote teniendo la venta.
+
+- **Sin migraciones ni índices.** Un índice único parcial de "una reserva vigente por lote" depende de R-02 (estado de la reserva consumida) y de datos históricos; la barrera efectiva sigue siendo el lote bloqueado más la escritura condicionada.
+
+#### Validación humana
+
+El equipo aprobó R-02 y R-04. Revisión del PR pendiente.
+
+#### Decisión adoptada
+
+- **R-02:** la reserva consumida conserva su estado original y su vínculo con la venta aunque la venta se cancele; no pasa a Cancelada ni a un estado nuevo. Se reconoce por el vínculo con la venta y no ocupa el lote, no bloquea operaciones posteriores, no se reactiva, renegocia ni vuelve a consumir.
+- **R-04:** no se concreta una venta mientras el lote tenga una reserva vigente en Contraoferta (409); la negociación se resuelve primero con las operaciones existentes.
+- Criterio único de vigencia comercial `whereReservaOcupaLote` y el lote como primer bloqueo de toda transición comercial (tabla de arriba).
+
+#### Limitaciones
+
+- **Fuera de alcance:** #396 (editor genérico de lotes, incluido el resto de sus transiciones de estado), #398 (alquileres), #399 (pagos y planes, que bloquean cuota → venta sin pasar por el lote), #348 (fechas).
+- **Restricciones de base:** no se agregan índices únicos parciales ni migraciones. La evaluación de "una reserva vigente por lote" en la base queda para después, considerando los datos heredados.
+- **Datos heredados:** las reservas Contraoferta sobre lotes ya vendidos, por ventas directas anteriores a R-04, quedan como están; la expiración automática las cierra sin tocar el lote vendido. No se ejecutó ninguna conciliación.
+- Si PostgreSQL detectara un deadlock fuera de los caminos revisados, aborta una transacción sin estados a medias.
+
+#### Evidencia / archivos relacionados
+
+- `tests/integration/reservas.ventas.integridad.int.test.ts` (39 casos, PostgreSQL 17; los 17 del cierre cubren R-02, R-04 y `createPrioridad` frente a los demás caminos, en los dos órdenes de llegada). Antes de alinear `createPrioridad`, el alta perdía en los cuatro casos en que llegaba primera; R-04 tenía 3 casos en rojo. Antes de la corrección, 16 en rojo, con tres deadlocks reales reproducidos de forma determinista (venta contra expiración de reserva, venta contra cancelación de reserva, crear reserva contra cancelar prioridad). Algunos rojos se debían al propio test y se corrigieron (ventas en curso dadas de baja simuladas con escritura directa; carrera con contraoferta sobre el lock de la reserva).
+- Backend: `src/services/loteLock.ts` (nuevo), `reserva.service.ts`, `venta.service.ts`, `prioridad.service.ts`, `promocion.service.ts`, `lote.service.ts`, `src/domain/loteState/loteState.rules.ts`, `loteState.effects.ts`, `src/validations/venta.validation.ts`, `documents/documentacionApi.yaml`.
+- Frontend: `src/lib/api/reservas.js` (+ `reservas.ofertas.test.js`), `src/lib/api/ventas.js` (+ `ventas.conflicto.test.js`), `src/components/Cards/Reservas/reservaEstados.js` (+ test), `ReservaEditarCard.jsx`, `OfertasReservaCard.jsx`, `TablaReservas.jsx`, `cells/StatusBadge.jsx`.
+- `docs/domain/reglas-negocio.md` (RN-001, RN-002).
+
+
 ## Plantilla para entradas nuevas
 
 Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.

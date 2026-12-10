@@ -94,8 +94,11 @@ export const lotePrismaSpec = {
 
 const lotePrismaDelegates = createPrismaMock(lotePrismaSpec);
 export const lotePrismaMock = Object.assign(lotePrismaDelegates, {
-    // tx = el mismo mock (deleteLote corre en una transacción). resetPrismaMock solo limpia sus llamadas.
+    // tx = el mismo mock (deleteLote y el pase a No Disponible corren en una transacción).
+    // resetPrismaMock solo limpia sus llamadas.
     $transaction: jest.fn((fn: (tx: unknown) => unknown): unknown => fn(lotePrismaDelegates)),
+    // updatedLote → No Disponible: SELECT … FOR NO KEY UPDATE del lote (loteLock.bloquearLote).
+    $queryRaw: jest.fn(),
 });
 
 /** Spec de Reserva: delegates del client + tx mínimo para $transaction. */
@@ -112,6 +115,10 @@ export const reservaTxMock = {
     reserva: {
         create: jest.fn(),
         update: jest.fn(),
+        // Transiciones condicionadas (#394): updateMany + relectura; count de reservas vigentes.
+        updateMany: jest.fn(),
+        findUniqueOrThrow: jest.fn(),
+        count: jest.fn(),
     },
     ofertaReserva: {
         create: jest.fn(),
@@ -120,6 +127,11 @@ export const reservaTxMock = {
         update: jest.fn(),
         updateMany: jest.fn(),
     },
+    prioridad: {
+        count: jest.fn(),
+    },
+    // SELECT … FOR NO KEY UPDATE del lote (loteLock.bloquearLote)
+    $queryRaw: jest.fn(),
 };
 
 export const reservaPrismaMock = {

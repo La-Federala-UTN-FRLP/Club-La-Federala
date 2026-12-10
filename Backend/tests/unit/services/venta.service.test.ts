@@ -24,14 +24,20 @@ const mockTx = {
     venta: { create: jest.fn(), update: jest.fn() },
     lote: { update: jest.fn(), updateMany: jest.fn() },
     prioridad: { updateMany: jest.fn() },
-    reserva: { update: jest.fn() },
-    // Cancelación: estado de la venta leído con la fila bloqueada (SELECT … FOR NO KEY UPDATE).
+    // createVenta consume la reserva con una escritura condicionada (#394) y revisa contraofertas (R-04)
+    reserva: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
+    // Cambios de estado: lote (en la cancelación) y venta bloqueados (SELECT … FOR NO KEY UPDATE).
     $queryRaw: jest.fn(),
 };
 
 beforeEach(() => {
     // createVenta: por defecto el lote sigue en el estado validado al marcarlo VENDIDO (bug QA 23)
     mockTx.lote.updateMany.mockResolvedValue({ count: 1 });
+    // y la reserva sigue en el estado validado al consumirla
+    mockTx.reserva.updateMany.mockResolvedValue({ count: 1 });
+    // Lote bloqueado al abrir la transacción, sin reserva en contraoferta (R-04)
+    mockTx.$queryRaw.mockResolvedValue([{ estado: 'DISPONIBLE', precio: null }]);
+    mockTx.reserva.count.mockResolvedValue(0);
 });
 
 jest.mock('../../../src/config/prisma', () => ({
@@ -441,7 +447,7 @@ describe('createVenta', () => {
             data: { estado: 'VENDIDO' },
         });
         expect(mockTx.lote.update).not.toHaveBeenCalled();
-        expect(mockTx.reserva.update).not.toHaveBeenCalled();
+        expect(mockTx.reserva.updateMany).not.toHaveBeenCalled();
     });
 
     test('R-03.3: consume las promociones activas del lote en la misma transacción, después de marcarlo VENDIDO', async () => {
@@ -495,7 +501,7 @@ describe('createVenta', () => {
         await expect(createVenta(baseVentaRequest())).rejects.toThrow(/ya no está disponible para vender/);
         expect(mockTx.venta.create).not.toHaveBeenCalled();
         expect(mockTx.prioridad.updateMany).not.toHaveBeenCalled();
-        expect(mockTx.reserva.update).not.toHaveBeenCalled();
+        expect(mockTx.reserva.updateMany).not.toHaveBeenCalled();
     });
 
     test('error 404 si lote no existe', async () => {
@@ -522,11 +528,12 @@ describe('createVenta', () => {
 
         await createVenta(baseVentaRequest());
 
-        expect(mockTx.reserva.update).toHaveBeenCalledWith({
-            where: { id: 50 },
+        // #394: consumo condicionado al estado validado y a que la reserva siga sin venta.
+        expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({
+            where: { id: 50, estado: 'ACTIVA', ventaId: null },
             data: expect.objectContaining({ estado: 'ACEPTADA' }),
         });
-        expect(mockTx.reserva.update).toHaveBeenCalledWith(
+        expect(mockTx.reserva.updateMany).toHaveBeenCalledWith(
             expect.objectContaining({ data: expect.objectContaining({ ventaId: 1 }) })
         );
     });
@@ -539,10 +546,39 @@ describe('createVenta', () => {
 
         await createVenta(baseVentaRequest());
 
-        expect(mockTx.reserva.update).toHaveBeenCalledWith({
-            where: { id: 51 },
+        expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({
+            where: { id: 51, estado: 'ACEPTADA', ventaId: null },
             data: { ventaId: 1 },
         });
+    });
+
+    test('R-04: con una reserva vigente en CONTRAOFERTA → 409 antes de escribir nada', async () => {
+        setupBaseMocks({ estado: 'RESERVADO' });
+        mockTx.reserva.count.mockResolvedValue(1);
+
+        await expect(createVenta(baseVentaRequest())).rejects.toMatchObject({
+            statusCode: 409,
+            message: 'No se puede concretar la venta mientras el lote tenga una reserva en contraoferta. Resolvé la negociación antes de continuar.',
+        });
+        expect(mockTx.reserva.count).toHaveBeenCalledWith({
+            where: { loteId: 10, estado: 'CONTRAOFERTA', ventaId: null },
+        });
+        expect(mockTx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(mockTx.reserva.count.mock.invocationCallOrder[0]);
+        expect(mockTx.lote.updateMany).not.toHaveBeenCalled();
+        expect(cerrarPromociones).not.toHaveBeenCalled();
+        expect(mockTx.venta.create).not.toHaveBeenCalled();
+        expect(mockTx.prioridad.updateMany).not.toHaveBeenCalled();
+        expect(mockTx.reserva.updateMany).not.toHaveBeenCalled();
+    });
+
+    test('#394: si la reserva cambió antes de consumirla (contraoferta, expiración…) → 409 y la venta se revierte', async () => {
+        setupBaseMocks({ estado: 'RESERVADO' });
+        (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
+            { id: 52, loteId: 10, estado: 'ACTIVA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000 },
+        ]);
+        mockTx.reserva.updateMany.mockResolvedValue({ count: 0 });
+
+        await expectStatus(() => createVenta(baseVentaRequest()), 409);
     });
 
     test('reserva con inmobiliaria no-Federala: venta con misma inmobiliaria OK', async () => {
@@ -579,7 +615,7 @@ describe('createVenta', () => {
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([]);
 
         await expect(createVenta(baseVentaRequest())).resolves.toBeDefined();
-        expect(mockTx.reserva.update).not.toHaveBeenCalled();
+        expect(mockTx.reserva.updateMany).not.toHaveBeenCalled();
     });
 
     test('múltiples reservas vigentes → error 409', async () => {
@@ -614,7 +650,7 @@ describe('createVenta', () => {
         await expect(
             createVenta(baseVentaRequest({ compradorId: undefined, compradores: [{ personaId: 100 }, { personaId: 999 }] } as any))
         ).resolves.toBeDefined();
-        expect(mockTx.reserva.update).toHaveBeenCalledWith({ where: { id: 56 }, data: { ventaId: 1 } });
+        expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({ where: { id: 56, estado: 'ACEPTADA', ventaId: null }, data: { ventaId: 1 } });
     });
 
     test('finaliza prioridad activa del lote dentro de la transacción (escritura condicionada a ACTIVA)', async () => {
@@ -675,9 +711,32 @@ describe('updateVenta — allowlist de campos escribibles', () => {
             fechaEscrituraReal: new Date('2026-03-01'),
         });
 
+        mockTx.$queryRaw.mockResolvedValue([{ estado: 'CON_BOLETO' }]);
+
         await updateVenta(1, { estado: 'ESCRITURADO' } as any);
 
-        expect((prisma.venta.update as jest.Mock).mock.calls[0][0].data).toEqual({ estado: 'ESCRITURADO' });
+        // #395: los cambios de estado se confirman con la venta bloqueada, dentro de una transacción.
+        expect(mockTx.venta.update.mock.calls[0][0].data).toEqual({ estado: 'ESCRITURADO' });
+        expect(prisma.venta.update).not.toHaveBeenCalled();
+    });
+
+    test('#395: si la venta cambió de estado con la transacción abierta, se revalida desde el estado vigente', async () => {
+        (prisma.venta.findUnique as jest.Mock).mockResolvedValue({
+            ...ventaActual,
+            estado: 'CON_BOLETO',
+            fechaEscrituraReal: new Date('2026-03-01'),
+        });
+        // Otra operación la canceló entre la lectura previa y el lock.
+        mockTx.$queryRaw.mockResolvedValue([{ estado: 'CANCELADA' }]);
+
+        await expectStatus(() => updateVenta(1, { estado: 'ESCRITURADO' } as any), 400, 'status');
+        expect(mockTx.venta.update).not.toHaveBeenCalled();
+    });
+
+    test('#397: enviar loteId responde 400 sin escribir nada', async () => {
+        await expectStatus(() => updateVenta(1, { loteId: 99 } as any), 400);
+        expect(prisma.venta.update).not.toHaveBeenCalled();
+        expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     test('ESCRITURADO sin fecha en payload ni en DB: 400 sin update', async () => {

@@ -5,6 +5,7 @@ import { getOfertas, createOferta } from "../../../lib/api/reservas";
 import SuccessAnimation from "../Base/SuccessAnimation.jsx";
 
 import EliminarBase from "../Base/EliminarBase.jsx";
+import { esReservaConsumida } from "./reservaEstados.js";
 
 export default function OfertasReservaCard({ open, onClose, reserva, onSuccess }) {
     const { user } = useAuth();
@@ -109,7 +110,8 @@ export default function OfertasReservaCard({ open, onClose, reserva, onSuccess }
     const iAmAdmin = isMyRole('ADMINISTRADOR') || isMyRole('GESTOR'); // Assume Admin/Gestor acts as CCLF
 
     // Check if reservation is in a final state
-    const isReservaFinalized = ['ACEPTADA', 'RECHAZADA', 'CANCELADA', 'VENCIDA', 'EXPIRADA'].includes(reserva?.estado);
+    // R-02: una reserva consumida por una venta no admite ofertas (el backend responde 400).
+    const isReservaFinalized = esReservaConsumida(reserva) || ['ACEPTADA', 'RECHAZADA', 'CANCELADA', 'VENCIDA', 'EXPIRADA'].includes(reserva?.estado);
 
     const canRespond = (oferta) => {
         if (isReservaFinalized) return false;

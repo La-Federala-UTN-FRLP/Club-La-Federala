@@ -1,7 +1,9 @@
 // src/services/promocion.service.ts
 import prisma from '../config/prisma';
-import { EstadoLote, EstadoPrioridad, EstadoReserva, EstadoVenta, Prisma } from '../generated/prisma';
+import { EstadoLote, EstadoPrioridad, EstadoVenta, Prisma } from '../generated/prisma';
 import { decidirCierrePromocion, estadoLoteAlLiberar, promocionVigente } from '../domain/promocion/promocionCierre.rules';
+import { whereReservaOcupaLote } from '../domain/loteState/loteState.rules';
+import { bloquearLote, type LoteBloqueado } from './loteLock';
 import { safeErrorForLog } from '../utils/safeErrorLog';
 
 // ==============================
@@ -107,18 +109,7 @@ export async function aplicarPromocion(
 // ==============================
 // Cierre de promociones (#393, RN-005 / R-03)
 // ==============================
-// Orden de locks: cada camino escribe primero la fila de su operación (reserva, prioridad, venta) o
-// el lote, después el lote y por último la promoción. El lote se bloquea con FOR NO KEY UPDATE, la
-// misma fuerza que toma un UPDATE que no cambia claves: serializa con las escrituras del lote igual
-// que antes, sin chocar con los KEY SHARE de las FK de otras tablas (reserva, venta, pagos…).
-
-type LoteBloqueado = { estado: EstadoLote; precio: Prisma.Decimal | null };
-
-async function bloquearLote(tx: Prisma.TransactionClient, loteId: number): Promise<LoteBloqueado | null> {
-  const [lote] = await tx.$queryRaw<LoteBloqueado[]>`
-    SELECT "estado", "precio" FROM "Lote" WHERE "id" = ${loteId} FOR NO KEY UPDATE`;
-  return lote ?? null;
-}
+// Orden de locks: ver loteLock.ts. El lote se bloquea antes que la promoción en todos los caminos.
 
 /**
  * Cierra una promoción dentro de una transacción que ya bloqueó el lote: la marca inactiva
@@ -199,14 +190,13 @@ export async function liberarLoteDeVentaCancelada(tx: Prisma.TransactionClient, 
 
 export type OperacionQueLiberaLote = { tipo: 'reserva' | 'prioridad'; id: number };
 
-const RESERVA_OCUPA_LOTE = [EstadoReserva.ACTIVA, EstadoReserva.ACEPTADA, EstadoReserva.CONTRAOFERTA];
-
 /**
  * Libera el lote al terminar una reserva o una prioridad (R-03.1, R-03.2), dentro de la transacción
  * que la termina y después de haberla sacado de su estado vigente. Bajo el lock del lote, actúa solo
  * si la operación que termina sigue siendo la dueña del estado del lote:
  * - el lote está RESERVADO (reserva) o CON_PRIORIDAD (prioridad), y
- * - no hay otra reserva vigente (ACTIVA, ACEPTADA, CONTRAOFERTA) u otra prioridad ACTIVA del lote.
+ * - no hay otra reserva que ocupe el lote (whereReservaOcupaLote: las consumidas por una venta no
+ *   cuentan) ni otra prioridad ACTIVA.
  * Si no, no toca nada: el fin tardío de una operación anterior no libera el lote, no cierra
  * promociones ni cambia precios de una operación posterior. Si es la dueña:
  * - una promoción activa ya vencida (el job todavía no la procesó) se cierra acá, definitivamente;
@@ -224,7 +214,7 @@ export async function liberarLoteDeOperacion(
   if (!lote || lote.estado !== estadoEsperado) return;
 
   const otra = operacion.tipo === 'reserva'
-    ? await tx.reserva.count({ where: { loteId, id: { not: operacion.id }, estado: { in: RESERVA_OCUPA_LOTE } } })
+    ? await tx.reserva.count({ where: whereReservaOcupaLote(loteId, operacion.id) })
     : await tx.prioridad.count({ where: { loteId, id: { not: operacion.id }, estado: EstadoPrioridad.ACTIVA } });
   if (otra > 0) return;
 
