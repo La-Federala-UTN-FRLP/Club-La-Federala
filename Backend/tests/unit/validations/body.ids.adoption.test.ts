@@ -88,7 +88,7 @@ const CAMPOS: CampoId[] = [
     campo('venta.create compradorId', createVentaSchema, ventaBase, 'compradorId'),
     campo('venta.create inmobiliariaId', createVentaSchema, ventaBase, 'inmobiliariaId'),
     campo('venta.create reservaId', createVentaSchema, ventaBase, 'reservaId', { nullable: true }),
-    campo('venta.update loteId', updateVentaSchema, {}, 'loteId'),
+    // venta.update loteId: rechazado con cualquier valor (#397), se prueba en venta.validation.test.ts.
     campo('venta.update compradorId', updateVentaSchema, {}, 'compradorId'),
     campo('venta.update inmobiliariaId', updateVentaSchema, {}, 'inmobiliariaId'),
     {

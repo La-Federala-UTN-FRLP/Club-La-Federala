@@ -12,26 +12,37 @@ import { EstadoVenta, EstadoReserva, EstadoPrioridad, type Prisma } from '../../
  * No toca reservas ACEPTADA ni ventas finalizadas (ESCRITURADO)
  *
  * Una venta en curso OPERATIVA bloquea antes el pase a No Disponible (updatedLote, bug QA 24), así
- * que acá solo llegan ventas en curso dadas de baja. Si se cancela alguna, queda con fecha y motivo.
+ * que acá solo llegan ventas en curso dadas de baja. Si se cancela alguna, queda con fecha y motivo
+ * (#356); una fecha o un motivo de cancelación ya registrados no se reescriben.
+ *
+ * Corre dentro de la transacción de updatedLote, con el lote ya bloqueado: el lote y las
+ * cancelaciones cambian juntos o no cambian.
  */
 export const MOTIVO_CANCELACION_LOTE_NO_DISPONIBLE = 'Lote pasado a No Disponible';
 
-export async function cancelActivesOnNoDisponible(loteId: number): Promise<void> {
-  // Cancelar ventas no finalizadas
-  await prisma.venta.updateMany({
-    where: {
-      loteId: loteId,
-      estado: { in: [EstadoVenta.INICIADA, EstadoVenta.CON_BOLETO] },
-    },
-    data: {
-      estado: EstadoVenta.CANCELADA,
-      fechaCancelacion: new Date(),
-      motivoCancelacion: MOTIVO_CANCELACION_LOTE_NO_DISPONIBLE,
-    },
+export async function cancelActivesOnNoDisponible(
+  loteId: number,
+  tx: Prisma.TransactionClient,
+  ahora: Date = new Date(),
+): Promise<void> {
+  // Ventas no finalizadas: cada una conserva la fecha y el motivo que ya tuviera.
+  const ventas = await tx.venta.findMany({
+    where: { loteId, estado: { in: [EstadoVenta.INICIADA, EstadoVenta.CON_BOLETO] } },
+    select: { id: true, estado: true, fechaCancelacion: true, motivoCancelacion: true },
   });
+  for (const venta of ventas) {
+    await tx.venta.updateMany({
+      where: { id: venta.id, estado: venta.estado },
+      data: {
+        estado: EstadoVenta.CANCELADA,
+        fechaCancelacion: venta.fechaCancelacion ?? ahora,
+        motivoCancelacion: venta.motivoCancelacion ?? MOTIVO_CANCELACION_LOTE_NO_DISPONIBLE,
+      },
+    });
+  }
 
   // Cancelar reservas ACTIVA
-  await prisma.reserva.updateMany({
+  await tx.reserva.updateMany({
     where: {
       loteId: loteId,
       estado: EstadoReserva.ACTIVA,
@@ -40,7 +51,7 @@ export async function cancelActivesOnNoDisponible(loteId: number): Promise<void>
   });
 
   // Cancelar prioridades ACTIVA
-  await prisma.prioridad.updateMany({
+  await tx.prioridad.updateMany({
     where: {
       loteId: loteId,
       estado: EstadoPrioridad.ACTIVA,

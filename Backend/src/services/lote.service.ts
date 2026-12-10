@@ -3,6 +3,7 @@ import { Lote, TipoLote as TipoLotePrisma, EstadoLote as EstadoLotePrisma, Subes
 import prisma from '../config/prisma';
 import { Prisma } from '../generated/prisma';
 import { cancelActivesOnNoDisponible } from '../domain/loteState/loteState.effects';
+import { bloquearLote } from './loteLock';
 
 // --------- DTO <-> PRISMA maps ----------
 const tipoLoteToPrisma = (t: TipoLoteDto | undefined): TipoLotePrisma => {
@@ -590,11 +591,7 @@ export async function updatedLote(id: number, data: any, role?: string): Promise
       },
       select: { id: true },
     });
-    if (ventaEnCurso) {
-      const error: any = new Error('El lote tiene una venta en curso; para retirarlo, cancelá primero la venta desde Ventas');
-      error.statusCode = 409;
-      throw error;
-    }
+    if (ventaEnCurso) throw ventaEnCursoError();
   }
 
   // La autorización para TECNICO ya fue manejada por el middleware y la lógica en getLoteById.
@@ -705,41 +702,55 @@ export async function updatedLote(id: number, data: any, role?: string): Promise
   const { calle: _, numeroCalle: __, inquilinoId: ___, ocupacion: ____, ...restFields } = rest;
   Object.assign(dataToUpdate, restFields);
 
-  // Detectar transición a NO_DISPONIBLE y cancelar operaciones activas (efecto centralizado)
-  if (estado && estadoLoteToPrisma(estado) === EstadoLotePrisma.NO_DISPONIBLE) {
-    const loteActual = await prisma.lote.findUnique({
-      where: { id },
-      select: { estado: true },
-    });
-
-    // Solo cancelar si el lote no estaba ya en NO_DISPONIBLE
-    if (loteActual && loteActual.estado !== EstadoLotePrisma.NO_DISPONIBLE) {
-      await cancelActivesOnNoDisponible(id);
-    }
-  }
+  const pasaANoDisponible = Boolean(estado) && estadoLoteToPrisma(estado) === EstadoLotePrisma.NO_DISPONIBLE;
 
   try {
+    const include = {
+      ubicacion: { select: { calle: true, numero: true } },
+      propietario: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
+      fraccion: { select: { numero: true } },
+      inquilino: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
+      promociones: {
+        where: { activa: true },
+        select: {
+          id: true,
+          precioPromocional: true,
+          precioAnterior: true,
+          inicio: true,
+          fin: true,
+          explicacion: true,
+        },
+        take: 1,
+      },
+    } satisfies Prisma.LoteInclude;
+
+    if (pasaANoDisponible) {
+      // Pase a NO_DISPONIBLE (#356, bug QA 24): con el lote bloqueado (orden de locks, ver
+      // loteLock.ts) se revalida que no tenga una venta en curso operativa y se cancelan las
+      // operaciones activas en la misma transacción que el cambio de estado. Una venta que confirma
+      // mientras tanto hace fallar el retiro con 409 en lugar de quedar cancelada sobre un lote retirado.
+      return await prisma.$transaction(async (tx) => {
+        const bloqueado = await bloquearLote(tx, id);
+        if (bloqueado && bloqueado.estado !== EstadoLotePrisma.NO_DISPONIBLE) {
+          const ventaEnCurso = await tx.venta.findFirst({
+            where: {
+              loteId: id,
+              estado: { in: [EstadoVentaPrisma.INICIADA, EstadoVentaPrisma.CON_BOLETO] },
+              estadoOperativo: 'OPERATIVO',
+            },
+            select: { id: true },
+          });
+          if (ventaEnCurso) throw ventaEnCursoError();
+          await cancelActivesOnNoDisponible(id, tx);
+        }
+        return tx.lote.update({ where: { id }, data: dataToUpdate, include });
+      });
+    }
+
     const updated = await prisma.lote.update({
       where: { id },
       data: dataToUpdate,
-      include: {
-        ubicacion: { select: { calle: true, numero: true } },
-        propietario: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
-        fraccion: { select: { numero: true } },
-        inquilino: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
-        promociones: {
-          where: { activa: true },
-          select: {
-            id: true,
-            precioPromocional: true,
-            precioAnterior: true,
-            inicio: true,
-            fin: true,
-            explicacion: true,
-          },
-          take: 1,
-        },
-      },
+      include,
     });
     return updated;
   } catch (e: any) {
@@ -750,6 +761,12 @@ export async function updatedLote(id: number, data: any, role?: string): Promise
     }
     throw e; // Re-lanzar otros errores (los 500 los registra el error middleware)
   }
+}
+
+function ventaEnCursoError(): Error {
+  const error: any = new Error('El lote tiene una venta en curso; para retirarlo, cancelá primero la venta desde Ventas');
+  error.statusCode = 409;
+  return error;
 }
 
 export const MENSAJE_LOTE_CON_ASOCIACIONES =

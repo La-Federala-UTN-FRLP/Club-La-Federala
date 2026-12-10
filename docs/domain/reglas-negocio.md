@@ -3,6 +3,7 @@
 ## RN-001 - La reserva bloquea temporalmente un lote
 ### Descripción
 Una reserva registra el estado previo del lote y una fecha de finalización.
+Ocupan el lote las reservas en negociación o aceptadas (Activa, Contraoferta, Aceptada) que no fueron consumidas por una venta; como máximo una por lote. Las transiciones de una reserva (cancelar, rechazar, expirar, reactivar, ofertar, aceptar) se confirman contra su estado vigente: si otra operación la cambió antes, la segunda no la pisa. Reactivar una reserva exige que el lote siga Disponible o En Promoción, sin otra reserva vigente ni prioridad activa (#394).
 ### Justificación
 Evita inconsistencias de disponibilidad durante una negociación.
 ### Impacto en el sistema
@@ -15,6 +16,10 @@ Vigente
 ## RN-002 - Una venta puede consumir una única reserva
 ### Descripción
 Una reserva puede asociarse de forma única a una venta.
+**R-02 — Reserva consumida.** La condición de consumida se determina por su vínculo con la venta. Una reserva consumida conserva su estado original (por ejemplo, Aceptada), su vínculo con la venta, sus ofertas, seña e importes, también cuando esa venta se cancela: no pasa a Cancelada ni a un estado nuevo. Es historial: no ocupa comercialmente el lote, no bloquea nuevas reservas ni otras operaciones, no puede reactivarse, renegociarse ni volver a consumirse, y no recupera vigencia al cancelarse la venta. Cuando la cancelación libera el lote, puede iniciarse una nueva operación comercial (#395).
+**R-04 — Venta durante una contraoferta.** No se concreta una venta sobre un lote con una reserva vigente (no consumida) en Contraoferta. La negociación se resuelve primero con las operaciones existentes: si la reserva pasa a Aceptada, la venta sale desde la reserva; si se cierra con una transición válida (rechazo o expiración), puede hacerse una venta directa cuando el lote lo permita. Intentar vender no consume ni cierra la negociación.
+**Vigencia comercial.** Ocupan el lote las reservas Activa, Contraoferta o Aceptada sin venta asociada (`whereReservaOcupaLote`); lo usan el alta de reservas, la venta, la reactivación y la liberación del lote. Los listados históricos siguen mostrando las reservas consumidas.
+Una venta queda asociada al lote con el que se creó; no se traslada a otro lote (#397).
 ### Justificación
 Mantiene la trazabilidad comercial.
 ### Impacto en el sistema

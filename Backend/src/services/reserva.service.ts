@@ -1,11 +1,10 @@
 // src/services/reserva.service.ts
 import prisma from '../config/prisma'; 
 import { EstadoLote, EstadoReserva, EstadoPrioridad, OwnerPrioridad, EstadoOperativo, Prisma } from '../generated/prisma';
-import { updateLoteState } from './lote.service';
 import { assertInmobiliariaAsignable } from '../utils/inmobiliaria.utils';
-import { ESTADO_LOTE_OP } from '../domain/loteState/loteState.types';
-import { assertLoteOperableFor, assertReservaUnicaVigente } from '../domain/loteState/loteState.rules';
+import { assertLoteOperableFor, assertReservaUnicaVigente, whereReservaOcupaLote } from '../domain/loteState/loteState.rules';
 import { liberarLoteDeOperacion } from './promocion.service';
+import { bloquearLote } from './loteLock';
 import { cancelPrioridadActivaOnReserva } from '../domain/loteState/loteState.effects';
 import {
   canTransitionReserva,
@@ -79,13 +78,49 @@ function requireInmobiliariaContext(user?: ReservaActor): number | undefined {
  * RESERVADO y no hay otra reserva vigente, así una reserva que termina no pisa una venta u otra
  * operación posterior. Vuelve a EN_PROMOCION solo si hay una promoción activa y vigente; si venció
  * o se quitó mientras tanto, a DISPONIBLE (liberarLoteDeOperacion). No usa loteEstadoAlCrear: nunca
- * restaura una promoción que ya no existe. Orden de locks: reserva → lote → promoción.
+ * restaura una promoción que ya no existe. Orden de locks: lote → reserva → promoción (el llamador
+ * bloquea el lote antes de escribir la reserva).
  */
 async function restoreLoteAfterReservaEnd(
   reserva: { id: number; loteId: number },
   tx: Prisma.TransactionClient,
 ): Promise<void> {
   await liberarLoteDeOperacion(tx, reserva.loteId, { tipo: 'reserva', id: reserva.id });
+}
+
+/** Otra transición confirmó antes sobre la misma reserva (o una venta la consumió). */
+function reservaCambioError(): Error {
+  const err: any = new Error('La reserva cambió mientras se procesaba la operación: otra operación la modificó. Volvé a intentarlo.');
+  err.status = 409;
+  return err;
+}
+
+/**
+ * Reactivación (CANCELADA/RECHAZADA/EXPIRADA → ACTIVA), dentro de la transacción y con el lote ya
+ * bloqueado: revalida sobre el estado vigente lo que updateReserva comprobó antes de abrirla y marca
+ * el lote RESERVADO solo si sigue DISPONIBLE o EN_PROMOCION. Una reserva antigua no recupera un lote
+ * vendido, reservado o con prioridad después de la validación previa.
+ */
+async function ocuparLoteAlReactivar(tx: Prisma.TransactionClient, reserva: { id: number; loteId: number }): Promise<void> {
+  if ((await tx.reserva.count({ where: whereReservaOcupaLote(reserva.loteId, reserva.id) })) > 0) {
+    const err: any = new Error('No se puede reactivar la reserva porque el lote ya tiene otra reserva vigente');
+    err.status = 409;
+    throw err;
+  }
+  if ((await tx.prioridad.count({ where: { loteId: reserva.loteId, estado: EstadoPrioridad.ACTIVA } })) > 0) {
+    const err: any = new Error('No se puede reactivar la reserva porque el lote tiene una prioridad activa');
+    err.status = 409;
+    throw err;
+  }
+  const { count } = await tx.lote.updateMany({
+    where: { id: reserva.loteId, estado: { in: [EstadoLote.DISPONIBLE, EstadoLote.EN_PROMOCION] } },
+    data: { estado: EstadoLote.RESERVADO },
+  });
+  if (count !== 1) {
+    const err: any = new Error('No se puede reactivar la reserva: el lote ya no está disponible (otra operación lo modificó)');
+    err.status = 409;
+    throw err;
+  }
 }
 
 function assertReservaOwnership(
@@ -502,13 +537,9 @@ export async function updateReserva(
         throw err;
       }
 
-      // Validar que no exista otra reserva vigente en el lote
+      // Validar que no exista otra reserva vigente en el lote (las consumidas por una venta no cuentan)
       const otraReservaVigente = await prisma.reserva.findFirst({
-        where: {
-          loteId: reservaActual.loteId,
-          id: { not: id }, // Excluir la reserva actual
-          estado: { in: [EstadoReserva.ACTIVA, EstadoReserva.ACEPTADA] },
-        },
+        where: whereReservaOcupaLote(reservaActual.loteId, id),
       });
 
       if (otraReservaVigente) {
@@ -649,24 +680,33 @@ export async function updateReserva(
     let row: Awaited<ReturnType<typeof prisma.reserva.update>>;
 
     if (requiereSyncLote) {
+      // #394: la transición se valida arriba contra una lectura previa; acá se confirma contra el
+      // estado vigente. Orden: lote (serialización, ver loteLock.ts) → reserva → promoción.
+      // - La escritura de la reserva está condicionada al estado validado y a que no esté consumida:
+      //   si otra transición confirmó antes (cancelar, expirar, aceptar, una venta), afecta 0 filas
+      //   y responde 409 sin tocar el lote.
+      // - La reactivación vuelve a verificar, con el lote bloqueado, que esté disponible y sin otra
+      //   reserva vigente ni prioridad activa, y lo marca RESERVADO con una escritura condicionada.
       row = await prisma.$transaction(async (tx) => {
-        const updated = await tx.reserva.update({
-          where: { id },
+        await bloquearLote(tx, reservaActual.loteId);
+
+        const { count } = await tx.reserva.updateMany({
+          where: { id, estado: reservaActual.estado, ventaId: null },
           data: dataToUpdate,
-          include: reservaInclude,
         });
+        if (count !== 1) throw reservaCambioError();
 
         if (
           body.estado === EstadoReserva.CANCELADA ||
           body.estado === EstadoReserva.RECHAZADA ||
           body.estado === EstadoReserva.EXPIRADA
         ) {
-          await restoreLoteAfterReservaEnd(updated, tx);
+          await restoreLoteAfterReservaEnd({ id, loteId: reservaActual.loteId }, tx);
         } else if (body.estado === EstadoReserva.ACTIVA) {
-          await updateLoteState(updated.loteId, ESTADO_LOTE_OP.RESERVADO, tx);
+          await ocuparLoteAlReactivar(tx, { id, loteId: reservaActual.loteId });
         }
 
-        return updated;
+        return tx.reserva.findUniqueOrThrow({ where: { id }, include: reservaInclude });
       });
     } else {
       row = await prisma.reserva.update({
@@ -962,9 +1002,23 @@ export async function createOfertaReserva(reservaId: number, data: any, user: an
 
 
 
-  // Transaction
+  // Transacción. #394: el estado de la reserva se validó sobre una lectura previa; acá se confirma
+  // con el lote bloqueado (orden lote → reserva → promoción) y una escritura condicionada al estado
+  // validado y a que no esté consumida. Si otra transición confirmó antes (expiración, cancelación,
+  // otra oferta, una venta), responde 409 sin registrar la oferta.
   return prisma.$transaction(async (tx) => {
-    // 1. Crear registro de oferta
+    await bloquearLote(tx, reserva.loteId);
+
+    const { count } = await tx.reserva.updateMany({
+      where: { id: reservaId, estado: reserva.estado, ventaId: null },
+      data: {
+        ofertaActual: data.monto,
+        estado: estadoDestino,
+      },
+    });
+    if (count !== 1) throw reservaCambioError();
+
+    // Registro de la oferta
     // Nota: Si es rechazo, igual creamos el registro para historial explicando el motivo
     const oferta = await tx.ofertaReserva.create({
       data: {
@@ -977,13 +1031,7 @@ export async function createOfertaReserva(reservaId: number, data: any, user: an
       }
     });
 
-    const reservaUpdated = await tx.reserva.update({
-        where: { id: reservaId },
-        data: {
-          ofertaActual: data.monto,
-          estado: estadoDestino,
-        },
-    });
+    const reservaUpdated = await tx.reserva.findUniqueOrThrow({ where: { id: reservaId } });
 
     if (action === 'RECHAZAR') {
       await restoreLoteAfterReservaEnd(reserva, tx);

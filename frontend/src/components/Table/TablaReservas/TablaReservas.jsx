@@ -23,6 +23,7 @@ import { usePrepareMapaData } from '../../../utils/mapaDataHelper';
 
 import { reservasTablePreset as tablePreset } from './presets/reservas.table.jsx';
 import StatusBadge from './cells/StatusBadge.jsx';
+import { esReservaConsumida } from '../../Cards/Reservas/reservaEstados.js';
 import { getLoteIdFormatted } from '../TablaLotes/utils/getters';
 import './TablaReservas.css'; 
 
@@ -182,7 +183,7 @@ export default function TablaReservas({
       align: 'center',
       cell: ({ getValue, row }) => {
         const v = getValue?.() ?? row?.original?.estado ?? null;
-        return <StatusBadge value={v} />;
+        return <StatusBadge value={v} consumida={esReservaConsumida(row?.original)} />;
       },
     };
 

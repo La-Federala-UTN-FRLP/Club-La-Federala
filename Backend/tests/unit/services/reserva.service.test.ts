@@ -9,6 +9,7 @@ jest.mock('../../../src/services/lote.service', () => ({
 jest.mock('../../../src/domain/loteState/loteState.rules', () => ({
     assertLoteOperableFor: jest.fn(),
     assertReservaUnicaVigente: jest.fn(),
+    whereReservaOcupaLote: jest.requireActual('../../../src/domain/loteState/loteState.rules').whereReservaOcupaLote,
 }));
 
 // Liberación del lote al terminar la reserva (#393, R-03.1): su lógica (lock, promoción vigente,
@@ -60,6 +61,11 @@ const FECHA_FIN = '2026-03-10T18:00:00.000Z';
 beforeEach(() => {
     // Alta de reserva: por defecto el lote sigue en el estado validado al marcarlo RESERVADO.
     txMock.lote.updateMany.mockResolvedValue({ count: 1 });
+    // Transiciones (#394): lote bloqueado, la reserva sigue en el estado validado y sin otra vigente.
+    txMock.$queryRaw.mockResolvedValue([{ estado: 'RESERVADO', precio: null }]);
+    txMock.reserva.updateMany.mockResolvedValue({ count: 1 });
+    txMock.reserva.count.mockResolvedValue(0);
+    txMock.prioridad.count.mockResolvedValue(0);
 });
 
 afterEach(() => {
@@ -156,7 +162,7 @@ async function expectStatus(
 
 function stubReservaUpdateWithLoteSync(row: Record<string, unknown> = {}) {
     const resolved = buildReservaRow(row);
-    txMock.reserva.update.mockResolvedValue(resolved);
+    txMock.reserva.findUniqueOrThrow.mockResolvedValue(resolved);
     return resolved;
 }
 
@@ -863,7 +869,7 @@ describe('updateReserva', () => {
         stubReservaUpdateWithLoteSync({ estado: 'CANCELADA' });
         await updateReserva(1, { estado: 'CANCELADA' }, buildUser('INMOBILIARIA', 5));
         expect(prismaMock.$transaction).toHaveBeenCalled();
-        expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('CANCELADA');
+        expect(txMock.reserva.updateMany.mock.calls[0][0].data.estado).toBe('CANCELADA');
         expect(liberarLote).toHaveBeenCalledWith(txMock, 3, { tipo: 'reserva', id: 1 });
     });
 
@@ -923,7 +929,7 @@ describe('updateReserva', () => {
             await updateReserva(1, { estado: 'EXPIRADA' }, buildUser('ADMINISTRADOR'));
 
             expect(prismaMock.$transaction).toHaveBeenCalled();
-            expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('EXPIRADA');
+            expect(txMock.reserva.updateMany.mock.calls[0][0].data.estado).toBe('EXPIRADA');
             expect(liberarLote).toHaveBeenCalledWith(txMock, 3, { tipo: 'reserva', id: 1 });
         },
     );
@@ -945,7 +951,50 @@ describe('updateReserva', () => {
 
         await updateReserva(1, { estado: 'ACTIVA' }, buildUser('ADMINISTRADOR'));
         expect(prismaMock.$transaction).toHaveBeenCalled();
-        expect(updateLote).toHaveBeenCalledWith(3, ESTADO_LOTE_OP.RESERVADO, expect.anything());
+        // #394: con el lote bloqueado, escritura condicionada de la reserva y del lote.
+        expect(txMock.reserva.updateMany).toHaveBeenCalledWith({
+            where: { id: 1, estado: 'CANCELADA', ventaId: null },
+            data: { estado: 'ACTIVA' },
+        });
+        expect(txMock.lote.updateMany).toHaveBeenCalledWith({
+            where: { id: 3, estado: { in: ['DISPONIBLE', 'EN_PROMOCION'] } },
+            data: { estado: 'RESERVADO' },
+        });
+        expect(txMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(txMock.reserva.updateMany.mock.invocationCallOrder[0]);
+        expect(updateLote).not.toHaveBeenCalled();
+    });
+
+    test('#394: reactivación cuyo lote dejó de estar disponible con la transacción abierta → 409', async () => {
+        prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow({ estado: 'CANCELADA' }));
+        prismaMock.lote.findUnique.mockResolvedValue({ estado: 'DISPONIBLE' });
+        prismaMock.reserva.findFirst.mockResolvedValue(null);
+        prismaMock.prioridad.findFirst.mockResolvedValue(null);
+        txMock.lote.updateMany.mockResolvedValue({ count: 0 });
+
+        await expectStatus(() => updateReserva(1, { estado: 'ACTIVA' }, buildUser('ADMINISTRADOR')), 409);
+    });
+
+    test('#394: reactivación con otra reserva vigente que aparece bajo el lock → 409 sin tocar el lote', async () => {
+        prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow({ estado: 'CANCELADA' }));
+        prismaMock.lote.findUnique.mockResolvedValue({ estado: 'DISPONIBLE' });
+        prismaMock.reserva.findFirst.mockResolvedValue(null);
+        prismaMock.prioridad.findFirst.mockResolvedValue(null);
+        txMock.reserva.count.mockResolvedValue(1);
+
+        await expectStatus(() => updateReserva(1, { estado: 'ACTIVA' }, buildUser('ADMINISTRADOR')), 409);
+        expect(txMock.lote.updateMany).not.toHaveBeenCalled();
+    });
+
+    test('#394: si otra transición confirmó antes (la reserva ya no está en el estado validado) → 409 sin liberar el lote', async () => {
+        prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow({ estado: 'ACTIVA' }));
+        txMock.reserva.updateMany.mockResolvedValue({ count: 0 });
+
+        await expectStatus(() => updateReserva(1, { estado: 'EXPIRADA' }, buildUser('ADMINISTRADOR')), 409);
+        expect(txMock.reserva.updateMany).toHaveBeenCalledWith({
+            where: { id: 1, estado: 'ACTIVA', ventaId: null },
+            data: { estado: 'EXPIRADA' },
+        });
+        expect(liberarLote).not.toHaveBeenCalled();
     });
 
     test('no se reactiva si hay otra reserva vigente (409)', async () => {
@@ -1167,7 +1216,7 @@ describe('ofertas', () => {
             buildReservaRow({ inmobiliaria: { id: 5, nombre: 'Norte' } }),
         );
         txMock.ofertaReserva.create.mockResolvedValue({ id: 2, monto: 110000 });
-        txMock.reserva.update.mockResolvedValue(buildReservaRow({ estado: 'ACEPTADA' }));
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow({ estado: 'ACEPTADA' }));
 
         await createOfertaReserva(
             1,
@@ -1183,7 +1232,7 @@ describe('ofertas', () => {
                 ownerType: 'CCLF',
             }),
         );
-        expect(txMock.reserva.update.mock.calls[0][0].data).toEqual({
+        expect(txMock.reserva.updateMany.mock.calls[0][0].data).toEqual({
             ofertaActual: 110000,
             estado: 'ACEPTADA',
         });
@@ -1199,7 +1248,7 @@ describe('ofertas', () => {
             }),
         );
         txMock.ofertaReserva.create.mockResolvedValue({ id: 5, monto: 110000 });
-        txMock.reserva.update.mockResolvedValue(buildReservaRow({ estado: 'ACEPTADA' }));
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow({ estado: 'ACEPTADA' }));
 
         await createOfertaReserva(
             1,
@@ -1207,8 +1256,26 @@ describe('ofertas', () => {
             buildUser('ADMINISTRADOR'),
         );
 
-        expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('ACEPTADA');
+        expect(txMock.reserva.updateMany.mock.calls[0][0].data.estado).toBe('ACEPTADA');
         expect(updateLote).not.toHaveBeenCalled();
+        expect(liberarLote).not.toHaveBeenCalled();
+    });
+
+    test('#394: si la reserva cambió antes de registrar la oferta (p. ej. expiró) → 409 sin crear la oferta', async () => {
+        prismaMock.reserva.findUnique.mockResolvedValue(
+            buildReservaRow({ estado: 'CONTRAOFERTA', inmobiliaria: { id: 5, nombre: 'Norte' } }),
+        );
+        txMock.reserva.updateMany.mockResolvedValue({ count: 0 });
+
+        await expectStatus(
+            () => createOfertaReserva(1, { monto: 110000, motivo: 'ok', action: 'ACEPTAR' }, buildUser('ADMINISTRADOR')),
+            409,
+        );
+        expect(txMock.reserva.updateMany).toHaveBeenCalledWith({
+            where: { id: 1, estado: 'CONTRAOFERTA', ventaId: null },
+            data: { ofertaActual: 110000, estado: 'ACEPTADA' },
+        });
+        expect(txMock.ofertaReserva.create).not.toHaveBeenCalled();
         expect(liberarLote).not.toHaveBeenCalled();
     });
 
@@ -1220,7 +1287,7 @@ describe('ofertas', () => {
             }),
         );
         txMock.ofertaReserva.create.mockResolvedValue({ id: 6 });
-        txMock.reserva.update.mockResolvedValue(buildReservaRow({ estado: 'CONTRAOFERTA' }));
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow({ estado: 'CONTRAOFERTA' }));
 
         await createOfertaReserva(
             1,
@@ -1228,7 +1295,7 @@ describe('ofertas', () => {
             buildUser('INMOBILIARIA', 5),
         );
 
-        expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('CONTRAOFERTA');
+        expect(txMock.reserva.updateMany.mock.calls[0][0].data.estado).toBe('CONTRAOFERTA');
         expect(updateLote).not.toHaveBeenCalled();
         expect(liberarLote).not.toHaveBeenCalled();
     });
@@ -1238,21 +1305,21 @@ describe('ofertas', () => {
             buildReservaRow({ inmobiliaria: { id: 5, nombre: 'Norte' } }),
         );
         txMock.ofertaReserva.create.mockResolvedValue({ id: 3 });
-        txMock.reserva.update.mockResolvedValue(buildReservaRow());
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow());
 
         await createOfertaReserva(
             1,
             { monto: 90000, motivo: 'no', action: 'RECHAZAR' },
             buildUser('GESTOR'),
         );
-        expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('RECHAZADA');
+        expect(txMock.reserva.updateMany.mock.calls[0][0].data.estado).toBe('RECHAZADA');
 
         await createOfertaReserva(
             1,
             { monto: 95000, motivo: 'contra', action: 'CONTRAOFERTAR' },
             buildUser('INMOBILIARIA', 5),
         );
-        expect(txMock.reserva.update.mock.calls[1][0].data.estado).toBe('CONTRAOFERTA');
+        expect(txMock.reserva.updateMany.mock.calls[1][0].data.estado).toBe('CONTRAOFERTA');
         expect(txMock.ofertaReserva.create.mock.calls[1][0].data).toEqual(
             expect.objectContaining({
                 nombreEfector: 'Norte',
@@ -1273,7 +1340,7 @@ describe('ofertas', () => {
                 }),
             );
             txMock.ofertaReserva.create.mockResolvedValue({ id: 4 });
-            txMock.reserva.update.mockResolvedValue(
+            txMock.reserva.findUniqueOrThrow.mockResolvedValue(
                 buildReservaRow({ estado: 'RECHAZADA', loteEstadoAlCrear: 'DISPONIBLE' }),
             );
 
@@ -1285,7 +1352,7 @@ describe('ofertas', () => {
 
             expect(prismaMock.$transaction).toHaveBeenCalled();
             expect(txMock.ofertaReserva.create).toHaveBeenCalled();
-            expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('RECHAZADA');
+            expect(txMock.reserva.updateMany.mock.calls[0][0].data.estado).toBe('RECHAZADA');
             expect(liberarLote).toHaveBeenCalledWith(txMock, 3, { tipo: 'reserva', id: 1 });
         },
     );
@@ -1300,7 +1367,7 @@ describe('ofertas', () => {
             }),
         );
         txMock.ofertaReserva.create.mockResolvedValue({ id: 5 });
-        txMock.reserva.update.mockResolvedValue(
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(
             buildReservaRow({ estado: 'RECHAZADA', loteEstadoAlCrear: 'EN_PROMOCION' }),
         );
 
@@ -1311,7 +1378,7 @@ describe('ofertas', () => {
         );
 
         expect(prismaMock.$transaction).toHaveBeenCalled();
-        expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('RECHAZADA');
+        expect(txMock.reserva.updateMany.mock.calls[0][0].data.estado).toBe('RECHAZADA');
         expect(liberarLote).toHaveBeenCalledWith(txMock, 3, { tipo: 'reserva', id: 1 });
     });
 
@@ -1333,7 +1400,7 @@ describe('ofertas', () => {
 
             expect(prismaMock.$transaction).not.toHaveBeenCalled();
             expect(txMock.ofertaReserva.create).not.toHaveBeenCalled();
-            expect(txMock.reserva.update).not.toHaveBeenCalled();
+            expect(txMock.reserva.updateMany).not.toHaveBeenCalled();
         },
     );
 
@@ -1353,7 +1420,7 @@ describe('ofertas', () => {
 
         expect(prismaMock.$transaction).not.toHaveBeenCalled();
         expect(txMock.ofertaReserva.create).not.toHaveBeenCalled();
-        expect(txMock.reserva.update).not.toHaveBeenCalled();
+        expect(txMock.reserva.updateMany).not.toHaveBeenCalled();
     });
 
     test('INMOBILIARIA no crea oferta sobre reserva de otro tenant', async () => {
@@ -1361,7 +1428,7 @@ describe('ofertas', () => {
             buildReservaRow({ inmobiliariaId: 5, inmobiliaria: { id: 5, nombre: 'Norte' } }),
         );
         txMock.ofertaReserva.create.mockResolvedValue({ id: 2, monto: 110000 });
-        txMock.reserva.update.mockResolvedValue(buildReservaRow({ estado: 'CONTRAOFERTA' }));
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow({ estado: 'CONTRAOFERTA' }));
 
         await expectStatus(
             () => createOfertaReserva(
@@ -1373,7 +1440,7 @@ describe('ofertas', () => {
         );
         expect(prismaMock.$transaction).not.toHaveBeenCalled();
         expect(txMock.ofertaReserva.create).not.toHaveBeenCalled();
-        expect(txMock.reserva.update).not.toHaveBeenCalled();
+        expect(txMock.reserva.updateMany).not.toHaveBeenCalled();
         expect(prismaMock.reserva.update).not.toHaveBeenCalled();
     });
 
@@ -1382,7 +1449,7 @@ describe('ofertas', () => {
             buildReservaRow({ inmobiliariaId: 5, inmobiliaria: { id: 5, nombre: 'Norte' } }),
         );
         txMock.ofertaReserva.create.mockResolvedValue({ id: 2, monto: 110000 });
-        txMock.reserva.update.mockResolvedValue(buildReservaRow({ estado: 'CONTRAOFERTA' }));
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow({ estado: 'CONTRAOFERTA' }));
 
         await expectStatus(
             () => createOfertaReserva(
@@ -1394,6 +1461,6 @@ describe('ofertas', () => {
         );
         expect(prismaMock.$transaction).not.toHaveBeenCalled();
         expect(txMock.ofertaReserva.create).not.toHaveBeenCalled();
-        expect(txMock.reserva.update).not.toHaveBeenCalled();
+        expect(txMock.reserva.updateMany).not.toHaveBeenCalled();
     });
 });

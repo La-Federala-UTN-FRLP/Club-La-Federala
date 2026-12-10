@@ -377,11 +377,22 @@ describe('números del body de venta (create y update)', () => {
         );
 
         test.each([[5, 5], ['5', 5], [' 5 ', 5]])('acepta %p como %p', (valor, esperado) => {
-            const updated = update({ [campo]: valor });
             const created = create({ [campo]: valor });
-            expect(updated.success && (updated.data as Record<string, unknown>)[campo]).toBe(esperado);
             expect(created.success && (created.data as Record<string, unknown>)[campo]).toBe(esperado);
+            // #397: en la actualización loteId se rechaza siempre (ver el test de abajo).
+            if (campo === 'loteId') return;
+            const updated = update({ [campo]: valor });
+            expect(updated.success && (updated.data as Record<string, unknown>)[campo]).toBe(esperado);
         });
+    });
+
+    test('#397: la actualización rechaza loteId con cualquier valor, con un mensaje claro', () => {
+        for (const loteId of [5, '5', 1, null]) {
+            const result = update({ loteId, numero: 'V-0001' });
+            expectFailedAt(result, ['loteId']);
+            expect(result.success ? '' : result.error.issues.find((i) => i.path[0] === 'loteId')?.message)
+                .toBe('El lote de una venta no se puede modificar');
+        }
     });
 
     describe('compradores[].personaId', () => {

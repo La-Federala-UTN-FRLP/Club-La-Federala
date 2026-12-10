@@ -3,6 +3,7 @@ import prisma from '../config/prisma';
 import { EstadoLote, EstadoPrioridad, OwnerPrioridad, Prisma } from '../generated/prisma';
 import { assertLoteOperableFor, assertPrioridadUnicaActiva } from '../domain/loteState/loteState.rules';
 import { liberarLoteDeOperacion } from './promocion.service';
+import { bloquearLote } from './loteLock';
 import { assertInmobiliariaAsignable, assertInmobiliariaOperativa } from '../utils/inmobiliaria.utils';
 import { safeErrorForLog } from '../utils/safeErrorLog';
 
@@ -58,7 +59,8 @@ function mapPrismaError(e: unknown) {
  *
  * No puede pisar una prioridad nueva del mismo lote: el índice único parcial impide insertar otra
  * ACTIVA mientras esta transacción no confirme el cierre, y el alta solo marca el lote CON_PRIORIDAD
- * después de insertar su prioridad. Orden de locks: prioridad → lote → promoción.
+ * después de insertar su prioridad. Orden de locks: lote → prioridad → promoción (el llamador
+ * bloquea el lote antes de cerrar la prioridad).
  */
 async function restaurarLoteTrasPrioridad(
   tx: Prisma.TransactionClient,
@@ -80,6 +82,10 @@ async function cerrarPrioridadActiva(
   mensajeNoActiva: string,
 ) {
   return prisma.$transaction(async (tx) => {
+    // Orden de locks: lote → prioridad → promoción (ver loteLock.ts). Crear una reserva o una venta
+    // también bloquea el lote antes de finalizar la prioridad; con el orden inverso las dos
+    // transacciones podían esperarse en cruz (deadlock).
+    await bloquearLote(tx, prioridad.loteId);
     const { count } = await tx.prioridad.updateMany({
       where: { id: prioridad.id, estado: EstadoPrioridad.ACTIVA },
       data: { estado: estadoFinal },
@@ -224,14 +230,24 @@ export async function createPrioridad(
     throw err;
   }
 
-  // Transacción: insertar la prioridad ACTIVA y marcar el lote CON_PRIORIDAD, en ese orden.
-  // - El índice único parcial (una ACTIVA por lote) es la barrera definitiva: de dos altas
-  //   concurrentes para el mismo lote, la segunda falla al insertar (409) y no toca el lote.
+  // Transacción: bloquear el lote, insertar la prioridad ACTIVA y marcar el lote CON_PRIORIDAD.
+  // - Orden de locks: lote → prioridad (ver loteLock.ts), el mismo que crear una reserva o una
+  //   venta y cerrar una prioridad. Antes el primer lock era el KEY SHARE que la FK toma sobre el
+  //   lote al insertar, compatible con el lock comercial del lote: el alta no se serializaba con
+  //   las demás operaciones y perdía aunque hubiera llegado primero.
+  // - El índice único parcial (una ACTIVA por lote) sigue siendo la barrera definitiva ante dos
+  //   altas para el mismo lote.
   // - El lote se marca con un UPDATE condicionado al estado leído al validar: si cambió en el medio
   //   (reserva, venta, otra prioridad), no se pisa y el alta se revierte con 409. Así
   //   loteEstadoAlCrear es siempre el estado real previo a la prioridad.
   try {
     const resultado = await prisma.$transaction(async (tx) => {
+      if (!(await bloquearLote(tx, body.loteId))) {
+        const err: any = new Error('Lote no encontrado');
+        err.status = 404;
+        throw err;
+      }
+
       // Crear prioridad
       const prioridad = await tx.prioridad.create({
         data: {
@@ -697,6 +713,7 @@ export async function expirePrioridadesVencidas(now: Date = new Date()): Promise
   for (const prioridad of prioridadesVencidas) {
     try {
       const expirada = await prisma.$transaction(async (tx) => {
+        await bloquearLote(tx, prioridad.loteId); // lote → prioridad → promoción (ver loteLock.ts)
         const { count } = await tx.prioridad.updateMany({
           where: { id: prioridad.id, ...vencida },
           data: { estado: EstadoPrioridad.EXPIRADA },

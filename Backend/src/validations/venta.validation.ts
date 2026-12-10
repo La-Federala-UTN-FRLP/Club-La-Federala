@@ -75,7 +75,9 @@ export const createVentaSchema = z.object({
 });
 
 export const updateVentaSchema = z.object({
-    loteId: idDelBody('del lote').optional(),
+    // #397: la venta queda asociada al lote con el que se creó. El campo se declara solo para
+    // rechazarlo con un mensaje claro (sin declararlo, Zod lo descartaría en silencio).
+    loteId: z.unknown().optional(),
     fechaVenta: fechaISO.optional(),
     monto: montoSchema.optional(),
     estado: estadoVentaEnum.optional(),
@@ -90,6 +92,9 @@ export const updateVentaSchema = z.object({
     compradores: z.array(compradorInputSchema).min(1, 'Debe especificar al menos un comprador').optional(),
     inmobiliariaId: idDelBody('de la inmobiliaria').optional(),
     numero: z.string().trim().min(3, 'El número de venta es obligatorio').max(30, 'El número de venta es demasiado largo').optional(),
+}).refine((data) => data.loteId === undefined, {
+    message: 'El lote de una venta no se puede modificar',
+    path: ['loteId'],
 }).refine(tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS).refine((data) => {
     // Si se envía compradores[], debe tener al menos 1
     if (data.compradores !== undefined && data.compradores.length === 0) {

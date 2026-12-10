@@ -153,7 +153,7 @@ describe('Prioridad — alta con inmobiliaria', () => {
         numero: 'P-0001', loteId: 10, fechaInicio: '2026-01-01T00:00:00.000Z', fechaFin: '2099-01-01T00:00:00.000Z',
         ownerType: 'INMOBILIARIA', inmobiliariaId: BAJA,
     };
-    let tx: { prioridad: { create: Mock }; lote: { updateMany: Mock } };
+    let tx: { prioridad: { create: Mock }; lote: { updateMany: Mock }; $queryRaw: Mock };
 
     beforeEach(() => {
         prisma.lote.findUnique.mockResolvedValue({ id: 10, estado: 'DISPONIBLE' });
@@ -162,6 +162,8 @@ describe('Prioridad — alta con inmobiliaria', () => {
         tx = {
             prioridad: { create: jest.fn(async ({ data }) => ({ id: 1, ...data })) },
             lote: { updateMany: jest.fn(async () => ({ count: 1 })) },
+            // El alta bloquea primero el lote (orden de locks lote → prioridad)
+            $queryRaw: jest.fn(async () => [{ estado: 'DISPONIBLE', precio: null }]),
         };
         prisma.$transaction.mockImplementation((fn: (t: unknown) => unknown) => fn(tx));
     });

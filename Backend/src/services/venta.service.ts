@@ -1,8 +1,9 @@
 import prisma from '../config/prisma';
 import { Venta, EstadoReserva, EstadoPrioridad, EstadoLote, EstadoOperativo, EstadoVenta, Prisma } from '../generated/prisma';
 import { PostVentaRequest, PutVentaRequest } from '../types/interfacesCCLF';
-import { assertLoteOperableFor } from '../domain/loteState/loteState.rules';
+import { assertLoteOperableFor, whereReservaOcupaLote } from '../domain/loteState/loteState.rules';
 import { cerrarPromocionesActivasDelLote, liberarLoteDeVentaCancelada } from './promocion.service';
+import { bloquearLote } from './loteLock';
 import { 
     assertTransicionEstadoValida, 
     assertCamposObligatoriosPorEstado,
@@ -85,8 +86,9 @@ function resolveCompradorIds(data: { compradorId?: number; compradores?: { perso
 
 // Campos del contrato de actualización (updateVentaSchema) que se escriben tal cual o como fecha.
 // compradores se trata aparte (set + sync legacy de compradorId).
+// loteId no está: la asociación venta-lote es inmutable (#397).
 const VENTA_UPDATE_FIELDS = [
-    'loteId', 'monto', 'estado', 'estadoCobro', 'motivoCancelacion',
+    'monto', 'estado', 'estadoCobro', 'motivoCancelacion',
     'tipoPago', 'compradorId', 'inmobiliariaId', 'numero',
 ] as const;
 const VENTA_UPDATE_DATE_FIELDS = ['fechaVenta', 'plazoEscritura', 'fechaEscrituraReal', 'fechaCancelacion'] as const;
@@ -286,6 +288,23 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
 
     // Transacción atómica: marcar lote VENDIDO (condicionado), crear venta, finalizar prioridad, consumir reserva
     const newVenta = await prisma.$transaction(async (tx) => {
+        // Orden de locks: lote primero (ver loteLock.ts); todo lo que sigue se decide sobre el estado
+        // vigente del lote y de su reserva.
+        await bloquearLote(tx, data.loteId);
+
+        // R-04: no se concreta una venta mientras el lote tenga una reserva vigente (no consumida)
+        // en CONTRAOFERTA. La negociación se resuelve primero (aceptar → venta desde la reserva;
+        // rechazar o expirar → venta directa). No se consume ni se cierra la negociación: se
+        // responde 409 antes de cualquier escritura.
+        const enContraoferta = await tx.reserva.count({
+            where: { ...whereReservaOcupaLote(data.loteId), estado: EstadoReserva.CONTRAOFERTA },
+        });
+        if (enContraoferta > 0) {
+            const error = new Error('No se puede concretar la venta mientras el lote tenga una reserva en contraoferta. Resolvé la negociación antes de continuar.');
+            (error as any).statusCode = 409;
+            throw error;
+        }
+
         // Bug QA 23: el lote pasa a VENDIDO solo si sigue en el estado validado. De dos o más ventas
         // concurrentes sobre el mismo lote, las demás esperan el lock de la fila, afectan 0 filas y
         // se revierten con 409 sin crear la venta ni tocar prioridad o reserva.
@@ -336,8 +355,13 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
         });
 
         if (reserva) {
-            await tx.reserva.update({
-                where: { id: reserva.id },
+            // #394: la reserva (estado, monto esperado, cliente) se validó antes de abrir la
+            // transacción. Se consume con una escritura condicionada a ese estado y a que siga sin
+            // venta: si otra transición confirmó antes (contraoferta, expiración, cancelación, otra
+            // venta), afecta 0 filas y la venta entera se revierte con 409. Las transiciones de
+            // reservas bloquean primero el lote, igual que esta transacción (sin ciclos de espera).
+            const { count: consumida } = await tx.reserva.updateMany({
+                where: { id: reserva.id, estado: reserva.estado, ventaId: null },
                 data: {
                     ventaId: venta.id,
                     ...(reserva.estado === EstadoReserva.ACTIVA
@@ -345,6 +369,11 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
                         : {}),
                 },
             });
+            if (consumida !== 1) {
+                const error = new Error('La reserva del lote cambió mientras se registraba la venta. Revisá la reserva y volvé a intentarlo.');
+                (error as any).statusCode = 409;
+                throw error;
+            }
         }
 
         return venta;
@@ -371,6 +400,14 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
     if (!ventaActual) {
         const error = new Error('Venta no encontrada');
         (error as any).statusCode = 404;
+        throw error;
+    }
+
+    // #397: una venta queda asociada al lote con el que se creó. Trasladarla cambiaría el estado de
+    // dos lotes y la trazabilidad de reserva, promoción y pagos; no es una edición.
+    if (updateData.loteId !== undefined) {
+        const error = new Error('El lote de una venta no se puede modificar');
+        (error as any).statusCode = 400;
         throw error;
     }
 
@@ -406,17 +443,6 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
     };
 
     assertCamposObligatoriosPorEstado(estadoFinal as any, dataValidacion as any);
-
-    if (updateData.loteId) {
-        const loteExists = await prisma.lote.findUnique({
-            where: { id: updateData.loteId },
-        });
-        if (!loteExists) {
-            const error = new Error('Lote no encontrado');
-            (error as any).statusCode = 404;
-            throw error;
-        }
-    }
 
     if (updateData.compradorId) {
         const compradorExists = await prisma.persona.findUnique({
@@ -467,23 +493,42 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
             prismaUpdateData.compradorId = compradoresPayload[0].personaId; // legacy sync
         }
 
-        if (updateData.estado === 'CANCELADA') {
-            // Cancelación → lote a DISPONIBLE. R-03.4: cancelar no reactiva la promoción, aunque no
-            // haya llegado a su fin original; una promoción heredada que siguiera activa (datos
-            // anteriores a #393) se cierra en la misma transacción.
-            // Protección mínima (#393/#395): la fila de la venta se bloquea y los efectos sobre el lote
-            // ocurren solo si esta transacción la pasa a CANCELADA. Reintentar la cancelación de una
-            // venta ya cancelada (o dos cancelaciones simultáneas) no libera el lote ni cierra la
-            // promoción de una operación posterior. Orden de locks: venta → lote → promoción.
+        if (updateData.estado !== undefined) {
+            // Cambio de estado (#395): la transición se validó sobre una lectura previa; acá se
+            // confirma con la fila de la venta bloqueada. Si otra transición confirmó antes (p. ej.
+            // se escrituró mientras se cancelaba), se revalida desde el estado vigente.
+            // Cancelación → lote a DISPONIBLE. R-03.4: cancelar no reactiva la promoción; una
+            // heredada activa (datos anteriores a #393) se cierra en la misma transacción. Los
+            // efectos sobre el lote ocurren solo si esta transacción la pasa a CANCELADA, y una
+            // cancelación repetida no reescribe la fecha ni el motivo originales.
+            // Orden de locks: lote (solo en la cancelación, ver loteLock.ts) → venta → promoción.
+            const esCancelacion = updateData.estado === 'CANCELADA';
             return prisma.$transaction(async (tx) => {
-                const [estadoBloqueado] = await tx.$queryRaw<Array<{ estado: EstadoVenta }>>`
+                if (esCancelacion) await bloquearLote(tx, ventaActual.loteId);
+                const [bloqueada] = await tx.$queryRaw<Array<{ estado: EstadoVenta }>>`
                     SELECT "estado" FROM "Venta" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+                if (!bloqueada) {
+                    const error = new Error('Venta no encontrada');
+                    (error as any).statusCode = 404;
+                    throw error;
+                }
+
+                const data = { ...prismaUpdateData };
+                const yaCancelada = esCancelacion && bloqueada.estado === EstadoVenta.CANCELADA;
+                if (yaCancelada) {
+                    delete data.estado;
+                    delete data.fechaCancelacion;
+                    delete data.motivoCancelacion;
+                } else if (bloqueada.estado !== ventaActual.estado) {
+                    assertTransicionEstadoValida(bloqueada.estado, updateData.estado as EstadoVenta);
+                }
+
                 const updatedVenta = await tx.venta.update({
                     where: { id },
-                    data: prismaUpdateData,
+                    data,
                     include: VENTA_INCLUDE,
                 });
-                if (estadoBloqueado && estadoBloqueado.estado !== EstadoVenta.CANCELADA) {
+                if (esCancelacion && !yaCancelada) {
                     await liberarLoteDeVentaCancelada(tx, ventaActual.loteId, id);
                 }
                 return updatedVenta;

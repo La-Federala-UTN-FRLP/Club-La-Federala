@@ -99,14 +99,12 @@ describe('PUT /api/ventas/:id — body', () => {
             .set(authHeader('ADMINISTRADOR'))
             .send({
                 monto: '10',
-                loteId: '7',
                 numero: '  V-0001  ',
                 compradores: [{ personaId: '3' }],
             });
 
         expect(updateVentaMock).toHaveBeenCalledWith(5, {
             monto: 10,
-            loteId: 7,
             numero: 'V-0001',
             compradores: [{ personaId: 3 }],
         });
@@ -151,8 +149,16 @@ describe('PUT /api/ventas/:id — body', () => {
         await request(app)
             .put('/api/ventas/5')
             .set(authHeader('ADMINISTRADOR'))
-            .send({ loteId: '5', compradorId: '6', inmobiliariaId: '7', compradores: [{ personaId: '8' }] });
-        expect(updateVentaMock).toHaveBeenCalledWith(5, { loteId: 5, compradorId: 6, inmobiliariaId: 7, compradores: [{ personaId: 8 }] });
+            .send({ compradorId: '6', inmobiliariaId: '7', compradores: [{ personaId: '8' }] });
+        expect(updateVentaMock).toHaveBeenCalledWith(5, { compradorId: 6, inmobiliariaId: 7, compradores: [{ personaId: 8 }] });
+    });
+
+    // #397: la venta no cambia de lote. loteId se rechaza con cualquier valor, sin llegar al service.
+    test.each([['número', 7], ['string numérico', '7']])('loteId (%s) responde 400 sin llamar al service', async (_label, loteId) => {
+        const res = await request(app).put('/api/ventas/5').set(authHeader('ADMINISTRADOR')).send({ loteId, numero: 'V-0001' });
+        expect(res.status).toBe(400);
+        expect(res.body.errors).toEqual([expect.objectContaining({ field: 'loteId', message: 'El lote de una venta no se puede modificar' })]);
+        expect(updateVentaMock).not.toHaveBeenCalled();
     });
 
     // Lifecycle: un null explícito no puede borrar la fecha obligatoria de ESCRITURADO.
