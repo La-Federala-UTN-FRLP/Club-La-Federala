@@ -4,7 +4,7 @@
 
 - Node.js 24 LTS y npm (la misma versión mayor que usa la imagen Docker del backend).
 - Docker Desktop/Compose si se usa el entorno integrado.
-- PostgreSQL o el servicio `db` de `docker-compose.yml`.
+- PostgreSQL 17 (la versión de Cloud SQL) o el servicio `db` de `docker-compose.yml`. Si ya tenías el entorno con PostgreSQL 14, leé [PostgreSQL 17 y volúmenes anteriores](#postgresql-17-y-volúmenes-anteriores) antes de levantarlo.
 
 ## Instalación
 
@@ -65,6 +65,28 @@ cd Backend && npm run build && npm start
 - La **imagen productiva** es el stage final `runtime` de `Backend/Dockerfile`: solo `dist` y dependencias de producción (sin Prisma CLI), `NODE_ENV=production`, usuario sin privilegios, `node dist/server.js`. El job usa la misma imagen con el comando `node dist/jobs/runExpirations.js`.
 - Las **migraciones** se ejecutan con el target `migrate` (`docker build --target migrate …`): Prisma CLI, schema y migraciones; comando `prisma migrate deploy`. Requiere `DATABASE_URL` y `DIRECT_URL`.
 
+#### Variables de Compose (`.env` de la raíz)
+
+El `.env` de la raíz no se versiona. Crealo con este contenido y reemplazá los `<...>` por valores locales inventados (ninguno es un secreto del equipo):
+
+```dotenv
+NODE_ENV=development
+PORT=3000
+JWT_SECRET=<cualquier valor no vacío en local>
+JWT_EXPIRES_IN=2h
+
+# Base de desarrollo (servicio db, PostgreSQL 17). El nombre lleva "dev": los seeds rechazan bases sin marca.
+POSTGRES_USER=federala
+POSTGRES_PASSWORD=<contraseña local>
+POSTGRES_DB=federala_dev
+
+# El backend corre dentro de Compose y llega a la base por el hostname "db".
+DATABASE_URL=postgresql://federala:<contraseña local>@db:5432/federala_dev?schema=public
+DIRECT_URL=postgresql://federala:<contraseña local>@db:5432/federala_dev?schema=public
+```
+
+`Backend/.env` (copiado de `Backend/.env.example`) sigue haciendo falta para las variables que Compose no declara, como las de storage. Desde el host, para los seeds, la misma base se publica en `127.0.0.1:5432` (ver [Seeds de desarrollo y QA](#seeds-de-desarrollo-y-qa)). Para levantar solo la base: `docker compose up -d --wait db`.
+
 ```bash
 docker build -t federala-backend Backend
 ```
@@ -108,18 +130,125 @@ cd frontend && npm run build && npm run lint:baseline
 
 ## Tests de integración (PostgreSQL real)
 
-Las garantías que dependen de la base (índice único de prioridades, locks del borrado de personas y carreras entre requests) se prueban contra una base PostgreSQL **descartable**, fuera de `npm test`:
+Las garantías que dependen de la base (índice único de prioridades, locks del borrado de personas y carreras entre requests) se prueban contra una base PostgreSQL 17 **descartable**, fuera de `npm test`.
 
-```bash
-docker run -d --name fed-pgtest -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=fed_test -p 55432:5432 postgres:17-alpine
-export TEST_DATABASE_URL="postgresql://test:test@127.0.0.1:55432/fed_test?schema=public"
-DATABASE_URL="$TEST_DATABASE_URL" DIRECT_URL="$TEST_DATABASE_URL" npx prisma migrate deploy
-npm run test:integration
-```
+1. Levantar la base de prueba (desde la raíz del repositorio). Es el servicio `db-test` de `docker-compose.yml`: PostgreSQL 17 en `127.0.0.1:55432`, base `fed_test`, credenciales ficticias y datos en memoria (`tmpfs`, sin volumen). No arranca con `docker compose up`.
 
-Los tests vacían la base en cada caso: nunca apuntar `TEST_DATABASE_URL` a una base con datos reales. Por eso `tests/integration/setup.ts` solo acepta una PostgreSQL de loopback (`localhost`, `127.0.0.1`, `[::1]`) con `test` o `ci` como palabra en el nombre de la base y sin otros parámetros que `schema`. Rechaza cualquier otra URL antes de conectarse (detalle en [CI del backend](ci-backend.md#contrato-de-test_database_url)).
+   ```bash
+   docker compose --profile test up -d --wait db-test
+   ```
+
+2. Aplicar las migraciones y correr las suites (desde `Backend/`).
+
+   bash:
+
+   ```bash
+   export TEST_DATABASE_URL="postgresql://test:test@127.0.0.1:55432/fed_test?schema=public"
+   npm run test:integration:migrate
+   npm run test:integration
+   ```
+
+   PowerShell:
+
+   ```powershell
+   $env:TEST_DATABASE_URL = "postgresql://test:test@127.0.0.1:55432/fed_test?schema=public"
+   npm run test:integration:migrate
+   npm run test:integration
+   ```
+
+3. Al terminar, borrar el contenedor (los datos desaparecen con él; el resto del entorno no se toca):
+
+   ```bash
+   docker compose --profile test rm -sf db-test
+   ```
+
+Si el contenedor se reinicia, la base vuelve vacía: repetir `npm run test:integration:migrate`. Sin Compose sirve cualquier PostgreSQL 17 descartable en loopback, por ejemplo `docker run -d --name fed-pgtest -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=fed_test -p 127.0.0.1:55432:5432 postgres:17-alpine`.
+
+Los tests vacían la base en cada caso: nunca apuntar `TEST_DATABASE_URL` a una base con datos reales. Por eso:
+
+- `tests/integration/setup.ts` y `npm run test:integration:migrate` solo aceptan una PostgreSQL de loopback (`localhost`, `127.0.0.1`, `[::1]`) con `test` o `ci` como palabra en el nombre de la base y sin otros parámetros que `schema`. Rechazan cualquier otra URL antes de conectarse y pasan esa URL a Prisma como `DATABASE_URL` y `DIRECT_URL`: un `.env` con otra base nunca se usa (detalle en [CI del backend](ci-backend.md#contrato-de-test_database_url)).
+- Antes del primer `TRUNCATE` (`resetDb`) y antes de migrar (`test:integration:migrate`) se verifica la conexión efectiva: la base conectada debe ser la de la URL y el servidor no debe tener roles ni parámetros de un servicio administrado (Cloud SQL, RDS, Supabase y otros). Eso detecta un proxy local que exponga un servicio administrado en `127.0.0.1`, según señales conocidas: no es una prueba absoluta de identidad del servidor.
+- La suite `tests/integration/infra.int.test.ts` comprueba que la base es PostgreSQL 17, que tiene aplicadas todas las migraciones del repositorio y que `resetDb` la vacía. `tests/integration/support/db.ts` ya trae helpers para casos de concurrencia (`retenerLock`, `esperarBloqueados`, `resultado`).
 
 Los PRs que tocan `Backend/` corren esta misma secuencia en GitHub Actions: ver [CI del backend](ci-backend.md).
+
+## Seeds de desarrollo y QA
+
+Los seeds de esta tabla escriben (y algunos borran) datos: solo corren contra una PostgreSQL local y descartable. Las guardas están en `Backend/scripts/guards/localDatabase.ts` y se prueban en `tests/unit/scripts/localDatabase.guard.test.ts`.
+
+| Script | Qué carga | Autoriza el destino |
+|---|---|---|
+| `seed:core` | 8 usuarios con IDs fijos y 4 inmobiliarias. Las contraseñas son aleatorias en cada ejecución y no se imprimen: esas cuentas no sirven para iniciar sesión | `SEED_EXPECT_DB` |
+| `seed:personas` | Personas de ejemplo | `SEED_EXPECT_DB` |
+| `seed:lrv` | Fracciones, lotes, reservas y ventas (no es idempotente) | `SEED_EXPECT_DB` |
+| `seed:qa` | Datos de la [Guía de QA](../qa/preparacion-entorno-qa.md). Con `--base` corre antes los tres anteriores | `QA_DB_NAME` (de `.env.qa`) |
+| `qa:api` | No siembra: restaura lo que modifica durante el chequeo | `QA_DB_NAME` (de `.env.qa`) |
+
+`seed:staging` no está en esta tabla: tiene sus propias guardas y procedimiento ([dataset demo de staging](../cloud/g4/dataset-demo-staging.md)).
+
+Antes de crear el cliente Prisma, y otra vez antes de la primera escritura, cada script comprueba:
+
+1. Que no se ejecuta en un runtime desplegado: rechaza `NODE_ENV=production`, `K_SERVICE` y `CLOUD_RUN_JOB`. `NODE_ENV` no autoriza nada por sí solo.
+2. Que `DATABASE_URL` es PostgreSQL en `localhost`, `127.0.0.1` o `[::1]`, sin otros parámetros que `schema`, y con `dev`, `qa`, `local`, `test` o `ci` como palabra en el nombre de la base (`federala_dev`, `federala_qa`).
+3. Que la variable de autorización (`SEED_EXPECT_DB` o `QA_DB_NAME`) nombra exactamente esa base.
+4. Que `DIRECT_URL`, si está definida, apunta al mismo host, puerto y base.
+5. Ya conectado: que `current_database()` es la base autorizada y que el servidor no es un servicio administrado (Cloud SQL, AlloyDB, RDS, Azure, Supabase, Neon).
+
+No hay ninguna variable que desactive estas comprobaciones. `SEED_RESET=1` solo elige el modo con borrado y pasa por las mismas guardas. Los mensajes de rechazo no muestran la URL, las credenciales ni el host remoto.
+
+Si no definís las variables, los seeds leen `Backend/.env`, que apunta a la base compartida del equipo, y abortan sin conectarse. Definí `DATABASE_URL` y `DIRECT_URL` hacia la base local. Si dejás `DIRECT_URL` sin definir, se toma la de `Backend/.env` y el seed se rechaza.
+
+bash, desde `Backend/` (con la base `db` de Compose publicada en `127.0.0.1:5432`):
+
+```bash
+export DATABASE_URL="postgresql://<usuario>:<contraseña>@127.0.0.1:5432/federala_dev?schema=public"
+export DIRECT_URL="$DATABASE_URL"
+SEED_EXPECT_DB=federala_dev npm run seed:core
+```
+
+PowerShell:
+
+```powershell
+$env:DATABASE_URL = "postgresql://<usuario>:<contraseña>@127.0.0.1:5432/federala_dev?schema=public"
+$env:DIRECT_URL = $env:DATABASE_URL
+$env:SEED_EXPECT_DB = "federala_dev"; npm run seed:core
+```
+
+`seed:core` busca cada cuenta por email. Si ya existe con el ID esperado, actualiza usuario, rol y contraseña; si existe con otro ID, aborta sin cambiarla. La contraseña nueva es aleatoria **en cada ejecución**, a propósito: así una base local cargada antes con las contraseñas fijas que estaban versionadas deja de aceptarlas. No afecta las cuentas de `seed:qa` (otros emails), y `seed:qa -- --base` también rota esas 8 cuentas cada vez que corre. Ningún flujo del repositorio usa sus contraseñas.
+
+Para iniciar sesión en local, usá las cuentas de `seed:qa`, cuyas contraseñas están solo en `Backend/.env.qa`.
+
+## PostgreSQL 17 y volúmenes anteriores
+
+El entorno objetivo es PostgreSQL 17, la versión de Cloud SQL en staging. El CI, los tests de integración, la base QA y el servicio `db` de `docker-compose.yml` usan `postgres:17`.
+
+PostgreSQL no puede abrir un directorio de datos creado por otra versión major. El volumen que usaba `db` (`postgres_data`) fue inicializado por PostgreSQL 14, así que **no se reutiliza**:
+
+- `db` usa ahora un volumen nuevo, `postgres17_data`. Al levantarlo por primera vez la base está vacía: el backend aplica las migraciones al arrancar y después se cargan los seeds.
+- El volumen anterior queda en el disco sin cambios. `docker-compose.yml` ya no lo declara, así que `docker compose down -v` no lo borra. Su nombre lleva como prefijo el proyecto de Compose (la carpeta del repositorio), por ejemplo `utn-ds25-grupo01_postgres_data`. Confirmalo con `docker volume ls`.
+- En el `.env` de la raíz usá un nombre de base marcado como de desarrollo (por ejemplo `POSTGRES_DB=federala_dev`): los seeds rechazan las bases sin marca. `POSTGRES_*` solo se aplica al crear un volumen vacío.
+
+Para levantar el entorno nuevo alcanza con `docker compose up --build`. Si en la base de PostgreSQL 14 no hay nada que conservar (los datos de desarrollo se regeneran con los seeds), no hace falta nada más.
+
+Para **conservar datos** del volumen anterior, exportalos con un PostgreSQL 14 temporal e importalos en la base nueva **antes** de levantar el backend, que si no aplica las migraciones sobre la base vacía. Reemplazá `<usuario>` y `<base>` por los `POSTGRES_USER` y `POSTGRES_DB` con los que se creó el volumen anterior, y guardá el archivo fuera del repositorio:
+
+```bash
+# 1. PostgreSQL 14 temporal sobre el volumen anterior, sin publicar puertos
+docker run -d --name fed-pg14-export -v utn-ds25-grupo01_postgres_data:/var/lib/postgresql/data postgres:14-alpine
+docker exec fed-pg14-export pg_dump -U <usuario> -d <base> -Fc -f /tmp/dev.dump
+docker cp fed-pg14-export:/tmp/dev.dump "$HOME/federala-dev-pg14.dump"
+docker rm -f fed-pg14-export        # borra el contenedor temporal, no el volumen
+
+# 2. Solo la base nueva e importación
+docker compose up -d --wait db
+docker cp "$HOME/federala-dev-pg14.dump" grupo01_db:/tmp/dev.dump
+docker exec grupo01_db pg_restore -U <usuario> -d <base nueva> --no-owner /tmp/dev.dump
+
+# 3. Resto del entorno; el backend aplica las migraciones que falten
+docker compose up -d
+```
+
+Borrar el volumen anterior es irreversible. Hacelo solo cuando hayas comprobado que no lo necesitás: `docker volume rm utn-ds25-grupo01_postgres_data`.
 
 ## Problemas comunes
 

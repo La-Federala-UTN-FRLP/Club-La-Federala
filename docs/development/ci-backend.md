@@ -20,7 +20,7 @@ Un único job en `ubuntu-24.04` con Node.js 24, desde `Backend/`, en este orden:
 | Tipos de la app y de los tests, sobre el cliente generado | `npm run typecheck` | no |
 | Build productivo | `npm run build` | no |
 | Tests unitarios y de contrato HTTP | `npm test` | no |
-| Migraciones sobre la base descartable | `npx prisma migrate deploy` | sí |
+| Migraciones sobre la base descartable | `npm run test:integration:migrate` (`prisma migrate deploy` con `TEST_DATABASE_URL` validada) | sí |
 | Tests de integración | `npm run test:integration` | sí |
 
 Primero corren los pasos sin base, que son los más rápidos en fallar. Las migraciones van justo antes de la integración, que es lo único que las necesita.
@@ -37,7 +37,7 @@ Sobre los pasos de Prisma:
 - Service container `postgres:17-alpine`, creado para el job y destruido al terminar. No guarda datos entre ejecuciones.
 - Los steps empiezan cuando el health check (`pg_isready`) da healthy. `prisma migrate deploy` falla si la base no responde.
 - Conexión local al runner: `TEST_DATABASE_URL=postgresql://federala_ci:federala_ci@127.0.0.1:5432/federala_ci?schema=public`. Esas credenciales solo existen en ese contenedor: no son secretos ni sirven fuera del CI.
-- `prisma validate` y `prisma migrate deploy` reciben `DATABASE_URL` y `DIRECT_URL` con ese valor solo en sus steps. Los tests de integración los configuran desde `TEST_DATABASE_URL` en `tests/integration/setup.ts`.
+- `prisma validate` recibe `DATABASE_URL` y `DIRECT_URL` con ese valor solo en su step. `npm run test:integration:migrate` (`scripts/test-db/migrate.ts`) valida `TEST_DATABASE_URL` con el contrato de abajo, verifica la conexión efectiva igual que `resetDb` y recién entonces se la pasa a `prisma migrate deploy` en las dos variables. Si la verificación falla, no se toca el esquema. Los tests de integración las configuran desde `TEST_DATABASE_URL` en `tests/integration/setup.ts`.
 - Aplica las migraciones versionadas de `Backend/prisma/migrations`, sin crearlas ni modificarlas. No corre seeds.
 - Usa un único usuario dueño de la base: los tests de integración vacían las tablas con `TRUNCATE`. Los roles con privilegios mínimos de staging (`federala_migrate` / `federala_app`) no se prueban acá.
 
@@ -50,7 +50,9 @@ Como los tests vacían todas las tablas, `tests/integration/setup.ts` valida la 
 - nombre de base con `test` o `ci` como palabra (`fed_test`, `federala_ci`). Una base de desarrollo como `federala` se rechaza aunque sea local;
 - sin otros parámetros que `schema`. Por ejemplo, `?host=/cloudsql/...` conectaría por socket a otra instancia aunque el host diga `localhost`.
 
-`DATABASE_URL` y `DIRECT_URL` heredadas del entorno o de un `.env` se reemplazan por esa URL. Los casos aceptados y rechazados están en `tests/unit/integration-guard/testDatabaseUrl.test.ts`, que corre en `npm test` sin conectarse a nada.
+`DATABASE_URL` y `DIRECT_URL` heredadas del entorno o de un `.env` se reemplazan por esa URL. Los casos aceptados y rechazados están en `tests/unit/integration-guard/testDatabaseUrl.test.ts`, que corre en `npm test` sin conectarse a nada. Las reglas de URL están en `scripts/guards/localDatabase.ts`, compartidas con los seeds de desarrollo.
+
+Antes del primer `TRUNCATE`, `resetDb` (`tests/integration/support/db.ts`) verifica además la conexión efectiva: `current_database()` debe ser la base de la URL y el servidor no debe tener roles ni parámetros de un servicio administrado (Cloud SQL, AlloyDB, RDS, Azure, Supabase, Neon). Es una heurística sobre señales conocidas, no una prueba de identidad del servidor: la autorización real sigue siendo la URL de loopback con nombre marcado. La suite `tests/integration/infra.int.test.ts` comprueba que la base es PostgreSQL 17 y que tiene aplicadas todas las migraciones del repositorio.
 
 ## Cómo interpretar el resultado
 
@@ -81,7 +83,7 @@ Tres niveles separados. Ninguno reemplaza al siguiente.
 
 ## Reproducir localmente
 
-Con Node.js 24 y Docker, desde `Backend/`:
+Con Node.js 24 y Docker, desde `Backend/`. Para los pasos con base también sirve el servicio `db-test` de Compose ([setup local](setup-local.md#tests-de-integración-postgresql-real)).
 
 ```bash
 docker run -d --name fed-backend-ci-pg -e POSTGRES_USER=federala_ci -e POSTGRES_PASSWORD=federala_ci \
@@ -95,7 +97,7 @@ DATABASE_URL="$TEST_DATABASE_URL" DIRECT_URL="$TEST_DATABASE_URL" npx prisma val
 npm run typecheck
 npm run build
 npm test
-DATABASE_URL="$TEST_DATABASE_URL" DIRECT_URL="$TEST_DATABASE_URL" npx prisma migrate deploy
+npm run test:integration:migrate
 npm run test:integration
 
 docker rm -f fed-backend-ci-pg

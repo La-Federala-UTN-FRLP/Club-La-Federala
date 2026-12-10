@@ -1,10 +1,27 @@
 // Utilidades para tests de integración contra PostgreSQL real.
 import prisma from '../../../src/config/prisma';
+import { assertLocalDisposableServer } from '../../../scripts/guards/localDatabase';
+import { testDatabaseName } from './testDatabaseUrl';
 
 export { prisma };
 
+let servidorVerificado: Promise<void> | undefined;
+
+/**
+ * Verifica (una vez por proceso) que la conexión efectiva sea la base de TEST_DATABASE_URL y no un
+ * servicio administrado detrás de un proxy en localhost. setup.ts ya validó la URL.
+ */
+export function verificarBaseDescartable(): Promise<void> {
+    servidorVerificado ??= assertLocalDisposableServer(
+        (sql) => prisma.$queryRawUnsafe(sql),
+        testDatabaseName(process.env.TEST_DATABASE_URL),
+    );
+    return servidorVerificado;
+}
+
 /** Vacía todas las tablas de la app (no la de migraciones). */
 export async function resetDb(): Promise<void> {
+    await verificarBaseDescartable();
     const tablas = await prisma.$queryRaw<Array<{ tablename: string }>>`
         SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> '_prisma_migrations'`;
     if (tablas.length === 0) return;

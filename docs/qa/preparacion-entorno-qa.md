@@ -1,8 +1,8 @@
 # Preparación del entorno QA local
 
-Entorno **local y descartable** para ejecutar la Guía de QA funcional (épica #271, Functional QA & UX): PostgreSQL 16 en Docker, migraciones, datos de prueba (`seed:qa`) y un chequeo automático de permisos, aislamiento y sesión (`qa:api`).
+Entorno **local y descartable** para ejecutar la Guía de QA funcional (épica #271, Functional QA & UX): PostgreSQL 17 en Docker (la versión de Cloud SQL), migraciones, datos de prueba (`seed:qa`) y un chequeo automático de permisos, aislamiento y sesión (`qa:api`).
 
-> **Nunca uses la base Supabase compartida de `Backend/.env` para QA.** Las pruebas crean, modifican y borran datos (bajas de inmobiliarias, usuarios eliminados, reservas de prueba). Todo lo de esta guía usa `Backend/.env.qa`, que apunta a `127.0.0.1:5433`. `seed:qa` y `qa:api` abortan si `DATABASE_URL` no es local. Los seeds base (`seed:core`, `seed:personas`, `seed:lrv`) **no tienen ese guard**: corrélos solo a través de `npm run seed:qa -- --base` o con `.env.qa` cargado en la terminal.
+> **Nunca uses la base Supabase compartida de `Backend/.env` para QA.** Las pruebas crean, modifican y borran datos (bajas de inmobiliarias, usuarios eliminados, reservas de prueba). Todo lo de esta guía usa `Backend/.env.qa`, que apunta a `127.0.0.1:5433`. `seed:qa`, `qa:api` y los seeds base (`seed:core`, `seed:personas`, `seed:lrv`) abortan antes de escribir si la base no es una PostgreSQL local y descartable o no es la autorizada (`QA_DB_NAME`, o `SEED_EXPECT_DB` para los seeds base). Detalle en [Seeds de desarrollo y QA](../development/setup-local.md#seeds-de-desarrollo-y-qa). Corré los seeds base a través de `npm run seed:qa -- --base`, que les pasa la base QA ya verificada.
 
 ## Requisitos
 
@@ -38,7 +38,19 @@ Las variables quedan cargadas solo en esa terminal. Cerrala al terminar para no 
 
 ## Base QA (Docker)
 
-Contenedor `federala-qa-db` (`postgres:16`), publicado solo en `127.0.0.1:5433`, con el volumen propio `federala-qa-data`. No usa ni modifica `docker-compose.yml`.
+Contenedor `federala-qa-db-pg17` (`postgres:17`), publicado solo en `127.0.0.1:5433`, con el volumen propio `federala-qa-data-pg17`. Los nombres salen de `QA_DB_CONTAINER` y `QA_DB_VOLUME` en `.env.qa`. No usa ni modifica `docker-compose.yml`.
+
+### Si ya tenías la base QA en PostgreSQL 16
+
+El contenedor anterior (`federala-qa-db`) y su volumen (`federala-qa-data`) son de PostgreSQL 16, y PostgreSQL 17 no puede abrir ese directorio de datos. No los reutilices ni los borres para migrar: los datos QA se regeneran con `seed:qa`.
+
+1. En tu `Backend/.env.qa`, cambiá `QA_DB_CONTAINER=federala-qa-db-pg17` y `QA_DB_VOLUME=federala-qa-data-pg17` (como en `.env.qa.example`).
+2. Pará el contenedor anterior, que usa el mismo puerto: `docker stop federala-qa-db`. El volumen se conserva.
+3. Volvé a cargar `.env.qa` en la terminal y seguí con [Comandos](#comandos) (crear y levantar), [Migrar y seedear](#migrar-y-seedear) y el backend QA.
+
+Cuando ya no lo necesites, borrá el contenedor y el volumen anteriores (irreversible): `docker rm federala-qa-db` y `docker volume rm federala-qa-data`.
+
+### Comandos
 
 Con `.env.qa` cargado:
 
@@ -46,18 +58,18 @@ bash:
 
 ```bash
 # Crear y levantar (la primera vez)
-docker run -d --name "$QA_DB_CONTAINER" -e POSTGRES_USER="$QA_DB_USER" -e POSTGRES_PASSWORD="$QA_DB_PASSWORD" -e POSTGRES_DB="$QA_DB_NAME" -p "127.0.0.1:${QA_DB_PORT}:5432" -v "${QA_DB_VOLUME}:/var/lib/postgresql/data" postgres:16
+docker run -d --name "$QA_DB_CONTAINER" -e POSTGRES_USER="$QA_DB_USER" -e POSTGRES_PASSWORD="$QA_DB_PASSWORD" -e POSTGRES_DB="$QA_DB_NAME" -p "127.0.0.1:${QA_DB_PORT}:5432" -v "${QA_DB_VOLUME}:/var/lib/postgresql/data" postgres:17
 
-docker start federala-qa-db     # levantar (ya creado)
-docker stop federala-qa-db      # parar (los datos se conservan)
-docker ps --filter name=federala-qa-db
+docker start "$QA_DB_CONTAINER"     # levantar (ya creado)
+docker stop "$QA_DB_CONTAINER"      # parar (los datos se conservan)
+docker ps --filter name="$QA_DB_CONTAINER"
 ```
 
 PowerShell:
 
 ```powershell
-docker run -d --name $env:QA_DB_CONTAINER -e POSTGRES_USER=$env:QA_DB_USER -e POSTGRES_PASSWORD=$env:QA_DB_PASSWORD -e POSTGRES_DB=$env:QA_DB_NAME -p "127.0.0.1:$($env:QA_DB_PORT):5432" -v "$($env:QA_DB_VOLUME):/var/lib/postgresql/data" postgres:16
-# docker start / stop / ps: iguales que en bash
+docker run -d --name $env:QA_DB_CONTAINER -e POSTGRES_USER=$env:QA_DB_USER -e POSTGRES_PASSWORD=$env:QA_DB_PASSWORD -e POSTGRES_DB=$env:QA_DB_NAME -p "127.0.0.1:$($env:QA_DB_PORT):5432" -v "$($env:QA_DB_VOLUME):/var/lib/postgresql/data" postgres:17
+docker start $env:QA_DB_CONTAINER   # levantar; stop / ps igual, con $env:QA_DB_CONTAINER
 ```
 
 **Resetear** (borra todos los datos QA). No uses `prisma migrate reset`: con las variables equivocadas borraría otra base. Recreá el contenedor y el volumen y después repetí crear, migrar y seedear:
@@ -65,13 +77,13 @@ docker run -d --name $env:QA_DB_CONTAINER -e POSTGRES_USER=$env:QA_DB_USER -e PO
 bash:
 
 ```bash
-docker rm -f federala-qa-db && docker volume rm federala-qa-data
+docker rm -f "$QA_DB_CONTAINER" && docker volume rm "$QA_DB_VOLUME"
 ```
 
 PowerShell:
 
 ```powershell
-docker rm -f federala-qa-db; docker volume rm federala-qa-data
+docker rm -f $env:QA_DB_CONTAINER; docker volume rm $env:QA_DB_VOLUME
 ```
 
 ## Migrar y seedear
@@ -84,7 +96,7 @@ npx prisma migrate deploy
 npm run seed:qa -- --base          # seeds base (si faltan) + datos QA
 ```
 
-- `seed:qa` carga `.env.qa` por su cuenta y aborta si la base no es local o no es `QA_DB_NAME`.
+- `seed:qa` carga `.env.qa` por su cuenta y aborta si la base no es local o no es `QA_DB_NAME`. Con `--base`, los seeds base reciben `SEED_EXPECT_DB` con esa misma base y vuelven a validarla.
 - Es idempotente: cada dato se busca por una clave natural (email, `mapId`, `numero`, nombre de archivo) y vuelve a su estado esperado. Correrlo de nuevo restaura los datos QA, pero no borra lo que hayas creado a mano. Para un estado 100 % limpio, reseteá la base.
 - `--base` corre `seed:core` y `seed:personas` (idempotentes) y `seed:lrv` solo si falta la Fracción 3, porque `seed:lrv` no es idempotente (falla al crearla de nuevo). No uses `SEED_RESET=1 npm run seed:lrv` en esta base: borra todos los lotes y choca con los archivos, pagos y alquileres que agrega `seed:qa`.
 - `seed:qa` reajusta `User_id_seq` al máximo id: `seed:core` lo deja en 15 y el próximo alta de usuario por API chocaría con una cuenta QA.
@@ -94,13 +106,13 @@ Verificar que el índice de prioridades exista:
 bash:
 
 ```bash
-docker exec federala-qa-db psql -U "$QA_DB_USER" -d "$QA_DB_NAME" -c "SELECT indexname FROM pg_indexes WHERE indexname = 'Prioridad_loteId_activa_key';"
+docker exec "$QA_DB_CONTAINER" psql -U "$QA_DB_USER" -d "$QA_DB_NAME" -c "SELECT indexname FROM pg_indexes WHERE indexname = 'Prioridad_loteId_activa_key';"
 ```
 
 PowerShell:
 
 ```powershell
-docker exec federala-qa-db psql -U $env:QA_DB_USER -d $env:QA_DB_NAME -c "SELECT indexname FROM pg_indexes WHERE indexname = 'Prioridad_loteId_activa_key';"
+docker exec $env:QA_DB_CONTAINER psql -U $env:QA_DB_USER -d $env:QA_DB_NAME -c "SELECT indexname FROM pg_indexes WHERE indexname = 'Prioridad_loteId_activa_key';"
 ```
 
 ## Backend QA (puerto 3001)
@@ -158,7 +170,7 @@ Las contraseñas están solo en `Backend/.env.qa` (`QA_PASS_*`), nunca en docs n
 | Auxiliar "usuario eliminado" (GESTOR) | `qa.aux.eliminado@federala.test` | `QA_PASS_AUX_ELIMINADO` |
 | Auxiliar "rate limit / cambio de rol" (GESTOR) | `qa.aux.ratelimit@federala.test` | `QA_PASS_AUX_RATELIMIT` |
 
-Los seeds base agregan otras cuentas, con contraseñas que figuran en `seed.users_inmobiliarias.ts`. Para QA usá las de esta tabla.
+Los seeds base agregan otras cuentas (`seed:core`) con contraseñas aleatorias que no se imprimen ni se guardan: no sirven para iniciar sesión. Para QA usá las de esta tabla.
 
 ## Datos clave → caso de la guía
 

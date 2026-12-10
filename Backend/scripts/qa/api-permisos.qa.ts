@@ -7,7 +7,8 @@
  *   docs/qa/resultados/api-permisos-<YYYY-MM-DD>.md   (totales, detalle por subcaso y FAIL con prioridad)
  *
  * Reglas:
- * - Aborta si DATABASE_URL o QA_API_URL no son locales. Usa Prisma (base QA) solo para buscar los IDs
+ * - Aborta si QA_API_URL no es local o si la base no es la PostgreSQL local de QA_DB_NAME
+ *   (scripts/guards/localDatabase.ts). Usa Prisma (base QA) solo para buscar los IDs
  *   sembrados por seed:qa, verificar que un rechazo no escribió nada y restaurar lo que modifica.
  * - Todo lo que modifica (baja de inmobiliaria, cambio de rol, usuario eliminado, altas de prueba) se
  *   restaura al final, aunque el script falle a mitad de camino.
@@ -23,6 +24,7 @@ import path from "path";
 import dotenv from "dotenv";
 import bcrypt from "bcrypt";
 import { PrismaClient, Role, EstadoOperativo, EstadoLote } from "../../src/generated/prisma";
+import { openDevSeedClient } from "../guards/localDatabase";
 
 const BACKEND_DIR = path.resolve(__dirname, "../..");
 dotenv.config({ path: path.join(BACKEND_DIR, ".env.qa"), override: true, quiet: true });
@@ -31,6 +33,7 @@ dotenv.config({ path: path.join(BACKEND_DIR, ".env.qa"), override: true, quiet: 
 // Guard: solo entorno local
 // ===================
 
+// Solo para QA_API_URL (HTTP). La base se valida con las guardas compartidas de los seeds.
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 
 function abort(message: string): never {
@@ -50,9 +53,14 @@ function assertLocalUrl(name: string, raw: string | undefined): string {
   return raw;
 }
 
-const DATABASE_URL = assertLocalUrl("DATABASE_URL", process.env.DATABASE_URL);
 const API = assertLocalUrl("QA_API_URL", process.env.QA_API_URL).replace(/\/+$/, "");
-const prisma = new PrismaClient({ datasources: { db: { url: DATABASE_URL } } });
+const dbTarget = openDevSeedClient(
+  "qa:api",
+  (url) => new PrismaClient({ datasources: { db: { url } } }),
+  (client) => (sql) => client.$queryRawUnsafe(sql),
+  "QA_DB_NAME",
+);
+const prisma = dbTarget.prisma;
 
 // ===================
 // Resultados
@@ -936,7 +944,7 @@ function escribirReportes(casos: Caso[], problemasRestauracion: string[], inicio
   const md: string[] = [
     `# Resultados QA · Permisos, aislamiento y sesión (API)`,
     "",
-    `- **Fecha:** ${fecha} · **Ambiente:** Local (PostgreSQL 16 en Docker \`federala-qa-db\` + backend en ${API})`,
+    `- **Fecha:** ${fecha} · **Ambiente:** Local (PostgreSQL 17 en Docker \`${process.env.QA_DB_CONTAINER ?? "federala-qa-db-pg17"}\` + backend en ${API})`,
     `- **Generado por:** \`npm run qa:api\` (\`Backend/scripts/qa/api-permisos.qa.ts\`); datos de \`npm run seed:qa\`.`,
     `- **Casos:** ${casos.length} IDs de la guía, ${subcasos.length} subcasos ejecutados por HTTP.`,
     "",
@@ -995,6 +1003,7 @@ function escribirReportes(casos: Caso[], problemasRestauracion: string[], inicio
 // ===================
 
 async function main() {
+  await dbTarget.verifyConnection();
   const inicio = new Date();
   const health = await fetch(`${API}/health`).catch(() => null);
   if (health?.status !== 200) abort(`el backend QA no responde en ${API}/health. Levantarlo con: node --env-file=.env.qa dist/server.js`);
