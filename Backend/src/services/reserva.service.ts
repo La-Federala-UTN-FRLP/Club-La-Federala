@@ -16,8 +16,25 @@ import {
 
 // Esto es un mapper de errores de Prisma a errores HTTP para no tenes que hacerlo en cada funcion
 // -------------------------------------
-function mapPrismaError(e: unknown) {
+// Índice único parcial candidato (T-10, migraciones-pendientes/20261210120000_reserva_vigente_unica_por_lote):
+// una reserva vigente (whereReservaOcupaLote) por lote. Prisma 6 no expresa índices parciales.
+export const INDICE_RESERVA_VIGENTE_POR_LOTE = 'Reserva_loteId_vigente_key';
+export const MENSAJE_RESERVA_VIGENTE_EXISTENTE = 'Ya existe una reserva vigente para este lote';
+
+function esViolacionReservaVigentePorLote(e: Prisma.PrismaClientKnownRequestError): boolean {
+  const target = e.meta?.target;
+  if (typeof target === 'string') return target === INDICE_RESERVA_VIGENTE_POR_LOTE;
+  return Array.isArray(target) && (target.includes(INDICE_RESERVA_VIGENTE_POR_LOTE) || (target.length === 1 && target[0] === 'loteId'));
+}
+
+export function mapPrismaError(e: unknown) {
   if (e instanceof Prisma.PrismaClientKnownRequestError) {
+    if (e.code === 'P2002' && esViolacionReservaVigentePorLote(e)) {
+      // Dos reservas vigentes para el mismo lote: la base deja pasar una sola.
+      const err: any = new Error(MENSAJE_RESERVA_VIGENTE_EXISTENTE);
+      err.status = 409;
+      return err;
+    }
     if (e.code === 'P2002') {
       // Verificar si es un error de unicidad de numero
       if (e.meta?.target && Array.isArray(e.meta.target) && e.meta.target.includes('numero')) {

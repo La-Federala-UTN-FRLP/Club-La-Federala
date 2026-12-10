@@ -4,6 +4,7 @@ import EditarBase from "../Base/EditarBase.jsx";
 import SuccessAnimation from "../Base/SuccessAnimation.jsx";
 import NiceSelect from "../../Base/NiceSelect.jsx";
 import { updateLote, getLoteById } from "../../../lib/api/lotes.js";
+import { construirPayloadLote, controlesOcupacion, validarOcupacionAntesDeGuardar } from "./lotePayload.js";
 import { getVentaAsociadaByLoteId } from "../../../lib/api/ventas.js";
 import { getAllPersonas } from "../../../lib/api/personas.js";
 import { uploadArchivo, getArchivosByLote, deleteArchivo, getFileSignedUrl } from "../../../lib/api/archivos.js";
@@ -89,12 +90,6 @@ const OCUPACION_OPTIONS = [
 const toFriendly = (value) => {
   if (value == null) return "";
   return FROM_PRISMA_MAP[value] || value;
-};
-
-const toNumberOrNull = (val) => {
-  if (val === "" || val === null || val === undefined) return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
 };
 
 const buildInitialForm = (lot) => {
@@ -237,11 +232,13 @@ export default function LoteEditarCard({
     return "Este estado se gestiona desde su módulo correspondiente.";
   };
 
-  // Validar si se puede cambiar ocupación a ALQUILADO
-  const puedeAlquilar = useMemo(() => {
-    const estadoUpper = String(form.estado || "").toUpperCase();
-    return estadoUpper !== "NO_DISPONIBLE" && estadoUpper !== "NO DISPONIBLE";
-  }, [form.estado]);
+  // Ocupación: en un lote No Disponible no se alquila ni se cambia de inquilino, pero el alquiler
+  // que ya tenía se conserva y se puede finalizar.
+  const { puedeAlquilar, ocupacionEditable, inquilinoEditable } = controlesOcupacion({
+    puedeEditarComercial,
+    estado: form.estado,
+    alquiladoAlAbrir: buildInitialForm(detalle).ocupacion === "ALQUILADO",
+  });
 
   // Formatear ID del lote
   const loteDisplayId = useMemo(() => {
@@ -364,114 +361,26 @@ export default function LoteEditarCard({
     setArchivosParaBorrar(deletedIds);
   };
 
-  const buildPayload = () => {
-    try {
-      const payload = {};
-
-      // TECNICO: solo subestado y superficie (el backend descarta el resto sin avisar).
-      if (!puedeEditarComercial) {
-        if (form.subestado) payload.subestado = form.subestado;
-        const superficieTecnico = toNumberOrNull(form.superficie);
-        if (superficieTecnico != null && superficieTecnico >= 0) payload.superficie = superficieTecnico;
-        return payload;
-      }
-
-      if (form.tipo) payload.tipo = form.tipo;
-      
-      // Solo enviar estado si no es derivado (y si el usuario lo cambió a uno editable)
-      if (form.estado && !estadoEsDerivado) {
-        payload.estado = form.estado;
-      }
-      
-      if (form.subestado) payload.subestado = form.subestado;
-
-      const numPartido = toNumberOrNull(form.numPartido);
-      if (numPartido != null) payload.numPartido = numPartido;
-
-      const superficie = toNumberOrNull(form.superficie);
-      if (superficie != null && superficie >= 0) payload.superficie = superficie;
-
-      const precio = toNumberOrNull(form.precio);
-      if (precio != null) payload.precio = precio;
-
-      if (form.descripcion != null) payload.descripcion = form.descripcion;
-      if (puedeVerDeuda) payload.deuda = Boolean(form.deuda);
-
-      const propietarioId = toNumberOrNull(form.propietarioId);
-      if (propietarioId) payload.propietarioId = propietarioId;
-
-      // Manejar ocupación (nueva lógica)
-      if (form.ocupacion) {
-        payload.ocupacion = form.ocupacion;
-
-        // Si ocupación = ALQUILADO, enviar inquilinoId (obligatorio)
-        if (form.ocupacion === "ALQUILADO") {
-          const inquilinoId = toNumberOrNull(form.inquilinoId);
-          if (inquilinoId) {
-            payload.inquilinoId = inquilinoId;
-          }
-        }
-        // Si ocupación = NO_ALQUILADO, no enviar inquilinoId (el backend finalizará el alquiler activo)
-      }
-
-      // Ubicación: enviar solo si hay cambios
-      const ubicacionOriginal = detalle?.ubicacion;
-      const calleOriginal = ubicacionOriginal?.calle;
-      const numeroOriginal = ubicacionOriginal?.numero;
-      
-      const calleForm = form.ubicacionCalle?.trim() || null;
-      const numeroForm = toNumberOrNull(form.ubicacionNumero);
-      
-      // Determinar si hay cambios
-      const calleCambio = calleForm && calleForm !== calleOriginal;
-      const numeroCambio = numeroForm != null && numeroForm > 0 && numeroForm !== numeroOriginal;
-      
-      if (calleCambio || numeroCambio) {
-        // Si hay ubicación existente, enviar ambos valores (el que cambió + el original del otro)
-        if (form.ubicacionId && calleOriginal) {
-          payload.calle = calleForm || calleOriginal;
-          const numeroAEnviar = numeroCambio ? numeroForm : (numeroOriginal || null);
-          if (numeroAEnviar != null && numeroAEnviar > 0) {
-            payload.numeroCalle = numeroAEnviar;
-          }
-        } else if (calleForm) {
-          // Crear nueva ubicación solo si hay calle
-          payload.calle = calleForm;
-          if (numeroForm != null && numeroForm > 0) {
-            payload.numeroCalle = numeroForm;
-          }
-        }
-      }
-
-      if (form.tipo === "Espacio Comun") {
-        if (form.nombreEspacioComun != null && form.nombreEspacioComun.trim()) {
-          payload.nombreEspacioComun = form.nombreEspacioComun.trim();
-        }
-        const capacidad = toNumberOrNull(form.capacidad);
-        if (capacidad != null && capacidad >= 0) payload.capacidad = capacidad;
-      }
-
-      return payload;
-    } catch (err) {
-      console.error("Error en buildPayload:", err);
-      return {};
-    }
-  };
+  // #396: solo los campos modificados respecto del lote cargado, con los valores esperados de los
+  // cambios comerciales (ver lotePayload.js).
+  const buildPayload = () => construirPayloadLote({
+    form,
+    inicial: buildInitialForm(detalle),
+    detalle,
+    puedeEditarComercial,
+    puedeVerDeuda,
+    estadoEsDerivado,
+  });
 
   const handleSave = async () => {
     if (!detalle?.id) return;
     
-    // Validación: si ocupación=ALQUILADO, inquilinoId es requerido
-    if (puedeEditarComercial && form.ocupacion === "ALQUILADO" && !form.inquilinoId) {
-      setErrors({ inquilinoId: "Debes seleccionar un inquilino si la ocupación es Alquilado." });
-      setSaving(false);
-      return;
-    }
-
-    // Validación: NO_DISPONIBLE no permite ocupación ALQUILADO
-    const estadoUpper = String(form.estado || "").toUpperCase();
-    if (puedeEditarComercial && form.ocupacion === "ALQUILADO" && (estadoUpper === "NO_DISPONIBLE" || estadoUpper === "NO DISPONIBLE")) {
-      setError("No se puede alquilar un lote en estado NO DISPONIBLE.");
+    // Validación de la ocupación sobre lo que se va a enviar: un alquiler que ya existía no impide
+    // guardar ni pasar el lote a No Disponible; solo pedir uno nuevo en un lote No Disponible.
+    const errorOcupacion = puedeEditarComercial ? validarOcupacionAntesDeGuardar(buildPayload(), form) : null;
+    if (errorOcupacion) {
+      if (errorOcupacion.campo) setErrors({ [errorOcupacion.campo]: errorOcupacion.mensaje });
+      else setError(errorOcupacion.mensaje);
       setSaving(false);
       return;
     }
@@ -482,11 +391,10 @@ export default function LoteEditarCard({
     setError(null);
     try {
       const payload = buildPayload();
-      const nuevoEstado = payload.estado || form.estado;
-      const estadoUpperPayload = String(nuevoEstado || "").toUpperCase();
 
-      // Validación de VENDIDO: solo permitir si hay una venta válida (no CANCELADA)
-      if (puedeEditarComercial && estadoUpperPayload === "VENDIDO") {
+      // Validación de VENDIDO: solo al elegirlo, y si hay una venta válida (no CANCELADA).
+      // El backend aplica la misma regla con el lote bloqueado.
+      if (puedeEditarComercial && String(payload.estado || "").toUpperCase() === "VENDIDO") {
         if (!ventaAsociada) {
           setError("No se puede establecer el estado VENDIDO sin una venta registrada para este lote.");
           setSaving(false);
@@ -494,7 +402,8 @@ export default function LoteEditarCard({
         }
       }
 
-      const resp = await updateLote(detalle.id, payload);
+      // Sin campos modificados no se llama al backend (puede haber solo cambios de imágenes).
+      const resp = Object.keys(payload).length > 0 ? await updateLote(detalle.id, payload) : { data: detalle };
       const updated = resp?.data ?? resp ?? {};
 
       // Subir nuevos archivos
@@ -700,7 +609,7 @@ export default function LoteEditarCard({
                         return newErrors;
                       });
                     }}
-                    disabled={!puedeEditarComercial || !puedeAlquilar}
+                    disabled={!ocupacionEditable}
                   />
                 </div>
               </div>
@@ -726,7 +635,7 @@ export default function LoteEditarCard({
                     placeholder="Buscar por nombre, apellido o DNI"
                     tooltipText="Para elegir un inquilino, la persona debe existir como cliente previamente."
                     error={errors.inquilinoId ? true : false}
-                    disabled={!puedeEditarComercial}
+                    disabled={!inquilinoEditable}
                   />
                   {errors.inquilinoId && (
                     <div className="fieldError">{errors.inquilinoId}</div>

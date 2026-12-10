@@ -95,8 +95,8 @@ export const loteCreateSchema = z
       .refine((val) => val !== "" && val !== null && val !== undefined, {
         message: "Seleccioná una opción",
       })
-      .refine((val) => ["Disponible", "No Disponible", "Vendido"].includes(val), {
-        message: "Seleccioná una opción válida",
+      .refine((val) => ["Disponible", "No Disponible"].includes(val), {
+        message: "Un lote nuevo solo puede crearse Disponible o No Disponible",
       }),
     
     subestado: z

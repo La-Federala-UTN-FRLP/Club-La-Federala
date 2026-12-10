@@ -4169,6 +4169,89 @@ El equipo aprobó R-02 y R-04. Revisión del PR pendiente.
 - `docs/domain/reglas-negocio.md` (RN-001, RN-002).
 
 
+### AI-060 — Integridad del editor de lotes y de los alquileres activos; evaluación de restricciones (#396, #398, R-01, T-10)
+
+**Fecha:** 2026-12-10
+**Área:** Backend / Lotes y Alquileres / Concurrencia; Frontend / Editor de lotes
+**Herramientas:** Claude Code (Cursor) + Docker Desktop (PostgreSQL 17 descartable)
+
+#### Problema
+
+- **#396:** el editor de lotes mandaba todo el formulario al guardar (estado, precio, ocupación…) con los valores del momento de abrirlo, y `updatedLote` lo escribía sin validar contra el estado vigente. Reproducido con servicios reales: si otra operación reservaba, vendía, promocionaba o daba prioridad al lote mientras el formulario estaba abierto, corregir la descripción lo dejaba Disponible y pisaba precio y operación. El backend además aceptaba Reservado o En Promoción por API, y Vendido sin venta.
+- **#398:** los alquileres se gestionan desde `updatedLote` (ocupación). El alta leía el alquiler activo y creaba otro fuera de transacción. Reproducido: dos altas concurrentes dejaban dos alquileres ACTIVO; si el resto de la edición fallaba, el alquiler quedaba creado igual. Una finalización con datos viejos terminaba el alquiler posterior.
+
+#### Prompt / intención
+
+Completar #396 y #398 reutilizando el protocolo de D2.1/D2.2 (lote como primer bloqueo, `whereReservaOcupaLote`, liberaciones condicionadas), recuperar R-01 sin inventar reglas y evaluar restricciones de PostgreSQL (T-10) sin migraciones no aprobadas.
+
+#### Propuesta generada por IA
+
+- **R-01 recuperada** (fuentes: editor de lotes del frontend, `ESTADOS_EDITABLES_LOTE` y `ESTADOS_DERIVADOS` con los mensajes "se gestiona desde el módulo…"; AI-029, que registra que guardar Vendido exige una venta asociada; AI-038, pase a No Disponible): se asignan manualmente Disponible, No Disponible y Vendido; Reservado, En Promoción y Con Prioridad resultan de su operación. La capacidad de marcar Vendido existe solo con una venta registrada: no hay evidencia de ventas externas cargadas por el editor, y el editor ya la bloqueaba.
+- **Backend (`updatedLote`):** una transacción con el lote bloqueado (`bloquearLote`, FOR NO KEY UPDATE) decide y escribe estado, alquiler, ubicación, efectos de No Disponible y el lote. Las lecturas previas quedan solo para fallar rápido.
+  - `evaluarTransicionManualLote` (regla pura, `loteState.rules.ts`) con las operaciones vigentes leídas bajo el lock: 400 para los estados derivados; 409 para Vendido sin venta y para Disponible con venta (`whereVentaOcupaLote`, R-05), reserva vigente (`whereReservaOcupaLote`), prioridad activa o la promoción activa de un lote En Promoción, con el mensaje de la operación que corresponde usar.
+  - Control optimista localizado: `estadoEsperado`, `precioEsperado` y `alquilerActivoEsperadoId` (no se escriben; obligatorios con su cambio desde el cierre, ver Decisión adoptada) deben coincidir con los vigentes; si no, 409 sin escribir. Sin columnas de versión ni ETags.
+  - Las ediciones descriptivas no requieren operaciones adicionales y se conservan aunque el lote haya cambiado comercialmente.
+- **Frontend (`lotePayload.js`):** el editor manda solo los campos modificados respecto del lote cargado (con normalización de números, valores vacíos y cambios deshechos) y, para estado, precio y ocupación, el valor esperado. Sin cambios no llama al backend. Los mensajes de conflicto del backend se muestran tal cual.
+- **Alquileres (`sincronizarAlquiler`):** dentro de la misma transacción. Alquilado con el mismo inquilino no hace nada; con otro, finaliza el activo y crea uno nuevo (comportamiento existente); No alquilado finaliza el activo y repetirlo no tiene efectos. Con datos heredados de varios activos responde 409 sin tocarlos (corregido en el cierre: la primera versión los finalizaba). No hay reactivación ni cambio de lote de un alquiler: no existen esas capacidades.
+- **Orden de bloqueos de `updatedLote`:** lote → alquiler (y la FK de la persona) → ubicación → ventas, reservas y prioridades canceladas (No Disponible) → lote. El resto de los caminos (AI-058, AI-059) no cambia; todos toman el lote primero.
+
+#### Evaluación T-10 (sin migraciones)
+
+| Invariante | Predicado | Protección actual | Recomendación |
+|---|---|---|---|
+| Una reserva vigente por lote | `"estado" IN ('ACTIVA','ACEPTADA','CONTRAOFERTA') AND "ventaId" IS NULL` (igual a `whereReservaOcupaLote`) | Lote bloqueado + escritura condicionada (AI-037, AI-059) | Preparada; diferir hasta correr la detección sobre datos reales (#315): reservas en Contraoferta sobre lotes vendidos antes de R-04 pueden duplicar |
+| Una venta que ocupa el lote | `"estado" IN ('INICIADA','CON_BOLETO','ESCRITURADO')` (todas las bajas lógicas incluidas, como `whereVentaOcupaLote`) | Lote bloqueado + `updateMany` condicionado (bug QA 23) | Diferir: depende de confirmar que no hay reventas cargadas tras una escritura dada de baja |
+| Una prioridad activa por lote | `"estado" = 'ACTIVA'` | Índice existente `Prioridad_loteId_activa_key` | Conservar sin cambios; sigue coherente |
+| Un alquiler activo por lote | `"estado" = 'ACTIVO'` | Lote bloqueado (este cambio) | Preparada; implementar con aprobación, tras la detección (la carrera anterior pudo dejar duplicados) |
+| Una promoción activa por lote | `"activa"` (sin condiciones temporales) | Lote condicionado en `aplicarPromocion` (AI-037) y cierres bajo lock (AI-058) | Diferir: baja prioridad; las promociones heredadas sobre lotes vendidos (#315) son una por lote |
+
+Los cuatro índices nuevos se crearon y revirtieron (`BEGIN … ROLLBACK`) sobre la base descartable para validar los predicados. Consultas de detección, de solo lectura y no ejecutadas sobre datos reales:
+
+```sql
+SELECT "loteId", count(*) FROM "Reserva" WHERE "estado" IN ('ACTIVA','ACEPTADA','CONTRAOFERTA') AND "ventaId" IS NULL GROUP BY "loteId" HAVING count(*) > 1;
+SELECT "loteId", count(*) FROM "Venta" WHERE "estado" IN ('INICIADA','CON_BOLETO','ESCRITURADO') GROUP BY "loteId" HAVING count(*) > 1;
+SELECT "loteId", count(*) FROM "Alquiler" WHERE "estado" = 'ACTIVO' GROUP BY "loteId" HAVING count(*) > 1;
+SELECT "loteId", count(*) FROM "Promocion" WHERE "activa" GROUP BY "loteId" HAVING count(*) > 1;
+```
+
+Una migración seguiría el patrón de `20261113120000_prioridad_una_activa_por_lote`: abortar si la detección encuentra filas, sin corregir datos.
+
+#### Validación humana
+
+El equipo aprobó las decisiones de R-01 y T-10 y, en el cierre, conservar el rechazo del cambio de inquilino en lotes No Disponibles (ver Decisión adoptada). Revisión del PR pendiente.
+
+#### Decisión adoptada
+
+- **Habilitar un lote No Disponible:** vuelve a En Promoción si tiene una promoción activa y vigente (sin extender su fin); una activa vencida se finaliza en ese momento, aunque el job no haya corrido, y el lote vuelve a Disponible; una promoción quitada no se recupera; el precio editado después no se pisa. Implementado con `estadoAlHabilitarLote` (`promocion.service`), que reutiliza el cierre de D2.1 dentro de la transacción de `updatedLote`.
+- **Disponibilidad y ocupación son independientes:** pasar a No Disponible conserva el alquiler y el inquilino; en un lote No Disponible el existente se puede finalizar, pero no se crea uno nuevo ni se cambia de inquilino (implica finalizar y crear: 400, sin modificar el alquiler vigente ni el historial). El editor habilita finalizar y no ofrece alquilar ni cambiar de inquilino en ese caso.
+- **Alta habitual:** `POST /lotes` solo admite Disponible o No Disponible (schema y servicio, 400 antes de cualquier escritura). Los consumidores revisados son el alta del frontend (se quitó Vendido) y el modal heredado de `Layout`, que no envía estado; seeds y scripts escriben con Prisma directamente y no usan el endpoint.
+- **Restricciones T-10:** se aprueban funcionalmente dos índices únicos parciales (reservas vigentes y alquileres activos); se conserva el de prioridades y se difieren los de ventas y promociones. **La aprobación funcional no es su aplicación sobre entornos reales:** el SQL está en `Backend/migraciones-pendientes/`, fuera de `prisma/migrations` (que el CD aplica solo), con el procedimiento de activación en su README.
+- **Inconsistencias heredadas sin conciliación automática:** varios alquileres activos en un lote → 409 a cualquier cambio de ocupación, sin elegir ni finalizar ninguno.
+- **Valores esperados obligatorios** con el cambio comercial que acompañan (`estadoEsperado` con `estado`, `precioEsperado` con `precio`, `alquilerActivoEsperadoId` con `ocupacion`): omitirlo responde 400, porque no equivale a "sin alquiler" ni a "sin cambios". null es un valor (sin precio, sin alquiler activo). Así, dos altas concurrentes que vieron el lote sin alquiler no se convierten en un cambio de inquilino, y quien vio el lote sin alquiler no finaliza ni reemplaza uno creado después. El único consumidor real (el editor) ya los enviaba; el cambio de inquilino se conserva informando el alquiler vigente.
+
+#### Restricciones T-10: SQL definitivo y validación
+
+- `migraciones-pendientes/20261210120000_reserva_vigente_unica_por_lote/migration.sql`: precondición (`RAISE EXCEPTION` si algún lote tiene más de una reserva ACTIVA, ACEPTADA o CONTRAOFERTA sin venta) y `CREATE UNIQUE INDEX "Reserva_loteId_vigente_key" ON "public"."Reserva"("loteId") WHERE "estado" IN ('ACTIVA','ACEPTADA','CONTRAOFERTA') AND "ventaId" IS NULL`.
+- `migraciones-pendientes/20261210120100_alquiler_activo_unico_por_lote/migration.sql`: precondición y `CREATE UNIQUE INDEX "Alquiler_loteId_activo_key" ON "public"."Alquiler"("loteId") WHERE "estado" = 'ACTIVO'`.
+- Ninguna borra, concilia ni cambia estados. Si entra un duplicado entre la comprobación y la creación, `CREATE UNIQUE INDEX` también falla: la migración no queda a medias. La creación toma un lock SHARE sobre la tabla durante la construcción (milisegundos con el volumen esperado); conviene una ventana de baja actividad. `CONCURRENTLY` no se usa porque no admite el bloque transaccional ni la comprobación previa.
+- Validado sobre PostgreSQL 17 descartable (`restricciones.pendientes.int.test.ts`): permite historial (finalizadas y consumidas; alquileres finalizados), impide duplicados vigentes, consumir y cancelar permite una reserva nueva, finalizar permite alquilar de nuevo, la detección encuentra duplicados y la migración falla sin modificar los datos, y los servicios traducen la violación del índice a 409 sin escrituras parciales. También se aplicaron con `psql -f` y se revirtieron. `tests/unit/architecture/restricciones.pendientes.test.ts` ata el predicado de reservas a `ESTADOS_RESERVA_OCUPA_LOTE` y verifica que no estén activadas.
+
+#### Limitaciones
+
+- **Activación pendiente** de las dos restricciones: detección sobre datos reales, conciliación (#315), verificación de la versión desplegada en staging y traslado a `prisma/migrations` con un timestamp posterior a la última aplicada (ver README).
+- **Pendientes de migración de datos históricos (#315):** el alta habitual no es el procedimiento de importación. La migración deberá revisar lotes con ventas anteriores al sistema, ventas históricas incompletas, reservas anteriores, alquileres vigentes e históricos (incluidos varios activos en un mismo lote), inquilinos sin alquiler asociado (`Lote.inquilinoId` legado: ya no se escribe y los listados lo muestran si no hay alquiler activo), promociones y prioridades anteriores, y estados comerciales sin operación relacionada. No se inventan operaciones para justificar estados heredados.
+- `ModalGestionLote` (heredado, abierto con `?editLotId`) manda el lote crudo con `estado` en formato de base, que la validación rechaza; no puede sobrescribir datos y no se modificó.
+- **Fuera de alcance:** #399 (pagos y planes).
+
+#### Evidencia / archivos relacionados
+
+- `tests/integration/lotes.alquileres.integridad.int.test.ts` (54 casos en el cierre, PostgreSQL 17) y `tests/integration/restricciones.pendientes.int.test.ts` (7 casos). Antes de la corrección, 23 en rojo: los defectos reales (formulario viejo que pisa estado y precio en los cuatro casos, estados derivados y Vendido aceptados, dos altas concurrentes con dos alquileres activos, alquiler creado aunque la edición falle) y los casos de valores esperados, que todavía no existían.
+- Backend: `src/services/lote.service.ts`, `src/domain/loteState/loteState.rules.ts`, `src/services/promocion.service.ts` (`whereVentaOcupaLote`), `src/validations/lote.validation.ts`, `documents/documentacionApi.yaml`; tests unitarios de reglas y del servicio de lotes.
+- Frontend: `src/components/Cards/Lotes/lotePayload.js` (+ test), `LoteEditarCard.jsx`, `LoteCrearCard.jsx`, `src/lib/validations/loteCreate.schema.js` (+ test), `src/lib/api/lotes.update.test.js`.
+- `Backend/migraciones-pendientes/` (SQL candidato y README).
+- `docs/domain/reglas-negocio.md` (RN-006, RN-007).
+
+
 ## Plantilla para entradas nuevas
 
 Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.

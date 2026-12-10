@@ -40,14 +40,24 @@ export const baseLoteSchema = z.object({
   ).optional(),
 });
 
-// Para crear un nuevo Lote (numPartido toma 62 si no se envía)
+// Para crear un nuevo Lote (numPartido toma 62 si no se envía). El alta habitual solo admite
+// Disponible o No Disponible: los demás estados resultan de su operación (R-01, decisión aprobada).
 export const createLoteSchema = baseLoteSchema.extend({
   numPartido: baseLoteSchema.shape.numPartido.default(62),
+  estado: z.enum(['Disponible', 'No Disponible'], {
+    message: 'Un lote nuevo solo puede crearse Disponible o No Disponible: los demás estados resultan de su operación',
+  }).optional(),
 });
 
 // Para actualizar un Lote (todos los campos opcionales y sin defaults: lo no enviado no se toca)
 // El body validado debe traer al menos un campo (un {} o solo claves ajenas es un update vacío: 400).
-export const updateLoteSchema = baseLoteSchema.partial().refine(tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS);
+// Valores que el formulario vio al abrirse (#396): no se escriben; si no coinciden con los vigentes
+// (otra operación cambió el lote mientras tanto), la actualización responde 409 sin escribir nada.
+export const updateLoteSchema = baseLoteSchema.partial().extend({
+  estadoEsperado: z.enum(['Disponible', 'Reservado', 'Vendido', 'No Disponible', 'En Promoción', 'Con Prioridad']).optional(),
+  precioEsperado: numeroDelBody('El precio esperado debe ser un número').pipe(z.number().min(0, 'El precio esperado no puede ser negativo')).nullable().optional(),
+  alquilerActivoEsperadoId: idDelBody('del alquiler activo esperado').nullable().optional(),
+}).refine(tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS);
 
 // Para obtener un Lote por ID (política común de IDs de path)
 export const getLoteSchema = idParamsSchema;

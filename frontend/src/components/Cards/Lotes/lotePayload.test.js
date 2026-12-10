@@ -1,0 +1,134 @@
+// Editor de lotes (#396): el payload lleva solo los campos modificados y, para los cambios
+// comerciales, el valor que vio el formulario al abrirse.
+import { describe, expect, it } from "vitest";
+import { construirPayloadLote, controlesOcupacion, validarOcupacionAntesDeGuardar } from "./lotePayload.js";
+
+const INICIAL = {
+  tipo: "Lote Venta",
+  estado: "Disponible",
+  subestado: "No Construido",
+  numPartido: 62,
+  propietarioId: 5,
+  inquilinoId: "",
+  superficie: 450,
+  precio: "1000.00",
+  ocupacion: "NO_ALQUILADO",
+  deuda: false,
+  descripcion: "",
+  ubicacionId: "",
+  ubicacionCalle: "",
+  ubicacionNumero: "",
+  nombreEspacioComun: "",
+  capacidad: "",
+};
+
+const armar = (cambios = {}, opciones = {}) =>
+  construirPayloadLote({
+    form: { ...INICIAL, ...cambios },
+    inicial: INICIAL,
+    detalle: { ubicacion: null, alquilerActivo: null, ...opciones.detalle },
+    puedeEditarComercial: opciones.puedeEditarComercial ?? true,
+    puedeVerDeuda: opciones.puedeVerDeuda ?? true,
+    estadoEsDerivado: opciones.estadoEsDerivado ?? false,
+  });
+
+describe("construirPayloadLote", () => {
+  it("sin cambios no envía nada", () => {
+    expect(armar()).toEqual({});
+  });
+
+  it("una edición descriptiva no envía estado, precio ni ocupación", () => {
+    expect(armar({ descripcion: "Frente al lago" })).toEqual({ descripcion: "Frente al lago" });
+  });
+
+  it("un cambio deshecho antes de guardar no se envía", () => {
+    expect(armar({ precio: "1000", descripcion: "" })).toEqual({});
+  });
+
+  it("normaliza números: 1000 y '1000.00' son el mismo precio; un precio nuevo lleva el esperado", () => {
+    expect(armar({ precio: 1000 })).toEqual({});
+    expect(armar({ precio: "1200" })).toEqual({ precio: 1200, precioEsperado: 1000 });
+  });
+
+  it("vaciar el precio no lo envía (no se borra desde el editor)", () => {
+    expect(armar({ precio: "" })).toEqual({});
+  });
+
+  it("cambiar el estado envía el estado elegido y el que vio el formulario", () => {
+    expect(armar({ estado: "No Disponible" })).toEqual({ estado: "No Disponible", estadoEsperado: "Disponible" });
+  });
+
+  it("un estado derivado (Reservado, En Promoción, Con Prioridad) nunca se envía", () => {
+    expect(armar({ estado: "Reservado" }, { estadoEsDerivado: true })).toEqual({});
+  });
+
+  it("alquilar envía ocupación, inquilino y el alquiler activo que vio (ninguno)", () => {
+    expect(armar({ ocupacion: "ALQUILADO", inquilinoId: "8" })).toEqual({
+      ocupacion: "ALQUILADO", inquilinoId: 8, alquilerActivoEsperadoId: null,
+    });
+  });
+
+  it("finalizar el alquiler envía el id del alquiler activo que vio", () => {
+    const inicial = { ...INICIAL, ocupacion: "ALQUILADO", inquilinoId: 8 };
+    const payload = construirPayloadLote({
+      form: { ...inicial, ocupacion: "NO_ALQUILADO" },
+      inicial,
+      detalle: { alquilerActivo: { id: 31 } },
+      puedeEditarComercial: true,
+      puedeVerDeuda: true,
+      estadoEsDerivado: false,
+    });
+    expect(payload).toEqual({ ocupacion: "NO_ALQUILADO", alquilerActivoEsperadoId: 31 });
+  });
+
+  it("la deuda solo se envía si cambió y el rol puede verla", () => {
+    expect(armar({ deuda: true })).toEqual({ deuda: true });
+    expect(armar({ deuda: true }, { puedeVerDeuda: false })).toEqual({});
+  });
+
+  it("TECNICO: solo subestado y superficie modificados", () => {
+    expect(armar({ subestado: "Construido", superficie: "500", precio: "1" }, { puedeEditarComercial: false }))
+      .toEqual({ subestado: "Construido", superficie: 500 });
+    expect(armar({}, { puedeEditarComercial: false })).toEqual({});
+  });
+
+  it("propietario y número de partida modificados se envían como números", () => {
+    expect(armar({ propietarioId: "9", numPartido: "63" })).toEqual({ propietarioId: 9, numPartido: 63 });
+  });
+});
+
+describe("ocupación en lotes No Disponible", () => {
+  it("un lote No Disponible que ya estaba alquilado se puede guardar y pasar a No Disponible sin error", () => {
+    const form = { ocupacion: "ALQUILADO", inquilinoId: 8, estado: "No Disponible" };
+    // La ocupación no cambió: no se envía y no hay nada que validar.
+    expect(validarOcupacionAntesDeGuardar({ estado: "No Disponible", estadoEsperado: "Disponible" }, form)).toBeNull();
+  });
+
+  it("pedir un alquiler nuevo en un lote No Disponible se rechaza antes de enviar", () => {
+    const form = { ocupacion: "ALQUILADO", inquilinoId: 8, estado: "No Disponible" };
+    expect(validarOcupacionAntesDeGuardar({ ocupacion: "ALQUILADO", inquilinoId: 8 }, form)).toEqual({
+      campo: null, mensaje: "No se puede alquilar un lote en estado NO DISPONIBLE.",
+    });
+  });
+
+  it("alquilar sin inquilino marca el campo", () => {
+    expect(validarOcupacionAntesDeGuardar({ ocupacion: "ALQUILADO" }, { estado: "Disponible", inquilinoId: "" }))
+      .toMatchObject({ campo: "inquilinoId" });
+  });
+
+  it("finalizar un alquiler en un lote No Disponible está permitido", () => {
+    expect(validarOcupacionAntesDeGuardar({ ocupacion: "NO_ALQUILADO" }, { estado: "No Disponible" })).toBeNull();
+    expect(controlesOcupacion({ puedeEditarComercial: true, estado: "No Disponible", alquiladoAlAbrir: true }))
+      .toEqual({ puedeAlquilar: false, ocupacionEditable: true, inquilinoEditable: false });
+  });
+
+  it("un lote No Disponible sin alquiler no ofrece alquilar; uno disponible ofrece todo", () => {
+    expect(controlesOcupacion({ puedeEditarComercial: true, estado: "No Disponible", alquiladoAlAbrir: false }))
+      .toMatchObject({ ocupacionEditable: false });
+    expect(controlesOcupacion({ puedeEditarComercial: true, estado: "Disponible", alquiladoAlAbrir: false }))
+      .toEqual({ puedeAlquilar: true, ocupacionEditable: true, inquilinoEditable: true });
+    expect(controlesOcupacion({ puedeEditarComercial: false, estado: "Disponible", alquiladoAlAbrir: true }))
+      .toMatchObject({ ocupacionEditable: false, inquilinoEditable: false });
+  });
+});
+
