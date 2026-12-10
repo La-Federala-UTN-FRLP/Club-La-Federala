@@ -9,7 +9,12 @@ jest.mock('../../../src/services/lote.service', () => ({
 jest.mock('../../../src/domain/loteState/loteState.rules', () => ({
     assertLoteOperableFor: jest.fn(),
     assertReservaUnicaVigente: jest.fn(),
-    computeRestoreStateFromReserva: jest.fn(),
+}));
+
+// Liberación del lote al terminar la reserva (#393, R-03.1): su lógica (lock, promoción vigente,
+// escritura condicionada) se prueba contra PostgreSQL en tests/integration/promociones.cierre.int.test.ts.
+jest.mock('../../../src/services/promocion.service', () => ({
+    liberarLoteDeOperacion: jest.fn(),
 }));
 
 jest.mock('../../../src/domain/loteState/loteState.effects', () => ({
@@ -33,8 +38,8 @@ import { updateLoteState } from '../../../src/services/lote.service';
 import {
     assertLoteOperableFor,
     assertReservaUnicaVigente,
-    computeRestoreStateFromReserva,
 } from '../../../src/domain/loteState/loteState.rules';
+import { liberarLoteDeOperacion } from '../../../src/services/promocion.service';
 import { cancelPrioridadActivaOnReserva } from '../../../src/domain/loteState/loteState.effects';
 import { ESTADO_LOTE_OP } from '../../../src/domain/loteState/loteState.types';
 import {
@@ -46,7 +51,7 @@ import {
 const updateLote = updateLoteState as jest.Mock;
 const assertOperable = assertLoteOperableFor as jest.Mock;
 const assertUnica = assertReservaUnicaVigente as jest.Mock;
-const computeRestore = computeRestoreStateFromReserva as jest.Mock;
+const liberarLote = liberarLoteDeOperacion as jest.Mock;
 const cancelPrioridad = cancelPrioridadActivaOnReserva as jest.Mock;
 
 const FECHA = '2026-03-01T18:00:00.000Z';
@@ -63,7 +68,7 @@ afterEach(() => {
     updateLote.mockReset();
     assertOperable.mockReset();
     assertUnica.mockReset();
-    computeRestore.mockReset();
+    liberarLote.mockReset();
     cancelPrioridad.mockReset();
 });
 
@@ -856,11 +861,10 @@ describe('updateReserva', () => {
     test('INMOBILIARIA propia puede cancelar ACTIVA y restaura el lote', async () => {
         prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow({ estado: 'ACTIVA' }));
         stubReservaUpdateWithLoteSync({ estado: 'CANCELADA' });
-        computeRestore.mockResolvedValue('Disponible');
         await updateReserva(1, { estado: 'CANCELADA' }, buildUser('INMOBILIARIA', 5));
         expect(prismaMock.$transaction).toHaveBeenCalled();
         expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('CANCELADA');
-        expect(updateLote).toHaveBeenCalledWith(3, 'Disponible', expect.anything());
+        expect(liberarLote).toHaveBeenCalledWith(txMock, 3, { tipo: 'reserva', id: 1 });
     });
 
     test('INMOBILIARIA no puede cancelar una ACEPTADA (403) aunque la matriz lo permita a ADMIN', async () => {
@@ -886,22 +890,19 @@ describe('updateReserva', () => {
     test('ACTIVA → CANCELADA restaura el lote', async () => {
         prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow({ estado: 'ACTIVA' }));
         stubReservaUpdateWithLoteSync({ estado: 'CANCELADA' });
-        computeRestore.mockResolvedValue('Disponible');
 
         await updateReserva(1, { estado: 'CANCELADA' }, buildUser('ADMINISTRADOR'));
         expect(prismaMock.$transaction).toHaveBeenCalled();
-        expect(computeRestore).toHaveBeenCalledWith('DISPONIBLE', 3);
-        expect(updateLote).toHaveBeenCalledWith(3, 'Disponible', expect.anything());
+        expect(liberarLote).toHaveBeenCalledWith(txMock, 3, { tipo: 'reserva', id: 1 });
     });
 
     test('ACEPTADA → RECHAZADA restaura el lote', async () => {
         prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow({ estado: 'ACEPTADA' }));
         stubReservaUpdateWithLoteSync({ estado: 'RECHAZADA' });
-        computeRestore.mockResolvedValue('En Promoción');
 
         await updateReserva(1, { estado: 'RECHAZADA' }, buildUser('ADMINISTRADOR'));
         expect(prismaMock.$transaction).toHaveBeenCalled();
-        expect(updateLote).toHaveBeenCalledWith(3, 'En Promoción', expect.anything());
+        expect(liberarLote).toHaveBeenCalledWith(txMock, 3, { tipo: 'reserva', id: 1 });
     });
 
     test.each(['ACTIVA', 'ACEPTADA', 'CONTRAOFERTA'] as const)(
@@ -918,14 +919,12 @@ describe('updateReserva', () => {
                 estado: 'EXPIRADA',
                 loteEstadoAlCrear: 'DISPONIBLE',
             });
-            computeRestore.mockResolvedValue('Disponible');
 
             await updateReserva(1, { estado: 'EXPIRADA' }, buildUser('ADMINISTRADOR'));
 
             expect(prismaMock.$transaction).toHaveBeenCalled();
             expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('EXPIRADA');
-            expect(computeRestore).toHaveBeenCalledWith('DISPONIBLE', 3);
-            expect(updateLote).toHaveBeenCalledWith(3, 'Disponible', expect.anything());
+            expect(liberarLote).toHaveBeenCalledWith(txMock, 3, { tipo: 'reserva', id: 1 });
         },
     );
 
@@ -1189,7 +1188,7 @@ describe('ofertas', () => {
             estado: 'ACEPTADA',
         });
         expect(updateLote).not.toHaveBeenCalled();
-        expect(computeRestore).not.toHaveBeenCalled();
+        expect(liberarLote).not.toHaveBeenCalled();
     });
 
     test('ACEPTAR desde CONTRAOFERTA pasa a ACEPTADA sin restaurar el lote', async () => {
@@ -1210,7 +1209,7 @@ describe('ofertas', () => {
 
         expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('ACEPTADA');
         expect(updateLote).not.toHaveBeenCalled();
-        expect(computeRestore).not.toHaveBeenCalled();
+        expect(liberarLote).not.toHaveBeenCalled();
     });
 
     test('CONTRAOFERTAR desde ACTIVA no restaura el lote', async () => {
@@ -1231,7 +1230,7 @@ describe('ofertas', () => {
 
         expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('CONTRAOFERTA');
         expect(updateLote).not.toHaveBeenCalled();
-        expect(computeRestore).not.toHaveBeenCalled();
+        expect(liberarLote).not.toHaveBeenCalled();
     });
 
     test('RECHAZAR marca RECHAZADA; otro action es CONTRAOFERTA', async () => {
@@ -1277,7 +1276,6 @@ describe('ofertas', () => {
             txMock.reserva.update.mockResolvedValue(
                 buildReservaRow({ estado: 'RECHAZADA', loteEstadoAlCrear: 'DISPONIBLE' }),
             );
-            computeRestore.mockResolvedValue('Disponible');
 
             await createOfertaReserva(
                 1,
@@ -1288,12 +1286,11 @@ describe('ofertas', () => {
             expect(prismaMock.$transaction).toHaveBeenCalled();
             expect(txMock.ofertaReserva.create).toHaveBeenCalled();
             expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('RECHAZADA');
-            expect(computeRestore).toHaveBeenCalledWith('DISPONIBLE', 3);
-            expect(updateLote).toHaveBeenCalledWith(3, 'Disponible', expect.anything());
+            expect(liberarLote).toHaveBeenCalledWith(txMock, 3, { tipo: 'reserva', id: 1 });
         },
     );
 
-    test('ACEPTADA + RECHAZAR crea oferta, marca RECHAZADA y restaura el lote en la misma tx', async () => {
+    test('ACEPTADA + RECHAZAR crea oferta, marca RECHAZADA y libera el lote en la misma tx (sin usar loteEstadoAlCrear)', async () => {
         prismaMock.reserva.findUnique.mockResolvedValue(
             buildReservaRow({
                 estado: 'ACEPTADA',
@@ -1306,7 +1303,6 @@ describe('ofertas', () => {
         txMock.reserva.update.mockResolvedValue(
             buildReservaRow({ estado: 'RECHAZADA', loteEstadoAlCrear: 'EN_PROMOCION' }),
         );
-        computeRestore.mockResolvedValue('En Promoción');
 
         await createOfertaReserva(
             1,
@@ -1316,8 +1312,7 @@ describe('ofertas', () => {
 
         expect(prismaMock.$transaction).toHaveBeenCalled();
         expect(txMock.reserva.update.mock.calls[0][0].data.estado).toBe('RECHAZADA');
-        expect(computeRestore).toHaveBeenCalledWith('EN_PROMOCION', 3);
-        expect(updateLote).toHaveBeenCalledWith(3, 'En Promoción', expect.anything());
+        expect(liberarLote).toHaveBeenCalledWith(txMock, 3, { tipo: 'reserva', id: 1 });
     });
 
     test.each(['CANCELADA', 'RECHAZADA', 'EXPIRADA'] as const)(

@@ -42,7 +42,9 @@ tags:
   - name: Promociones
     description: >-
       Promociones de precio sobre un lote. La expiración por fecha de fin la ejecuta el job programado
-      de expiraciones (no hay endpoint manual).
+      de expiraciones (no hay endpoint manual). Reservar o dar prioridad no consume la promoción; al
+      terminar esa operación el lote vuelve a En Promoción solo si la promoción sigue activa y vigente.
+      Crear una venta la consume y la cierra; cancelar la venta no la reactiva.
   - name: Reservas
   - name: Ventas
   - name: Pagos
@@ -353,7 +355,13 @@ paths:
       tags: [Promociones]
       operationId: quitarPromocion
       summary: Quitar la promoción activa
-      description: Restaura el estado y el precio anteriores del lote.
+      description: >-
+        Cierra definitivamente la promoción activa (queda como historial). Si el lote está En Promoción
+        vuelve a su estado anterior; si está reservado, con prioridad, vendido o no disponible conserva
+        su estado y la reserva o prioridad no se modifica. El precio anterior se restaura solo si el
+        lote conserva el precio promocional (un precio editado después no se pisa). Al terminar una
+        reserva o prioridad posterior, el lote ya no vuelve a En Promoción. Sin promoción activa
+        responde 404.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       responses:
@@ -688,7 +696,8 @@ paths:
         los compradores (400). `inmobiliariaId` debe ser una inmobiliaria OPERATIVO: una ELIMINADO
         responde 409 "La inmobiliaria seleccionada no está disponible para operar." Si dos o más
         ventas compiten por el mismo lote, se crea una sola y las demás responden 409 sin crear
-        nada.
+        nada. Si el lote tiene una promoción activa, la venta la consume y la cierra en la misma
+        operación; el monto de la venta es el informado.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:

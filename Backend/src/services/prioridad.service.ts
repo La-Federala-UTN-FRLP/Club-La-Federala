@@ -1,7 +1,8 @@
 // src/services/prioridad.service.ts
 import prisma from '../config/prisma';
 import { EstadoLote, EstadoPrioridad, OwnerPrioridad, Prisma } from '../generated/prisma';
-import { assertLoteOperableFor, assertPrioridadUnicaActiva, computeRestoreStateFromPrioridad } from '../domain/loteState/loteState.rules';
+import { assertLoteOperableFor, assertPrioridadUnicaActiva } from '../domain/loteState/loteState.rules';
+import { liberarLoteDeOperacion } from './promocion.service';
 import { assertInmobiliariaAsignable, assertInmobiliariaOperativa } from '../utils/inmobiliaria.utils';
 import { safeErrorForLog } from '../utils/safeErrorLog';
 
@@ -49,28 +50,22 @@ function mapPrismaError(e: unknown) {
 }
 
 /**
- * Fin del ciclo de una prioridad (cancelar, finalizar, expirar): devuelve el lote al estado que tenía
- * al crearse la prioridad (EN_PROMOCION si venía de promoción; si no, DISPONIBLE), solo si sigue
- * CON_PRIORIDAD (regla segura: no pisa una reserva/venta posterior). Corre dentro de la transacción
- * de la operación que termina la prioridad, después de haberla sacado de ACTIVA.
+ * Fin del ciclo de una prioridad (cancelar, finalizar, expirar), R-03.2: libera el lote solo si sigue
+ * CON_PRIORIDAD y no hay otra prioridad ACTIVA (no pisa una operación posterior). Vuelve a
+ * EN_PROMOCION solo si hay una promoción activa y vigente; si venció o se quitó mientras tanto, a DISPONIBLE
+ * (liberarLoteDeOperacion). Corre dentro de la transacción de la operación que termina la
+ * prioridad, después de haberla sacado de ACTIVA.
  *
- * Es un único UPDATE condicionado (sin leer antes): no hay ventana entre lectura y escritura.
  * No puede pisar una prioridad nueva del mismo lote: el índice único parcial impide insertar otra
  * ACTIVA mientras esta transacción no confirme el cierre, y el alta solo marca el lote CON_PRIORIDAD
- * después de insertar su prioridad. Orden de locks en ambos caminos: prioridad → lote.
+ * después de insertar su prioridad. Orden de locks: prioridad → lote → promoción.
  */
 async function restaurarLoteTrasPrioridad(
   tx: Prisma.TransactionClient,
-  loteId: number,
-  loteEstadoAlCrear: EstadoLote,
+  prioridad: { id: number; loteId: number },
+  now: Date = new Date(),
 ): Promise<void> {
-  const estadoARestaurar = computeRestoreStateFromPrioridad(loteEstadoAlCrear);
-  // Convertir EstadoLoteOp a EstadoLote de Prisma
-  const estadoPrisma = estadoARestaurar === 'En Promoción' ? EstadoLote.EN_PROMOCION : EstadoLote.DISPONIBLE;
-  await tx.lote.updateMany({
-    where: { id: loteId, estado: EstadoLote.CON_PRIORIDAD },
-    data: { estado: estadoPrisma },
-  });
+  await liberarLoteDeOperacion(tx, prioridad.loteId, { tipo: 'prioridad', id: prioridad.id }, now);
 }
 
 /**
@@ -95,8 +90,8 @@ async function cerrarPrioridadActiva(
       throw err;
     }
 
-    // Restaurar el estado original del lote solo si está actualmente CON_PRIORIDAD (regla segura)
-    await restaurarLoteTrasPrioridad(tx, prioridad.loteId, prioridad.loteEstadoAlCrear);
+    // Liberar el lote solo si está actualmente CON_PRIORIDAD (regla segura)
+    await restaurarLoteTrasPrioridad(tx, prioridad);
 
     return tx.prioridad.findUnique({ where: { id: prioridad.id } });
   });
@@ -692,7 +687,7 @@ export async function finalizePrioridad(
 export async function expirePrioridadesVencidas(now: Date = new Date()): Promise<{ expired: number }> {
   const vencida = { estado: EstadoPrioridad.ACTIVA, fechaFin: { lt: now } };
 
-  // Candidatas (necesitamos loteId y loteEstadoAlCrear para restaurar el lote)
+  // Candidatas (necesitamos loteId para liberar el lote)
   const prioridadesVencidas = await prisma.prioridad.findMany({
     where: vencida,
     select: { id: true, loteId: true, loteEstadoAlCrear: true },
@@ -708,7 +703,7 @@ export async function expirePrioridadesVencidas(now: Date = new Date()): Promise
         });
         if (count === 0) return false;
 
-        await restaurarLoteTrasPrioridad(tx, prioridad.loteId, prioridad.loteEstadoAlCrear);
+        await restaurarLoteTrasPrioridad(tx, prioridad, now);
         return true;
       });
       if (expirada) expired++;

@@ -4014,6 +4014,82 @@ Pendiente de la revisión del PR.
 - `docs/development/setup-local.md`, `docs/development/ci-backend.md`, `docs/qa/preparacion-entorno-qa.md`
 
 
+### AI-058 — Ciclo comercial de las promociones: cierre sin pisar operaciones posteriores (#393)
+
+**Fecha:** 2026-12-10
+**Área:** Backend / Promociones / Reservas / Prioridades / Ventas / Concurrencia
+**Herramientas:** Claude Code (Cursor) + Docker Desktop (PostgreSQL 17 descartable)
+
+#### Problema
+
+El job de expiración (`expirePromotions`) y `quitarPromocion` restauraban `estadoAnterior` y `precioAnterior` del lote con un `update` incondicional. Un lote en promoción se puede reservar, vender o dar en prioridad, retirar (No Disponible) o editar de precio. Cuando la promoción vencía o se quitaba después de cualquiera de esas operaciones, el lote volvía a Disponible con el precio anterior y se pisaba la operación. El job además trabajaba sobre una lista leída antes de la transacción, así que podía cerrar una promoción que otra operación ya había cerrado y restaurar el lote de una promoción posterior. Por otro lado, al terminar una reserva o una prioridad el lote volvía a En Promoción según el estado guardado al crearla (`loteEstadoAlCrear`), aunque la promoción ya hubiera vencido o se hubiera quitado.
+
+#### Prompt / intención
+
+Resolver #393 (hallazgo A3-001, regla R-03): reproducir el defecto sobre PostgreSQL real, corregir expiración y quitar de forma atómica y protegida frente a concurrencia, e implementar las reglas R-03.1 a R-03.6 definidas por el equipo, reutilizando transacciones, locks y escrituras condicionadas, sin implementar completos #394, #395 ni #396 y sin tocar montos, autenticación ni RBAC.
+
+#### Propuesta generada por IA
+
+- **Reglas puras** (`src/domain/promocion/promocionCierre.rules.ts`):
+  - `decidirCierrePromocion`: el estado vuelve al anterior solo si el lote sigue `EN_PROMOCION`; el precio de lista vuelve solo si el lote conserva el precio promocional, en cualquier estado. Siempre cierra.
+  - `promocionVigente`: activa y (`fin` nulo o `fin > ahora`), la misma semántica del job (`fin <= ahora` vence).
+  - `estadoLoteAlLiberar`: `EN_PROMOCION` si hay promoción vigente; si no, `DISPONIBLE`.
+- **Cierre común** (`promocion.service`): todos los caminos bloquean la fila del lote con `SELECT … FOR UPDATE`, releen las promociones bajo el lock y escriben con `updateMany` condicionados (`activa: true` en la promoción; estado y precio leídos en el lote).
+  - `cerrarPromocion`: expiración (`expirePromocionesVencidas`, usada por el job) y quitar. Una promoción que ya no está activa no se toca.
+  - `cerrarPromocionesActivasDelLote`: crear venta (consumo, R-03.3), dentro de la transacción de la venta y después de marcar el lote VENDIDO.
+  - `liberarLoteDeVentaCancelada`: cancelar venta (R-03.4). Solo corre si esa transacción pasó la venta a CANCELADA (la fila de la venta se bloquea y se relee) y solo actúa si la venta sigue siendo la dueña del lote: lote VENDIDO y ninguna otra venta en curso o escriturada. Entonces lo pasa a Disponible y cierra una promoción heredada activa. Reintentar la cancelación o cancelar una venta anterior no libera el lote ni cierra la promoción de una operación posterior.
+  - `liberarLoteDeOperacion`: fin de reserva y fin de prioridad (R-03.1, R-03.2). Solo actúa si la operación que termina sigue siendo la dueña del estado del lote: lote `RESERVADO`/`CON_PRIORIDAD` y ninguna otra reserva vigente (ACTIVA, ACEPTADA, CONTRAOFERTA) u otra prioridad ACTIVA. Si es la dueña, cierra en el momento una promoción activa vencida que el job todavía no procesó y deja el lote `EN_PROMOCION` o `DISPONIBLE` según haya promoción vigente.
+  - El lote se bloquea con `FOR NO KEY UPDATE`: la misma fuerza que el `UPDATE` que reemplaza (no cambia claves), así no choca con los `KEY SHARE` que toman las FK de otras tablas al insertar.
+- **Reservas** (#394, parcial y justificado): `restoreLoteAfterReservaEnd` deja de escribir el lote sin condición y deja de usar `loteEstadoAlCrear`; ahora solo libera un lote que sigue `RESERVADO`. Se eliminan `computeRestoreStateFromReserva` y `computeRestoreStateFromPrioridad`, que restauraban En Promoción desde el estado guardado.
+- **Ventas** (#395, protección mínima): la cancelación pasa venta, lote y promoción heredada a una sola transacción, con los efectos sobre el lote condicionados a la transición real y a que la venta sea la dueña del lote (ver `liberarLoteDeVentaCancelada`). Sin esa guarda, `cerrarPromocionesActivasDelLote` habría cerrado la promoción de una operación posterior al reintentar la cancelación: defecto introducido por la primera versión de este cambio y corregido antes del commit. Liberar el lote al reintentar la cancelación era un defecto previo (#395), cubierto por la misma guarda.
+- **Orden de locks** (contrastado con los servicios relacionados):
+
+  | Camino | Orden |
+  |---|---|
+  | aplicar promoción | lote → promoción (insert) |
+  | expirar / quitar | lote → promoción |
+  | crear reserva | lote → reserva (insert) → prioridad (cancelar la activa) |
+  | crear venta | lote → promoción → venta (insert) → prioridad → reserva |
+  | fin de reserva | reserva → lote → promoción |
+  | fin de prioridad | prioridad → lote → promoción |
+  | cancelar venta | venta → lote → promoción |
+
+  La promoción solo se bloquea con el lote ya tomado, y ningún camino toma la promoción antes que otra fila; ningún camino toma el lote antes que una venta existente. Por eso los caminos nuevos (venta → lote y la promoción al final) no forman ciclos. Los cruces lote → prioridad/reserva (crear reserva, crear venta) contra prioridad/reserva → lote (fin de prioridad y de reserva) existían antes con el mismo orden y no los introduce este cambio; ante un cruce, PostgreSQL aborta una de las transacciones (error de deadlock) sin dejar estados a medias.
+- **Frontend:** "Ver/Quitar promoción" se habilita también en lotes reservados o con prioridad que tienen una promoción activa (dato `promocionActiva` que ya trae el listado). La tarjeta distingue "cargando" de "sin promoción activa" y el texto de confirmación aclara que la reserva o prioridad no se modifica.
+- **Sin migraciones ni índices.**
+
+#### Validación humana
+
+Reglas R-03.1 a R-03.6 e invariante económico definidos por el equipo. La primera propuesta (promoción vencida pendiente mientras el lote tuviera una operación posterior y 409 al quitar) se descartó por esa definición. Revisión del PR pendiente.
+
+#### Decisión adoptada
+
+- Reservar o dar prioridad no consume ni congela la promoción. Al terminar, En Promoción solo con promoción activa y vigente; si no, Disponible con precio de lista.
+- Vender consume y cierra la promoción en la misma transacción; queda como historial.
+- Cancelar una venta no reactiva la promoción.
+- Expirar y quitar cierran siempre y definitivamente; reservados, con prioridad, vendidos y no disponibles conservan su estado. Quitar se permite con reserva o prioridad, sin 409.
+- Cerrar una promoción puede restaurar el precio de lista, pero nunca modifica montos registrados (venta, seña, ofertas, planes, cuotas).
+
+#### Limitaciones
+
+- **Día de fin (R-06, #348):** no se decidió si el día de fin está incluido; se reutiliza la semántica del job (`fin <= ahora` vence).
+- **Fuera de alcance, registrado:**
+  - #394: la reactivación de una reserva a ACTIVA sigue escribiendo Reservado sin condición.
+  - #395: la cancelación de venta sigue pasando el lote a Disponible sin condición.
+  - #396: el editor genérico de lotes sigue permitiendo cambiar estado y precio libremente (por ejemplo, poner En Promoción sin promoción).
+- **Pendiente de conciliación previa a producción (#315):** promociones activas sobre lotes vendidos antes de este cambio, cuando vender no consumía la promoción. Las que tienen fecha de fin se cierran al vencer; cualquiera se cierra al quitarla o al cancelar la venta. Las que no tienen fecha de fin quedan activas mientras la venta siga vigente. Este PR no ejecuta conciliación, no crea migraciones de datos ni toca bases remotas. Consulta de detección, de solo lectura y no ejecutada: `SELECT p."id", p."loteId", p."fin" FROM "Promocion" p JOIN "Lote" l ON l."id" = p."loteId" WHERE p."activa" AND l."estado" = 'VENDIDO' ORDER BY (p."fin" IS NULL) DESC, p."id";`
+- **Venta y expiración en paralelo:** si la expiración gana el lock, la venta ve el lote en un estado distinto del validado y responde 409 ("Volvé a intentarlo"), el comportamiento previo ante cambios concurrentes.
+
+#### Evidencia / archivos relacionados
+
+- Antes de la primera corrección, `tests/integration/promociones.cierre.int.test.ts` tenía 9 de 15 casos en rojo. Con las reglas definitivas, 43 casos sobre PostgreSQL 17: reservas, prioridades, ventas, expiración y finalización; operaciones anteriores contra posteriores (reintento de cancelación de venta con promoción o venta posterior, venta anterior en curso, fin tardío de una reserva anterior; 5 de ellos en rojo antes de la guarda); y concurrencia real sin sleeps (expiración contra reserva y contra venta, quitar contra venta, fin de reserva o de prioridad mientras la promoción expira, cancelación de venta mientras la promoción expira, cancelaciones simultáneas, reintentos del job, edición de precio, promoción posterior).
+- Frontend: `TablaLotes.promocion.test.jsx` y `PromocionCard.test.jsx` (Vitest + Testing Library), verificados también desactivando cada cambio.
+- `Backend/src/domain/promocion/promocionCierre.rules.ts`, `Backend/src/services/promocion.service.ts`, `Backend/src/services/reserva.service.ts`, `Backend/src/services/prioridad.service.ts`, `Backend/src/services/venta.service.ts`, `Backend/src/domain/loteState/loteState.rules.ts`, `Backend/src/jobs/expirePromotions.ts`
+- `Backend/tests/unit/domain/promocionCierre.rules.test.ts`, `Backend/tests/integration/promociones.cierre.int.test.ts` y los tests de reservas, prioridades y ventas adaptados
+- `frontend/src/components/Table/TablaLotes/TablaLotes.jsx`, `frontend/src/components/Cards/Lotes/PromocionCard.jsx` y sus tests
+- `Backend/documents/documentacionApi.yaml`, `docs/domain/reglas-negocio.md` (RN-005)
+
+
 ## Plantilla para entradas nuevas
 
 Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.

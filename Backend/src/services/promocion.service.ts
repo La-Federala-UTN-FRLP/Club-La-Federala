@@ -1,8 +1,8 @@
 // src/services/promocion.service.ts
 import prisma from '../config/prisma';
-import { EstadoLote, Prisma } from '../generated/prisma';
-import { updateLoteState } from './lote.service';
-import { ESTADO_LOTE_OP } from '../domain/loteState/loteState.types';
+import { EstadoLote, EstadoPrioridad, EstadoReserva, EstadoVenta, Prisma } from '../generated/prisma';
+import { decidirCierrePromocion, estadoLoteAlLiberar, promocionVigente } from '../domain/promocion/promocionCierre.rules';
+import { safeErrorForLog } from '../utils/safeErrorLog';
 
 // ==============================
 // Aplicar promoción a un lote
@@ -105,8 +105,195 @@ export async function aplicarPromocion(
 }
 
 // ==============================
+// Cierre de promociones (#393, RN-005 / R-03)
+// ==============================
+// Orden de locks: cada camino escribe primero la fila de su operación (reserva, prioridad, venta) o
+// el lote, después el lote y por último la promoción. El lote se bloquea con FOR NO KEY UPDATE, la
+// misma fuerza que toma un UPDATE que no cambia claves: serializa con las escrituras del lote igual
+// que antes, sin chocar con los KEY SHARE de las FK de otras tablas (reserva, venta, pagos…).
+
+type LoteBloqueado = { estado: EstadoLote; precio: Prisma.Decimal | null };
+
+async function bloquearLote(tx: Prisma.TransactionClient, loteId: number): Promise<LoteBloqueado | null> {
+  const [lote] = await tx.$queryRaw<LoteBloqueado[]>`
+    SELECT "estado", "precio" FROM "Lote" WHERE "id" = ${loteId} FOR NO KEY UPDATE`;
+  return lote ?? null;
+}
+
+/**
+ * Cierra una promoción dentro de una transacción que ya bloqueó el lote: la marca inactiva
+ * (condicionado a que siga activa) y restaura sobre el lote lo que decidirCierrePromocion indique,
+ * con una escritura condicionada a los valores leídos bajo el lock. Devuelve el lote resultante, o
+ * null si la promoción ya estaba cerrada (otra operación ganó la carrera: no se toca nada).
+ */
+async function cerrarPromocionBloqueada(
+  tx: Prisma.TransactionClient,
+  loteId: number,
+  lote: LoteBloqueado,
+  promocion: { id: number; estadoAnterior: EstadoLote; precioAnterior: Prisma.Decimal; precioPromocional: Prisma.Decimal },
+): Promise<LoteBloqueado | null> {
+  const cerrada = await tx.promocion.updateMany({
+    where: { id: promocion.id, activa: true },
+    data: { activa: false },
+  });
+  if (cerrada.count !== 1) return null;
+
+  const loteData = decidirCierrePromocion(lote, promocion);
+  if (Object.keys(loteData).length === 0) return lote;
+
+  const restaurado = await tx.lote.updateMany({
+    where: { id: loteId, estado: lote.estado, precio: lote.precio },
+    data: loteData,
+  });
+  // Con la fila bloqueada no debería ocurrir; si ocurre, se revierte también el cierre.
+  if (restaurado.count !== 1) throw new Error(`El lote ${loteId} cambió durante el cierre de la promoción ${promocion.id}`);
+  return { estado: loteData.estado ?? lote.estado, precio: loteData.precio ?? lote.precio };
+}
+
+/** Cierra todas las promociones activas de un lote ya bloqueado. Devuelve cuántas cerró. */
+async function cerrarActivasConLoteBloqueado(tx: Prisma.TransactionClient, loteId: number, lote: LoteBloqueado): Promise<number> {
+  const activas = await tx.promocion.findMany({ where: { loteId, activa: true }, orderBy: { id: 'asc' } });
+  let cerradas = 0;
+  for (const promocion of activas) {
+    const resultado = await cerrarPromocionBloqueada(tx, loteId, lote, promocion);
+    if (resultado) {
+      lote = resultado;
+      cerradas++;
+    }
+  }
+  return cerradas;
+}
+
+/**
+ * Consumo de la promoción al vender (R-03.3): cierra las promociones activas del lote dentro de la
+ * transacción de createVenta, después de que esa transacción marcó el lote VENDIDO (orden
+ * lote → promoción). La venta es dueña del lote en ese momento. Devuelve cuántas cerró.
+ */
+export async function cerrarPromocionesActivasDelLote(tx: Prisma.TransactionClient, loteId: number): Promise<number> {
+  const lote = await bloquearLote(tx, loteId);
+  if (!lote) return 0;
+  return cerrarActivasConLoteBloqueado(tx, loteId, lote);
+}
+
+/**
+ * Efectos sobre el lote de cancelar una venta (R-03.4), dentro de la transacción de la cancelación
+ * y solo si esa transacción fue la que pasó la venta a CANCELADA. Bajo el lock del lote, actúa solo
+ * si la venta sigue siendo la dueña del lote: el lote está VENDIDO y no hay otra venta en curso o
+ * escriturada sobre él. En ese caso lo pasa a DISPONIBLE y cierra una promoción heredada que siguiera
+ * activa (datos anteriores a #393), restaurando el precio de lista si conservaba el promocional.
+ * Si no, no toca nada: una cancelación anterior no libera el lote ni cierra la promoción de una
+ * operación posterior. Devuelve si liberó el lote.
+ */
+export async function liberarLoteDeVentaCancelada(tx: Prisma.TransactionClient, loteId: number, ventaId: number): Promise<boolean> {
+  const lote = await bloquearLote(tx, loteId);
+  if (!lote || lote.estado !== EstadoLote.VENDIDO) return false;
+  const otraVenta = await tx.venta.count({
+    where: { loteId, id: { not: ventaId }, estado: { in: [EstadoVenta.INICIADA, EstadoVenta.CON_BOLETO, EstadoVenta.ESCRITURADO] } },
+  });
+  if (otraVenta > 0) return false;
+
+  await tx.lote.updateMany({ where: { id: loteId, estado: EstadoLote.VENDIDO }, data: { estado: EstadoLote.DISPONIBLE } });
+  await cerrarActivasConLoteBloqueado(tx, loteId, { ...lote, estado: EstadoLote.DISPONIBLE });
+  return true;
+}
+
+export type OperacionQueLiberaLote = { tipo: 'reserva' | 'prioridad'; id: number };
+
+const RESERVA_OCUPA_LOTE = [EstadoReserva.ACTIVA, EstadoReserva.ACEPTADA, EstadoReserva.CONTRAOFERTA];
+
+/**
+ * Libera el lote al terminar una reserva o una prioridad (R-03.1, R-03.2), dentro de la transacción
+ * que la termina y después de haberla sacado de su estado vigente. Bajo el lock del lote, actúa solo
+ * si la operación que termina sigue siendo la dueña del estado del lote:
+ * - el lote está RESERVADO (reserva) o CON_PRIORIDAD (prioridad), y
+ * - no hay otra reserva vigente (ACTIVA, ACEPTADA, CONTRAOFERTA) u otra prioridad ACTIVA del lote.
+ * Si no, no toca nada: el fin tardío de una operación anterior no libera el lote, no cierra
+ * promociones ni cambia precios de una operación posterior. Si es la dueña:
+ * - una promoción activa ya vencida (el job todavía no la procesó) se cierra acá, definitivamente;
+ * - el lote pasa a EN_PROMOCION si queda una promoción activa y vigente; si no, a DISPONIBLE.
+ * No depende del estado del lote al crear la operación: nunca restaura una promoción que ya no existe.
+ */
+export async function liberarLoteDeOperacion(
+  tx: Prisma.TransactionClient,
+  loteId: number,
+  operacion: OperacionQueLiberaLote,
+  now: Date = new Date(),
+): Promise<void> {
+  const estadoEsperado = operacion.tipo === 'reserva' ? EstadoLote.RESERVADO : EstadoLote.CON_PRIORIDAD;
+  let lote = await bloquearLote(tx, loteId);
+  if (!lote || lote.estado !== estadoEsperado) return;
+
+  const otra = operacion.tipo === 'reserva'
+    ? await tx.reserva.count({ where: { loteId, id: { not: operacion.id }, estado: { in: RESERVA_OCUPA_LOTE } } })
+    : await tx.prioridad.count({ where: { loteId, id: { not: operacion.id }, estado: EstadoPrioridad.ACTIVA } });
+  if (otra > 0) return;
+
+  const activas = await tx.promocion.findMany({ where: { loteId, activa: true }, orderBy: { id: 'asc' } });
+  let hayVigente = false;
+  for (const promocion of activas) {
+    if (promocionVigente(promocion, now)) {
+      hayVigente = true;
+      continue;
+    }
+    const resultado = await cerrarPromocionBloqueada(tx, loteId, lote, promocion);
+    if (resultado) lote = resultado;
+  }
+
+  await tx.lote.updateMany({
+    where: { id: loteId, estado: estadoEsperado },
+    data: { estado: estadoLoteAlLiberar(hayVigente) },
+  });
+}
+
+export type ResultadoCierrePromocion = 'cerrada' | 'ya_cerrada';
+
+/**
+ * Cierra una promoción por expiración o finalización manual (R-03.5, R-03.6), en su propia
+ * transacción. Bloquea el lote y recién entonces relee la promoción: si ya no está activa (otra
+ * expiración, un quitar o una venta ganó la carrera), no se toca nada. Así una promoción vieja nunca
+ * restaura el lote de una posterior y repetir el cierre no tiene efectos.
+ */
+async function cerrarPromocion(promocionId: number, loteId: number): Promise<ResultadoCierrePromocion> {
+  return prisma.$transaction(async (tx) => {
+    const lote = await bloquearLote(tx, loteId);
+    const promocion = await tx.promocion.findUnique({ where: { id: promocionId } });
+    if (!lote || !promocion || !promocion.activa || promocion.loteId !== loteId) return 'ya_cerrada';
+    const resultado = await cerrarPromocionBloqueada(tx, loteId, lote, promocion);
+    return resultado ? 'cerrada' : 'ya_cerrada';
+  });
+}
+
+/**
+ * Expira las promociones activas con fin vencido (la usa el job de expiraciones). Cada una se cierra
+ * en su propia transacción, definitivamente, cualquiera sea el estado del lote; una que falla no
+ * frena a las demás y se reintenta en la próxima corrida.
+ */
+export async function expirePromocionesVencidas(now: Date = new Date()): Promise<{ expired: number }> {
+  const vencidas = await prisma.promocion.findMany({
+    where: { activa: true, fin: { not: null, lte: now } },
+    select: { id: true, loteId: true },
+    orderBy: { id: 'asc' },
+  });
+
+  let expired = 0;
+  for (const promocion of vencidas) {
+    try {
+      if ((await cerrarPromocion(promocion.id, promocion.loteId)) === 'cerrada') expired++;
+    } catch (error) {
+      console.error(`[expirePromotions] Error al expirar promoción ${promocion.id}:`, safeErrorForLog(error));
+    }
+  }
+  return { expired };
+}
+
+// ==============================
 // Quitar promoción de un lote
 // ==============================
+/**
+ * Finalización manual (R-03.6): permitida aunque el lote esté reservado o con prioridad. No cancela
+ * esas operaciones ni cambia su estado; al terminar, el lote no vuelve a EN_PROMOCION porque la
+ * promoción ya no está activa.
+ */
 export async function quitarPromocion(loteId: number) {
   // Buscar promoción activa del lote
   const promocion = await prisma.promocion.findFirst({
@@ -122,29 +309,14 @@ export async function quitarPromocion(loteId: number) {
     throw err;
   }
 
-  // Ejecutar en transacción
-  const resultado = await prisma.$transaction(async (tx) => {
-    // Revertir lote: estado y precio anteriores
-    await tx.lote.update({
-      where: { id: loteId },
-      data: {
-        estado: promocion.estadoAnterior,
-        precio: promocion.precioAnterior,
-      },
-    });
+  if ((await cerrarPromocion(promocion.id, loteId)) === 'ya_cerrada') {
+    // Otra operación la cerró entre la búsqueda y el cierre: mismo 404 que si no existiera.
+    const err: any = new Error('No existe una promoción activa para este lote');
+    err.statusCode = 404;
+    throw err;
+  }
 
-    // Marcar promoción como inactiva
-    await tx.promocion.update({
-      where: { id: promocion.id },
-      data: {
-        activa: false,
-      },
-    });
-
-    return promocion;
-  });
-
-  return resultado;
+  return promocion;
 }
 
 // ==============================

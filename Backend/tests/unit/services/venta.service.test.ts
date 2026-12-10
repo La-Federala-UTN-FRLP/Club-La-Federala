@@ -9,12 +9,24 @@ import {
 } from '../../../src/services/venta.service';
 import prisma from '../../../src/config/prisma';
 import type { PostVentaRequest } from '../../../src/types/interfacesCCLF';
+import { cerrarPromocionesActivasDelLote, liberarLoteDeVentaCancelada } from '../../../src/services/promocion.service';
+
+// Cierre de promociones del lote (#393, R-03.3/R-03.4): su lógica (lock, restauración del precio)
+// se prueba contra PostgreSQL en tests/integration/promociones.cierre.int.test.ts.
+jest.mock('../../../src/services/promocion.service', () => ({
+    cerrarPromocionesActivasDelLote: jest.fn(async () => 0),
+    liberarLoteDeVentaCancelada: jest.fn(async () => true),
+}));
+const cerrarPromociones = cerrarPromocionesActivasDelLote as jest.Mock;
+const liberarLoteVenta = liberarLoteDeVentaCancelada as jest.Mock;
 
 const mockTx = {
-    venta: { create: jest.fn() },
+    venta: { create: jest.fn(), update: jest.fn() },
     lote: { update: jest.fn(), updateMany: jest.fn() },
     prioridad: { updateMany: jest.fn() },
     reserva: { update: jest.fn() },
+    // Cancelación: estado de la venta leído con la fila bloqueada (SELECT … FOR NO KEY UPDATE).
+    $queryRaw: jest.fn(),
 };
 
 beforeEach(() => {
@@ -432,6 +444,27 @@ describe('createVenta', () => {
         expect(mockTx.reserva.update).not.toHaveBeenCalled();
     });
 
+    test('R-03.3: consume las promociones activas del lote en la misma transacción, después de marcarlo VENDIDO', async () => {
+        setupBaseMocks({ estado: 'EN_PROMOCION' });
+
+        await createVenta(baseVentaRequest());
+
+        expect(cerrarPromociones).toHaveBeenCalledWith(mockTx, 10);
+        const orden = (fn: jest.Mock) => fn.mock.invocationCallOrder[0];
+        expect(orden(mockTx.lote.updateMany)).toBeLessThan(orden(cerrarPromociones));
+        expect(orden(cerrarPromociones)).toBeLessThan(orden(mockTx.venta.create));
+        // El monto de la venta es el informado: el cierre no lo recalcula.
+        expect(mockTx.venta.create.mock.calls[0][0].data.monto).toBe(baseVentaRequest().monto);
+    });
+
+    test('si el lote ya no está en el estado leído (409), no consume la promoción', async () => {
+        setupBaseMocks({ estado: 'EN_PROMOCION' });
+        mockTx.lote.updateMany.mockResolvedValue({ count: 0 });
+
+        await expectStatus(() => createVenta(baseVentaRequest()), 409);
+        expect(cerrarPromociones).not.toHaveBeenCalled();
+    });
+
     test('bug QA 23: el lote se marca VENDIDO, condicionado al estado leído, antes de crear la venta', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
@@ -661,12 +694,48 @@ describe('updateVenta — allowlist de campos escribibles', () => {
             fechaCancelacion: new Date('2026-03-01'),
             motivoCancelacion: 'Cliente desistió',
         });
+        mockTx.$queryRaw.mockResolvedValue([{ estado: 'CON_BOLETO' }]);
 
         await updateVenta(1, { estado: 'CANCELADA' } as any);
 
-        expect((prisma.venta.update as jest.Mock).mock.calls[0][0].data).toEqual({ estado: 'CANCELADA' });
-        // La cancelación libera el lote (efecto existente del lifecycle)
-        expect(prisma.lote.update).toHaveBeenCalledWith({ where: { id: 10 }, data: { estado: 'DISPONIBLE' } });
+        // Venta, lote y promoción heredada cambian en una sola transacción.
+        expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(mockTx.venta.update.mock.calls[0][0].data).toEqual({ estado: 'CANCELADA' });
+        expect(prisma.venta.update).not.toHaveBeenCalled();
+        // La cancelación libera el lote (efecto existente del lifecycle) y, R-03.4, cierra una
+        // promoción heredada sin reactivarla: ambos en liberarLoteDeVentaCancelada, con la venta bloqueada antes.
+        expect(liberarLoteVenta).toHaveBeenCalledWith(mockTx, 10, 1);
+        expect(mockTx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(liberarLoteVenta.mock.invocationCallOrder[0]);
+    });
+
+    test('reintentar la cancelación de una venta ya CANCELADA no vuelve a tocar el lote ni promociones', async () => {
+        (prisma.venta.findUnique as jest.Mock).mockResolvedValue({
+            ...ventaActual,
+            estado: 'CANCELADA',
+            fechaCancelacion: new Date('2026-03-01'),
+            motivoCancelacion: 'Cliente desistió',
+        });
+        mockTx.$queryRaw.mockResolvedValue([{ estado: 'CANCELADA' }]);
+
+        await updateVenta(1, { estado: 'CANCELADA' } as any);
+
+        expect(liberarLoteVenta).not.toHaveBeenCalled();
+        expect(cerrarPromociones).not.toHaveBeenCalled();
+    });
+
+    test('dos cancelaciones simultáneas: la que lee la venta ya CANCELADA bajo el lock no repite efectos', async () => {
+        // La lectura previa (sin lock) la vio CON_BOLETO; bajo el lock, la otra cancelación ya confirmó.
+        (prisma.venta.findUnique as jest.Mock).mockResolvedValue({
+            ...ventaActual,
+            estado: 'CON_BOLETO',
+            fechaCancelacion: new Date('2026-03-01'),
+            motivoCancelacion: 'Cliente desistió',
+        });
+        mockTx.$queryRaw.mockResolvedValue([{ estado: 'CANCELADA' }]);
+
+        await updateVenta(1, { estado: 'CANCELADA' } as any);
+
+        expect(liberarLoteVenta).not.toHaveBeenCalled();
     });
 
     test('CANCELADA sin motivo en payload ni en DB: 400 sin update', async () => {

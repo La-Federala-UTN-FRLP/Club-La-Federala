@@ -4,7 +4,8 @@ import { EstadoLote, EstadoReserva, EstadoPrioridad, OwnerPrioridad, EstadoOpera
 import { updateLoteState } from './lote.service';
 import { assertInmobiliariaAsignable } from '../utils/inmobiliaria.utils';
 import { ESTADO_LOTE_OP } from '../domain/loteState/loteState.types';
-import { assertLoteOperableFor, assertReservaUnicaVigente, computeRestoreStateFromReserva } from '../domain/loteState/loteState.rules';
+import { assertLoteOperableFor, assertReservaUnicaVigente } from '../domain/loteState/loteState.rules';
+import { liberarLoteDeOperacion } from './promocion.service';
 import { cancelPrioridadActivaOnReserva } from '../domain/loteState/loteState.effects';
 import {
   canTransitionReserva,
@@ -73,15 +74,18 @@ function requireInmobiliariaContext(user?: ReservaActor): number | undefined {
   return user.inmobiliariaId;
 }
 
+/**
+ * Fin de una reserva (cancelada, rechazada, expirada), R-03.1: libera el lote solo si sigue
+ * RESERVADO y no hay otra reserva vigente, así una reserva que termina no pisa una venta u otra
+ * operación posterior. Vuelve a EN_PROMOCION solo si hay una promoción activa y vigente; si venció
+ * o se quitó mientras tanto, a DISPONIBLE (liberarLoteDeOperacion). No usa loteEstadoAlCrear: nunca
+ * restaura una promoción que ya no existe. Orden de locks: reserva → lote → promoción.
+ */
 async function restoreLoteAfterReservaEnd(
-  snapshot: { loteId: number; loteEstadoAlCrear: EstadoLote },
+  reserva: { id: number; loteId: number },
   tx: Prisma.TransactionClient,
 ): Promise<void> {
-  const estadoARestaurar = await computeRestoreStateFromReserva(
-    snapshot.loteEstadoAlCrear,
-    snapshot.loteId,
-  );
-  await updateLoteState(snapshot.loteId, estadoARestaurar, tx);
+  await liberarLoteDeOperacion(tx, reserva.loteId, { tipo: 'reserva', id: reserva.id });
 }
 
 function assertReservaOwnership(
@@ -330,7 +334,8 @@ export async function createReserva(
       await assertInmobiliariaAsignable(inmobiliariaIdFinal);
     }
 
-    // Guardar el estado original del lote antes de crear la reserva (para restaurarlo al finalizar)
+    // Estado del lote al crear la reserva (registro histórico). Al finalizar, el lote no se restaura
+    // desde este valor sino según la promoción vigente en ese momento (liberarLoteDeOperacion, #393).
     const estadoOriginalLote = lote.estado;
 
     const result = await prisma.$transaction(async (tx) => {
@@ -656,13 +661,7 @@ export async function updateReserva(
           body.estado === EstadoReserva.RECHAZADA ||
           body.estado === EstadoReserva.EXPIRADA
         ) {
-          await restoreLoteAfterReservaEnd(
-            {
-              loteId: updated.loteId,
-              loteEstadoAlCrear: reservaActual.loteEstadoAlCrear,
-            },
-            tx,
-          );
+          await restoreLoteAfterReservaEnd(updated, tx);
         } else if (body.estado === EstadoReserva.ACTIVA) {
           await updateLoteState(updated.loteId, ESTADO_LOTE_OP.RESERVADO, tx);
         }
@@ -987,13 +986,7 @@ export async function createOfertaReserva(reservaId: number, data: any, user: an
     });
 
     if (action === 'RECHAZAR') {
-      await restoreLoteAfterReservaEnd(
-        {
-          loteId: reserva.loteId,
-          loteEstadoAlCrear: reserva.loteEstadoAlCrear,
-        },
-        tx,
-      );
+      await restoreLoteAfterReservaEnd(reserva, tx);
     }
 
     return { oferta, reserva: reservaUpdated };

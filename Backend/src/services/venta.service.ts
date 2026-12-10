@@ -1,9 +1,8 @@
 import prisma from '../config/prisma';
 import { Venta, EstadoReserva, EstadoPrioridad, EstadoLote, EstadoOperativo, EstadoVenta, Prisma } from '../generated/prisma';
 import { PostVentaRequest, PutVentaRequest } from '../types/interfacesCCLF';
-import { updateLoteState } from './lote.service';
-import { ESTADO_LOTE_OP } from '../domain/loteState/loteState.types';
 import { assertLoteOperableFor } from '../domain/loteState/loteState.rules';
+import { cerrarPromocionesActivasDelLote, liberarLoteDeVentaCancelada } from './promocion.service';
 import { 
     assertTransicionEstadoValida, 
     assertCamposObligatoriosPorEstado,
@@ -300,6 +299,12 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
             throw error;
         }
 
+        // R-03.3: vender consume la promoción del lote y la cierra definitivamente, en esta misma
+        // transacción (después de escribir el lote: orden lote → promoción). Queda como historial; el
+        // lote conserva VENDIDO y vuelve al precio de lista si tenía el promocional. El monto de la
+        // venta es el informado: no se recalcula.
+        await cerrarPromocionesActivasDelLote(tx, data.loteId);
+
         const venta = await tx.venta.create({
             data: {
                 loteId: data.loteId,
@@ -462,16 +467,34 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
             prismaUpdateData.compradorId = compradoresPayload[0].personaId; // legacy sync
         }
 
+        if (updateData.estado === 'CANCELADA') {
+            // Cancelación → lote a DISPONIBLE. R-03.4: cancelar no reactiva la promoción, aunque no
+            // haya llegado a su fin original; una promoción heredada que siguiera activa (datos
+            // anteriores a #393) se cierra en la misma transacción.
+            // Protección mínima (#393/#395): la fila de la venta se bloquea y los efectos sobre el lote
+            // ocurren solo si esta transacción la pasa a CANCELADA. Reintentar la cancelación de una
+            // venta ya cancelada (o dos cancelaciones simultáneas) no libera el lote ni cierra la
+            // promoción de una operación posterior. Orden de locks: venta → lote → promoción.
+            return prisma.$transaction(async (tx) => {
+                const [estadoBloqueado] = await tx.$queryRaw<Array<{ estado: EstadoVenta }>>`
+                    SELECT "estado" FROM "Venta" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+                const updatedVenta = await tx.venta.update({
+                    where: { id },
+                    data: prismaUpdateData,
+                    include: VENTA_INCLUDE,
+                });
+                if (estadoBloqueado && estadoBloqueado.estado !== EstadoVenta.CANCELADA) {
+                    await liberarLoteDeVentaCancelada(tx, ventaActual.loteId, id);
+                }
+                return updatedVenta;
+            });
+        }
+
         const updatedVenta = await prisma.venta.update({
             where: { id }, 
             data: prismaUpdateData,
             include: VENTA_INCLUDE,
         });
-
-        // Cancelación → restaurar lote a DISPONIBLE
-        if (updateData.estado === 'CANCELADA') {
-            await updateLoteState(ventaActual.loteId, ESTADO_LOTE_OP.DISPONIBLE);
-        }
 
         return updatedVenta;
     } catch (e: any) {

@@ -7,14 +7,17 @@
 //
 // La concurrencia se modela de forma determinista con el resultado del update condicionado
 // (count 1 = ganó, count 0 = otra transición ya cerró la prioridad); sin sleeps ni timers.
-// El lote se restaura con un único UPDATE condicionado a CON_PRIORIDAD (sin leer antes); el mock lo
-// emula sobre un estado "persistido". Las carreras contra una base real (índice único parcial,
-// alta vs cierre): tests/integration/prioridades.concurrencia.int.test.ts.
+// El lote se libera bajo su lock (SELECT … FOR UPDATE) con un UPDATE condicionado a CON_PRIORIDAD;
+// el mock emula ambos sobre un estado "persistido". Las carreras contra una base real (índice único
+// parcial, alta vs cierre, promoción que vence): tests/integration/prioridades.concurrencia.int.test.ts
+// y tests/integration/promociones.cierre.int.test.ts.
 jest.mock('../../../src/config/prisma', () => ({
     __esModule: true,
     default: {
-        prioridad: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+        prioridad: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
         lote: { updateMany: jest.fn() },
+        promocion: { findMany: jest.fn() },
+        $queryRaw: jest.fn(),
         $transaction: jest.fn(),
     },
 }));
@@ -24,8 +27,10 @@ import { cancelPrioridad, finalizePrioridad, expirePrioridadesVencidas } from '.
 
 type Mock = jest.Mock;
 const prisma = prismaReal as unknown as {
-    prioridad: { findUnique: Mock; findMany: Mock; update: Mock; updateMany: Mock };
+    prioridad: { findUnique: Mock; findMany: Mock; update: Mock; updateMany: Mock; count: Mock };
     lote: { updateMany: Mock };
+    promocion: { findMany: Mock };
+    $queryRaw: Mock;
     $transaction: Mock;
 };
 
@@ -57,6 +62,11 @@ beforeEach(() => {
         estadoPersistido = data.estado;
         return { count: 1 };
     });
+    // SELECT … FOR UPDATE del lote y promociones activas (ninguna salvo que el test la agregue).
+    prisma.$queryRaw.mockImplementation(async () => [{ estado: loteEstado, precio: null }]);
+    prisma.promocion.findMany.mockResolvedValue([]);
+    // Ninguna otra prioridad ACTIVA del lote: la que termina es la dueña del estado CON_PRIORIDAD.
+    prisma.prioridad.count.mockResolvedValue(0);
     // UPDATE lote … WHERE estado = CON_PRIORIDAD sobre el estado persistido.
     prisma.lote.updateMany.mockImplementation(async ({ where, data }: { where: { estado: string }; data: { estado: string } }) => {
         if (loteEstado !== where.estado) return { count: 0 };
@@ -121,6 +131,27 @@ describe.each(OPERACIONES)('%s', (_nombre, ejecutar, estadoFinal, motivo) => {
 
         expect(estadoPersistido).toBe(estadoFinal);
         expect(loteEstado).toBe('RESERVADO');
+        expect(prisma.lote.updateMany).not.toHaveBeenCalled();
+    });
+
+    test('si otra prioridad ACTIVA es dueña del lote, no lo libera', async () => {
+        prisma.prioridad.count.mockResolvedValue(1);
+
+        await ejecutar();
+
+        expect(prisma.prioridad.count).toHaveBeenCalledWith({ where: { loteId: LOTE_ID, id: { not: ID }, estado: 'ACTIVA' } });
+        expect(estadoPersistido).toBe(estadoFinal);
+        expect(loteEstado).toBe('CON_PRIORIDAD');
+        expect(prisma.lote.updateMany).not.toHaveBeenCalled();
+    });
+
+    test('R-03.2: con una promoción activa y vigente el lote vuelve a EN_PROMOCION', async () => {
+        prisma.promocion.findMany.mockResolvedValue([{ id: 7, activa: true, fin: null }]);
+
+        await ejecutar();
+
+        expect(prisma.lote.updateMany).toHaveBeenCalledWith({ where: { id: LOTE_ID, estado: 'CON_PRIORIDAD' }, data: { estado: 'EN_PROMOCION' } });
+        expect(loteEstado).toBe('EN_PROMOCION');
     });
 });
 

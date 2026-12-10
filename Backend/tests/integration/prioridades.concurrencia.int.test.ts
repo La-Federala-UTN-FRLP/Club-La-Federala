@@ -142,6 +142,10 @@ describe.each(CIERRES)('%s A vs alta B', (_nombre, cerrar, estadoFinal) => {
 describe('cierres concurrentes de la misma prioridad', () => {
     test('cancelar, finalizar y expirar a la vez: gana uno y el lote se restaura una sola vez', async () => {
         const lote = await crearLote('EN_PROMOCION');
+        // R-03.2 (#393): el lote vuelve a EN_PROMOCION solo si tiene una promoción activa y vigente.
+        await prisma.promocion.create({
+            data: { loteId: lote.id, precioAnterior: 1000, precioPromocional: 800, estadoAnterior: 'DISPONIBLE', fin: null },
+        });
         const a = await alta(lote.id, 1);
 
         const resultados = await Promise.all([

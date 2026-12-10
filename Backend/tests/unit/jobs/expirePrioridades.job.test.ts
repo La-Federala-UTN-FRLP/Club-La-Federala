@@ -8,8 +8,9 @@
 // - el endpoint manual POST /api/prioridades/jobs/expire.
 // Cada prioridad se expira en su propia transacción (prioridad + lote juntos) y con un update
 // condicionado a que siga ACTIVA y vencida: no pisa un cancel/finalize ni una corrida previa.
-// La restauración del lote es un único UPDATE condicionado a CON_PRIORIDAD (sin leer antes); el mock
-// del lote emula ese WHERE sobre un estado "persistido".
+// El lote se libera bajo su lock (SELECT … FOR UPDATE) con un UPDATE condicionado a CON_PRIORIDAD;
+// vuelve a EN_PROMOCION solo si hay una promoción activa y vigente (R-03.2, #393). El mock del lote
+// emula el lock y ese WHERE sobre un estado "persistido".
 jest.mock('../../../src/config/loadEnv', () => ({
     loadLocalEnv: jest.fn(),
 }));
@@ -19,8 +20,9 @@ jest.mock('../../../src/config/prisma', () => ({
     default: {
         promocion: { findMany: jest.fn() },
         reserva: { findMany: jest.fn() },
-        prioridad: { findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+        prioridad: { findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
         lote: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+        $queryRaw: jest.fn(),
         $transaction: jest.fn(),
         $disconnect: jest.fn(async () => undefined),
     },
@@ -35,11 +37,12 @@ import { authHeader, useTestWebEnv } from '../../support/http';
 
 type Mock = jest.Mock;
 type Delegates = {
-    prioridad: { findMany: Mock; update: Mock; updateMany: Mock };
+    prioridad: { findMany: Mock; update: Mock; updateMany: Mock; count: Mock };
     lote: { findUnique: Mock; update: Mock; updateMany: Mock };
+    promocion: { findMany: Mock };
+    $queryRaw: Mock;
 };
 const prisma = prismaReal as unknown as Delegates & {
-    promocion: { findMany: Mock };
     reserva: { findMany: Mock };
     $transaction: Mock;
 };
@@ -59,6 +62,11 @@ function loteUpdateManyConEstado() {
         lotes[where.id] = data.estado;
         return { count: 1 };
     });
+}
+
+/** SELECT … FOR UPDATE del lote: devuelve el estado "persistido". */
+function loteBloqueado() {
+    return jest.fn(async (_sql: unknown, loteId: number) => (lotes[loteId] ? [{ estado: lotes[loteId], precio: null }] : []));
 }
 
 // tx = el mismo cliente (las escrituras quedan registradas en los delegates raíz).
@@ -85,7 +93,7 @@ function prioridadMarcadaExpirada(db: Delegates = prisma): boolean {
     return llamadas.some(([args]) => args?.data?.estado === 'EXPIRADA');
 }
 
-/** El lote se restauró con un UPDATE condicionado a CON_PRIORIDAD (sin lectura previa). */
+/** El lote se liberó con un UPDATE condicionado a CON_PRIORIDAD (con la fila bloqueada, sin findUnique/update). */
 function expectLoteRestaurado(estado: 'DISPONIBLE' | 'EN_PROMOCION', db: Delegates = prisma, loteId = LOTE_ID) {
     expect(db.lote.updateMany).toHaveBeenCalledWith({ where: { id: loteId, estado: 'CON_PRIORIDAD' }, data: { estado } });
     expect(lotes[loteId]).toBe(estado);
@@ -99,6 +107,8 @@ beforeEach(() => {
     lotes = {};
     txConElMismoCliente();
     prisma.lote.updateMany.mockImplementation(loteUpdateManyConEstado());
+    prisma.$queryRaw.mockImplementation(loteBloqueado());
+    prisma.prioridad.count.mockResolvedValue(0);
     prisma.promocion.findMany.mockResolvedValue([]);
     prisma.reserva.findMany.mockResolvedValue([]);
     prisma.prioridad.findMany.mockResolvedValue([]);
@@ -123,17 +133,29 @@ describe('runExpirations — prioridad ACTIVA con fechaFin vencida', () => {
 });
 
 describe('expirePrioridadesVencidas — lifecycle', () => {
-    test.each([
-        ['DISPONIBLE', 'DISPONIBLE'],
-        ['EN_PROMOCION', 'EN_PROMOCION'],
-    ] as const)('lote creado %s → prioridad EXPIRADA y lote restaurado a %s', async (alCrear, restaurado) => {
-        stubPrioridadVencida(alCrear);
+    test.each(['DISPONIBLE', 'EN_PROMOCION'] as const)(
+        'lote creado %s, sin promoción activa → prioridad EXPIRADA y lote a DISPONIBLE',
+        async (alCrear) => {
+            stubPrioridadVencida(alCrear);
 
-        const result = await expirePrioridadesVencidas(NOW);
+            const result = await expirePrioridadesVencidas(NOW);
 
-        expect(result).toEqual({ expired: 1 });
-        expect(prioridadMarcadaExpirada()).toBe(true);
-        expectLoteRestaurado(restaurado);
+            expect(result).toEqual({ expired: 1 });
+            expect(prioridadMarcadaExpirada()).toBe(true);
+            expectLoteRestaurado('DISPONIBLE');
+        },
+    );
+
+    test('con una promoción activa y vigente → lote a EN_PROMOCION (no usa loteEstadoAlCrear)', async () => {
+        stubPrioridadVencida('DISPONIBLE');
+        prisma.promocion.findMany.mockResolvedValue([{ id: 5, activa: true, fin: new Date(NOW.getTime() + 86_400_000) }]);
+
+        await expirePrioridadesVencidas(NOW);
+
+        expect(prisma.promocion.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({ where: { loteId: LOTE_ID, activa: true } }),
+        );
+        expectLoteRestaurado('EN_PROMOCION');
     });
 
     test('si el lote ya no está CON_PRIORIDAD, expira la prioridad sin cambiar el lote', async () => {
@@ -198,8 +220,10 @@ describe('expirePrioridadesVencidas — atomicidad', () => {
     // tx distinto del cliente raíz: prueba que prioridad y lote se escriben dentro de la transacción.
     function txSeparado() {
         const tx: Delegates = {
-            prioridad: { findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+            prioridad: { findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }), count: jest.fn().mockResolvedValue(0) },
             lote: { findUnique: jest.fn(), update: jest.fn(), updateMany: loteUpdateManyConEstado() },
+            promocion: { findMany: jest.fn().mockResolvedValue([]) },
+            $queryRaw: loteBloqueado(),
         };
         lotes[LOTE_ID] = 'CON_PRIORIDAD';
         prisma.$transaction.mockImplementation((fn: (t: Delegates) => unknown) => fn(tx));

@@ -13,7 +13,7 @@ jest.mock('../../../src/config/prisma', () => {
         update: jest.fn(),
         updateMany: jest.fn(),
     });
-    const tx = { prioridad: delegate(), lote: delegate() };
+    const tx = { prioridad: delegate(), lote: delegate(), promocion: delegate(), $queryRaw: jest.fn() };
     return {
         prioridad: delegate(),
         lote: delegate(),
@@ -34,7 +34,7 @@ const prisma = prismaReal as unknown as {
     prioridad: Delegate;
     lote: Delegate;
     inmobiliaria: Delegate;
-    __tx: { prioridad: Delegate; lote: Delegate };
+    __tx: { prioridad: Delegate; lote: Delegate; promocion: Delegate; $queryRaw: jest.Mock };
     $transaction: jest.Mock;
 };
 
@@ -222,6 +222,10 @@ describe.each(['cancelar', 'finalizar'] as const)('PATCH /api/prioridades/:id/%s
         prisma.__tx.prioridad.updateMany.mockResolvedValue({ count: 1 });
         prisma.__tx.prioridad.findUnique.mockResolvedValue(buildPrioridad());
         prisma.__tx.lote.findUnique.mockResolvedValue({ estado: 'DISPONIBLE' });
+        // Liberación del lote (#393): fila bloqueada CON_PRIORIDAD, sin promociones activas.
+        prisma.__tx.$queryRaw.mockResolvedValue([{ estado: 'CON_PRIORIDAD', precio: null }]);
+        prisma.__tx.promocion.findMany.mockResolvedValue([]);
+        prisma.__tx.lote.updateMany.mockResolvedValue({ count: 1 });
     }
 
     test.each([
