@@ -3,34 +3,7 @@
 
 import prisma from '../../config/prisma';
 import { EstadoLote, EstadoPrioridad, EstadoReserva } from '../../generated/prisma';
-import { EstadoLoteOp, ESTADO_LOTE_OP } from './loteState.types';
-
-/**
- * Calcula el estado a restaurar desde una prioridad terminada
- */
-export function computeRestoreStateFromPrioridad(loteEstadoAlCrear: EstadoLote): EstadoLoteOp {
-  if (loteEstadoAlCrear === EstadoLote.EN_PROMOCION) {
-    return ESTADO_LOTE_OP.EN_PROMOCION;
-  }
-  return ESTADO_LOTE_OP.DISPONIBLE;
-}
-
-/**
- * Calcula el estado a restaurar desde una reserva terminada
- * Si la reserva nació desde CON_PRIORIDAD, la prioridad se canceló al crear la reserva,
- * por lo que siempre restaura a DISPONIBLE (o EN_PROMOCION si venía de promo)
- */
-export async function computeRestoreStateFromReserva(
-  loteEstadoAlCrear: EstadoLote,
-  loteId: number
-): Promise<EstadoLoteOp> {
-  if (loteEstadoAlCrear === EstadoLote.EN_PROMOCION) {
-    return ESTADO_LOTE_OP.EN_PROMOCION;
-  }
-  
-  // Si venía de CON_PRIORIDAD, la prioridad se canceló al crear la reserva, así que restauramos a DISPONIBLE
-  return ESTADO_LOTE_OP.DISPONIBLE;
-}
+import { ESTADO_LOTE_OP } from './loteState.types';
 
 /**
  * Valida que el lote esté operativo para una operación específica

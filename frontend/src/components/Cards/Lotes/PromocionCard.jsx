@@ -45,6 +45,7 @@ export default function PromocionCard({
   const [openQuitar, setOpenQuitar] = useState(false);
   const [quitarLoading, setQuitarLoading] = useState(false);
   const [promocionActiva, setPromocionActiva] = useState(null);
+  const [promocionCargada, setPromocionCargada] = useState(false);
 
   const {
     register,
@@ -72,10 +73,12 @@ export default function PromocionCard({
   useEffect(() => {
     if (!open || modo !== "ver" || !lote?.id) {
       setPromocionActiva(null);
+      setPromocionCargada(false);
       return;
     }
     
     const loadPromocion = async () => {
+      setPromocionCargada(false);
       try {
         const response = await getPromocionActiva(lote.id);
         setPromocionActiva(response?.data || null);
@@ -87,6 +90,8 @@ export default function PromocionCard({
           console.error("Error al cargar promoción activa:", err);
           setPromocionActiva(null);
         }
+      } finally {
+        setPromocionCargada(true);
       }
     };
     
@@ -253,7 +258,9 @@ export default function PromocionCard({
                   </>
                 ) : (
                   <div style={{ gridColumn: "1 / -1", padding: 24, textAlign: "center", color: "#6b7280" }}>
-                    Cargando información de la promoción...
+                    {promocionCargada
+                      ? "Este lote ya no tiene una promoción activa."
+                      : "Cargando información de la promoción..."}
                   </div>
                 )}
               </div>
@@ -296,7 +303,11 @@ export default function PromocionCard({
             `Precio actual: ${fmtMoney(promocionActiva?.precioPromocional)}`,
             `Se revertirá a: ${fmtMoney(promocionActiva?.precioAnterior)}`,
           ]}
-          noteBold="El lote volverá a su precio y estado anterior."
+          noteBold={
+            String(lote?.estado || "").toUpperCase().replace(/\s+/g, "_") === "EN_PROMOCION"
+              ? "El lote volverá a su precio y estado anterior."
+              : "El lote vuelve a su precio anterior; la reserva o prioridad vigente no se modifica. Al terminar esa operación, quedará Disponible."
+          }
           confirmLabel="Quitar Promoción"
           loading={quitarLoading}
           onConfirm={handleQuitarPromocion}

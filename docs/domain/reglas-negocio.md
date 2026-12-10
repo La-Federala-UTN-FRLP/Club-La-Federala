@@ -50,12 +50,27 @@ Vigente
 
 ## RN-005 - Las promociones restauran el contexto del lote
 ### Descripción
-Una promoción conserva precio y estado anteriores para restaurarlos al finalizar.
+Una promoción conserva precio y estado anteriores del lote para restaurarlos al cerrarse. Su ciclo comercial (R-03, #393):
+- **Reservas y prioridades (R-03.1, R-03.2):** reservar o dar prioridad no consume ni congela la promoción; conserva su fecha de fin original. Al terminar la reserva o la prioridad, el lote vuelve a En Promoción solo si existe una promoción activa y vigente; si venció o se quitó, vuelve a Disponible con el precio de lista. Nunca se restaura En Promoción a partir del estado que tenía el lote al crear la operación. Una promoción vencida que el job todavía no procesó se cierra en ese momento.
+- **Ventas (R-03.3):** crear una venta consume la promoción aplicable y la cierra definitivamente en la misma transacción. La promoción queda como historial (no se borra) y deja de figurar como activa; el lote queda Vendido.
+- **Cancelación de ventas (R-03.4):** cancelar una venta no reactiva la promoción, aunque no haya llegado a su fin original. El lote vuelve a Disponible con el precio de lista, respetando cambios válidos posteriores.
+- **Expiración (R-03.5):** al llegar la fecha de fin, la promoción se cierra siempre y definitivamente; no queda pendiente ni se reprocesa. Un lote En Promoción vuelve a Disponible; un lote reservado, con prioridad, vendido o no disponible conserva su estado.
+- **Finalización manual (R-03.6):** quitar una promoción está permitido aunque el lote esté reservado o con prioridad. No cancela la reserva ni la prioridad, no altera sus condiciones económicas ni cambia el estado del lote; al terminar esa operación el lote ya no vuelve a En Promoción.
+
+En todo cierre:
+- el estado vuelve al anterior solo si el lote sigue En Promoción;
+- el precio de lista vuelve solo si el lote conserva el precio promocional; un precio editado después por un administrador no se pisa;
+- cerrar dos veces la misma promoción no tiene efectos adicionales, y una promoción ya cerrada no modifica una posterior.
+- una operación anterior que termina tarde (reintento de cancelación de una venta, fin tardío de una reserva o prioridad) no libera el lote, no cierra promociones ni cambia precios de una operación posterior.
+
+Vigencia: una promoción activa es vigente mientras no tenga fin o su fin sea posterior al momento evaluado; es la misma semántica del job de expiración (vence con `fin <= ahora`). Si el día de fin se incluye o no (R-06, #348) no está decidido y no forma parte de esta regla.
+
+**Invariante económico:** precio de lista, precio promocional, monto de la venta, ofertas, señas, planes y cuotas son valores distintos. Cerrar una promoción puede restaurar el precio de lista del lote, pero nunca modifica retroactivamente montos registrados: el monto de una venta es el informado al crearla (desde una reserva, el de sus ofertas) y no se recalcula desde el precio del lote.
 ### Justificación
-Una condición temporal no debe alterar el inventario permanentemente.
+Una condición temporal no debe alterar el inventario permanentemente, ni deshacer una operación comercial registrada, ni reaparecer después de haber terminado.
 ### Impacto en el sistema
-`Promocion`, `Lote` y job de expiración.
+`Promocion`, `Lote`, `promocion.service` (cierre común de expiración, quitar y venta; liberación del lote al terminar reservas y prioridades), reglas `decidirCierrePromocion`, `promocionVigente` y `estadoLoteAlLiberar`, `reserva.service`, `prioridad.service`, `venta.service` y job de expiración.
 ### Ejemplo
-Al vencer la promoción se recupera el precio previo.
+Un lote de $1.000 en promoción a $800 se reserva. La promoción vence durante la reserva: se cierra, el lote sigue Reservado con precio de lista $1.000 y la oferta de $800 de la reserva no cambia. Al cancelarse la reserva el lote queda Disponible a $1.000. Si en cambio la reserva se cancela antes del vencimiento, el lote vuelve a En Promoción a $800.
 ### Estado
 Vigente

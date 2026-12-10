@@ -724,7 +724,10 @@ export default function TablaLotes({
                   {can('aplicarPromo') && (() => {
                     const estadoLote = String(getEstadoFromLote(l) || "").toUpperCase();
                     const isDisponible = estadoLote === "DISPONIBLE";
-                    const isEnPromocion = estadoLote === "EN_PROMOCION";
+                    // R-03.6 (#393): una promoción activa se puede ver y quitar aunque el lote esté
+                    // reservado o con prioridad (la reserva/prioridad no la consume).
+                    const isEnPromocion = estadoLote === "EN_PROMOCION" ||
+                      ((estadoLote === "RESERVADO" || estadoLote === "CON_PRIORIDAD") && Boolean(l.promocionActiva));
                     const isDisabled = !isDisponible && !isEnPromocion;
                     
                     const tooltip = isDisponible 
