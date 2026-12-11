@@ -1,7 +1,7 @@
 // Editor de lotes (#396): el payload lleva solo los campos modificados y, para los cambios
 // comerciales, el valor que vio el formulario al abrirse.
 import { describe, expect, it } from "vitest";
-import { construirPayloadLote, controlesOcupacion, validarOcupacionAntesDeGuardar } from "./lotePayload.js";
+import { construirPayloadLote, controlesOcupacion, normalizarCopropietarioIds, validarOcupacionAntesDeGuardar } from "./lotePayload.js";
 
 const INICIAL = {
   tipo: "Lote Venta",
@@ -9,6 +9,7 @@ const INICIAL = {
   subestado: "No Construido",
   numPartido: 62,
   propietarioId: 5,
+  copropietarioIds: [],
   inquilinoId: "",
   superficie: 450,
   precio: "1000.00",
@@ -92,8 +93,10 @@ describe("construirPayloadLote", () => {
     expect(armar({}, { puedeEditarComercial: false })).toEqual({});
   });
 
-  it("propietario y número de partida modificados se envían como números", () => {
-    expect(armar({ propietarioId: "9", numPartido: "63" })).toEqual({ propietarioId: 9, numPartido: 63 });
+  it("propietario y número de partida modificados se envían como números (el propietario, con la titularidad que vio)", () => {
+    expect(armar({ propietarioId: "9", numPartido: "63" })).toEqual({
+      propietarioId: 9, numPartido: 63, propietarioEsperadoId: 5, copropietarioIdsEsperados: [],
+    });
   });
 });
 
@@ -132,3 +135,64 @@ describe("ocupación en lotes No Disponible", () => {
   });
 });
 
+
+describe("construirPayloadLote — copropietarios (#427)", () => {
+  const conCopropietarios = (inicialIds, formIds, opciones = {}) =>
+    construirPayloadLote({
+      form: { ...INICIAL, copropietarioIds: formIds, ...opciones.form },
+      inicial: { ...INICIAL, copropietarioIds: inicialIds },
+      detalle: { ubicacion: null, alquilerActivo: null },
+      puedeEditarComercial: opciones.puedeEditarComercial ?? true,
+      puedeVerDeuda: true,
+      estadoEsDerivado: false,
+    });
+
+  it("sin cambios en el conjunto no se envía (también si solo cambió el orden)", () => {
+    expect(conCopropietarios([7, 8], [7, 8])).toEqual({});
+    expect(conCopropietarios([7, 8], [8, 7])).toEqual({});
+  });
+
+  // PR #433: cada cambio de titularidad informa la que vio el formulario (principal y conjunto inicial).
+  const vio = (copropietarioIdsEsperados) => ({ propietarioEsperadoId: 5, copropietarioIdsEsperados });
+
+  it("agregar o quitar envía el conjunto completo, normalizado, con la titularidad que vio", () => {
+    expect(conCopropietarios([7], [9, 7])).toEqual({ copropietarioIds: [7, 9], ...vio([7]) });
+    expect(conCopropietarios([7, 8], [8])).toEqual({ copropietarioIds: [8], ...vio([7, 8]) });
+    expect(conCopropietarios([7, 8], [])).toEqual({ copropietarioIds: [], ...vio([7, 8]) });
+  });
+
+  it("titularidad inicial vacía: la lista esperada es []", () => {
+    expect(conCopropietarios([], [9])).toEqual({ copropietarioIds: [9], ...vio([]) });
+  });
+
+  it("los valores esperados son los iniciales normalizados (números, ordenados)", () => {
+    expect(conCopropietarios(["8", 7], [7], { form: { propietarioId: "5" } })).toEqual({ copropietarioIds: [7], ...vio([7, 8]) });
+  });
+
+  it("cambiar solo el principal informa también los copropietarios que vio, sin enviarlos", () => {
+    expect(conCopropietarios([7], [7], { form: { propietarioId: 9 } })).toEqual({ propietarioId: 9, ...vio([7]) });
+  });
+
+  it("una edición descriptiva no envía los copropietarios", () => {
+    expect(conCopropietarios([7], [7], { form: { descripcion: "Con cerco" } })).toEqual({ descripcion: "Con cerco" });
+  });
+
+  it("promover un copropietario a principal envía ambos cambios y la titularidad original", () => {
+    expect(conCopropietarios([7, 8], [8], { form: { propietarioId: 7 } })).toEqual({ propietarioId: 7, copropietarioIds: [8], ...vio([7, 8]) });
+  });
+
+  it("si el lote abierto no informó sus copropietarios (null) no se envía nada de la titularidad", () => {
+    expect(conCopropietarios(null, [9])).toEqual({});
+    expect(conCopropietarios(null, [], { form: { propietarioId: 9 } })).toEqual({});
+    expect(conCopropietarios(null, [9], { form: { descripcion: "x" } })).toEqual({ descripcion: "x" });
+  });
+
+  it("TECNICO no envía copropietarios", () => {
+    expect(conCopropietarios([7], [], { puedeEditarComercial: false })).toEqual({});
+  });
+
+  it("normalizarCopropietarioIds: números, sin repetidos ni vacíos, ordenados; null se conserva", () => {
+    expect(normalizarCopropietarioIds(["9", 7, 7, "", null])).toEqual([7, 9]);
+    expect(normalizarCopropietarioIds(undefined)).toBeNull();
+  });
+});

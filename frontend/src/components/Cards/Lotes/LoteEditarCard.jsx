@@ -4,7 +4,7 @@ import EditarBase from "../Base/EditarBase.jsx";
 import SuccessAnimation from "../Base/SuccessAnimation.jsx";
 import NiceSelect from "../../Base/NiceSelect.jsx";
 import { updateLote, getLoteById } from "../../../lib/api/lotes.js";
-import { construirPayloadLote, controlesOcupacion, validarOcupacionAntesDeGuardar } from "./lotePayload.js";
+import { construirPayloadLote, controlesOcupacion, normalizarCopropietarioIds, validarOcupacionAntesDeGuardar } from "./lotePayload.js";
 import { getVentaAsociadaByLoteId } from "../../../lib/api/ventas.js";
 import { getAllPersonas } from "../../../lib/api/personas.js";
 import { uploadArchivo, getArchivosByLote, deleteArchivo, getFileSignedUrl } from "../../../lib/api/archivos.js";
@@ -13,6 +13,7 @@ import { useAuth } from "../../../app/providers/AuthProvider.jsx";
 import { canSeeDeuda, canEditLoteComercial, canDeleteArchivo } from "../../../lib/auth/rbac.ui.js";
 import { getLoteIdFormatted } from "../../Table/TablaLotes/utils/getters.js";
 import PersonaSearchSelect from "./PersonaSearchSelect.jsx";
+import CompradoresMultiSelect from "../Ventas/CompradoresMultiSelect.jsx";
 import LoteImageUploader from "./LoteImageUploader.jsx";
 
 const TIPOS = [
@@ -62,6 +63,7 @@ const LABELS = [
   "SUPERFICIE",
   "PRECIO",
   "PROPIETARIO",
+  "COPROPIETARIOS",
   "UBICACIÓN",
   "OCUPACIÓN",
   "DEUDA",
@@ -101,6 +103,7 @@ const buildInitialForm = (lot) => {
       subestado: "",
       numPartido: "",
       propietarioId: "",
+      copropietarioIds: [],
       superficie: "",
       precio: "",
       ocupacion: "NO_ALQUILADO",
@@ -136,6 +139,11 @@ const buildInitialForm = (lot) => {
     subestado: toFriendly(lot?.subestado ?? lot?.subStatus),
     numPartido: lot?.numPartido ?? lot?.numeroPartida ?? "",
     propietarioId: lot?.propietarioId ?? propietario?.id ?? "",
+    // #427: null si el lote cargado no informa sus copropietarios (el selector queda deshabilitado y
+    // el payload no los envía: el backend reemplaza el conjunto completo).
+    copropietarioIds: Array.isArray(lot?.copropietarios)
+      ? normalizarCopropietarioIds(lot.copropietarios.map((c) => c?.id))
+      : null,
     inquilinoId: inquilinoId,
     superficie: lot?.superficie ?? lot?.surface ?? "",
     precio: lot?.precio ?? lot?.price ?? "",
@@ -382,6 +390,40 @@ export default function LoteEditarCard({
     setForm(prev => ({ ...prev, ...patch }));
   };
 
+  // Copropietarios (#427). Se muestran con los datos de la lista de personas o, si no está (p. ej.
+  // una persona dada de baja), con los que informó el lote. El principal no se ofrece como copropietario.
+  const copropietariosConocidos = Array.isArray(form.copropietarioIds);
+  const copropietariosSeleccionados = (form.copropietarioIds || []).map((id) =>
+    personas.find((p) => String(p.id) === String(id))
+      ?? (referencia.lote?.copropietarios || []).find((c) => String(c?.id) === String(id))
+      ?? { id });
+  const personasCopropietarias = personas.filter((p) => String(p.id) !== String(form.propietarioId));
+
+  // PR #433: cambiar el principal no conserva al anterior como copropietario. Si el usuario cambió
+  // el principal y el anterior no quedó en la lista, se aclara qué personas seguirán como titulares.
+  const propietarioAnteriorId = referencia.inicial.propietarioId;
+  const propietarioAnteriorQuitado = copropietariosConocidos
+    && Boolean(form.propietarioId)
+    && String(form.propietarioId) !== String(propietarioAnteriorId ?? "")
+    && Boolean(propietarioAnteriorId)
+    && !form.copropietarioIds.some((c) => String(c) === String(propietarioAnteriorId));
+  const propietarioAnterior = personas.find((p) => String(p.id) === String(propietarioAnteriorId))
+    ?? referencia.lote?.propietario;
+  const nombrePropietarioAnterior = propietarioAnterior
+    ? [propietarioAnterior.nombre, propietarioAnterior.apellido].filter(Boolean).join(" ") || propietarioAnterior.razonSocial || "El propietario anterior"
+    : "El propietario anterior";
+
+  // Elegir como principal a un copropietario lo quita de los copropietarios (el backend rechaza que
+  // el principal figure en los dos lugares): la edición envía ambos cambios juntos.
+  const elegirPropietario = (id) => {
+    updateForm({
+      propietarioId: id || "",
+      ...(copropietariosConocidos && id
+        ? { copropietarioIds: form.copropietarioIds.filter((c) => String(c) !== String(id)) }
+        : {}),
+    });
+  };
+
   // Restablecer descarta lo cargado y toma el detalle vigente como nueva referencia (los dos juntos).
   const reiniciarDesdeDetalle = () => {
     const nueva = crearReferencia(detalle);
@@ -548,8 +590,23 @@ export default function LoteEditarCard({
       }, 1500);
     } catch (err) {
       console.error("Error guardando lote:", err);
-      setError(err?.message || "No se pudo guardar el lote. Intenta nuevamente.");
       setSaving(false);
+      if (err?.statusCode === 409) {
+        // El lote cambió desde que se abrió el formulario (#396, PR #433). No se reintenta ni se
+        // pisa lo cargado: se trae el detalle vigente para que «Restablecer» lo muestre. Mientras el
+        // formulario tenga cambios, la referencia de la sesión sigue siendo la que se editó.
+        setError(`${err.message || "El lote cambió desde que abriste el formulario."} Usá «Restablecer» para cargar los datos vigentes.`);
+        const id = detalle.id;
+        try {
+          const resp = await getLoteById(id);
+          const fresco = resp?.data ?? resp ?? null;
+          if (fresco && sesionRef.current === String(id)) setDetalle(fresco);
+        } catch (refreshErr) {
+          console.error("Error recargando el lote tras el conflicto:", refreshErr);
+        }
+        return;
+      }
+      setError(err?.message || "No se pudo guardar el lote. Intenta nuevamente.");
     }
   };
 
@@ -628,12 +685,42 @@ export default function LoteEditarCard({
               <PersonaSearchSelect
                 label="Propietario"
                 value={form.propietarioId}
-                onSelect={(id) => updateForm({ propietarioId: id || "" })}
+                onSelect={elegirPropietario}
                 personas={personas}
                 loading={loadingPersonas}
                 placeholder="Buscar por nombre, apellido o DNI"
-                tooltipText="Si no aparece en la lista, primero registrá a la persona en el módulo Personas."
-                disabled={!puedeEditarComercial}
+                tooltipText={
+                  copropietariosConocidos
+                    ? "Si no aparece en la lista, primero registrá a la persona en el módulo Personas."
+                    : "No se pudieron cargar los copropietarios del lote; reabrí el editor para cambiar la titularidad."
+                }
+                disabled={!puedeEditarComercial || !copropietariosConocidos}
+              />
+              {propietarioAnteriorQuitado && (
+                <div className="field-row">
+                  <div className="field-label" />
+                  <div className="field-value" role="note" style={{ fontSize: 12.5, color: "#92400E" }}>
+                    {nombrePropietarioAnterior} dejará de ser titular del lote. Para conservarlo, agregalo como copropietario.
+                  </div>
+                </div>
+              )}
+
+              <CompradoresMultiSelect
+                label="Copropietarios"
+                value={copropietariosSeleccionados}
+                personas={personasCopropietarias}
+                onAdd={(p) => updateForm({ copropietarioIds: [...(form.copropietarioIds || []), Number(p.id)] })}
+                onRemove={(id) => updateForm({ copropietarioIds: (form.copropietarioIds || []).filter((c) => String(c) !== String(id)) })}
+                disabled={!puedeEditarComercial || !copropietariosConocidos}
+                tooltipReadOnly={
+                  !copropietariosConocidos
+                    ? "No se pudieron cargar los copropietarios del lote; reabrí el editor para modificarlos."
+                    : null
+                }
+                removeTitle="Quitar copropietario"
+                placeholderVacio="Agregar copropietario (opcional)"
+                placeholderOtro="Agregar otro copropietario…"
+                emptyText="Sin copropietarios"
               />
 
               <div className="field-row"><div className="field-label">Calle</div><div className={`field-value p0${roClass}`}><NiceSelect value={form.ubicacionCalle ?? ""} options={CALLES_OPTIONS} placeholder="Seleccionar calle" onChange={(value) => updateForm({ ubicacionCalle: value || "" })} disabled={!puedeEditarComercial} /></div></div>

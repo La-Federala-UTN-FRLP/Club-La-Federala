@@ -11,6 +11,8 @@ export type LoteFinal = {
     mapId: string; numero: number; fraccion: number; slot: string | null;
     estado: EstadoLoteSeed; subestado: 'NO_CONSTRUIDO' | 'EN_CONSTRUCCION' | 'CONSTRUIDO';
     precio: number; propietario: string; deuda: boolean; frente: number; fondo: number; superficie: number;
+    /** #427: titulares además del propietario principal (claves de persona del dataset). */
+    copropietarios: string[];
 };
 
 const redondeoLista = (monto: number) => Math.ceil(monto / 1000) * 1000 + 1000;
@@ -19,7 +21,7 @@ export function lotesFinales(ds: Dataset, asignacion: Map<string, LoteMapa>, lib
     const porSlot = new Map<string, LoteFinal>();
     const base = (l: LoteMapa, slot: string | null): LoteFinal => ({
         mapId: l.mapId, numero: l.numero, fraccion: l.fraccion, slot, estado: 'DISPONIBLE', subestado: 'NO_CONSTRUIDO',
-        precio: precioListaBase(l), propietario: ds.desarrollador, deuda: false, ...medidas(l),
+        precio: precioListaBase(l), propietario: ds.desarrollador, copropietarios: [], deuda: false, ...medidas(l),
     });
     for (const [slot, l] of asignacion) porSlot.set(slot, base(l, slot));
     const lote = (slot: string) => {
@@ -39,7 +41,12 @@ export function lotesFinales(ds: Dataset, asignacion: Map<string, LoteMapa>, lib
         l.estado = 'VENDIDO';
         l.subestado = v.subestado;
         l.deuda = v.deuda;
-        if (v.estado === 'ESCRITURADO') l.propietario = v.compradores[0];
+        // Escriturado: el primer comprador queda como propietario principal y los demás como
+        // copropietarios (#427), igual que el comprador principal y los co-compradores de la venta.
+        if (v.estado === 'ESCRITURADO') {
+            l.propietario = v.compradores[0];
+            l.copropietarios = v.compradores.slice(1);
+        }
     }
     for (const r of ds.reservas) {
         const vigente = !r.consumidaPor && (r.estado === 'ACTIVA' || r.estado === 'ACEPTADA' || r.estado === 'CONTRAOFERTA');

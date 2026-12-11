@@ -27,8 +27,13 @@ export function applyLoteFilters(allLots = [], p = {}) {
       const mapIdStr = (getLoteDisplayId(l) || "").toString().toLowerCase();
       const idStr = String(l?.id ?? "").toLowerCase();
       const owner = (l?.owner || l?.propietario || "").toString().toLowerCase();
+      // #427: también por nombre, apellido, razón social o documento de un copropietario.
+      const copropietarios = (Array.isArray(l?.copropietarios) ? l.copropietarios : [])
+        .map((c) => [c?.nombre, c?.apellido, c?.razonSocial, c?.identificadorValor].filter(Boolean).join(" "))
+        .join(" ")
+        .toLowerCase();
       const calle = getCalle(l).toString().toLowerCase();
-      return mapIdStr.includes(q) || idStr.includes(q) || owner.includes(q) || calle.includes(q);
+      return mapIdStr.includes(q) || idStr.includes(q) || owner.includes(q) || copropietarios.includes(q) || calle.includes(q);
     });
   }
 

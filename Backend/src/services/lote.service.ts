@@ -77,11 +77,12 @@ function sinDocumento<T>(persona: T): T {
 }
 
 // INMOBILIARIA: lo mismo que se le oculta a TECNICO (deuda, ventas, reservas), los documentos de
-// propietario e inquilino y el titular de las prioridades que no son de su inmobiliaria.
+// propietario, copropietarios e inquilino y el titular de las prioridades que no son de su inmobiliaria.
 function stripFieldsForInmobiliaria<T>(lote: T, inmobiliariaId?: number | null): T {
   if (!lote) return lote;
   const sanitized: Record<string, any> = stripFieldsForTecnico(lote) as Record<string, any>;
   if (sanitized.propietario) sanitized.propietario = sinDocumento(sanitized.propietario);
+  if (Array.isArray(sanitized.copropietarios)) sanitized.copropietarios = sanitized.copropietarios.map(sinDocumento);
   if (sanitized.inquilino) sanitized.inquilino = sinDocumento(sanitized.inquilino);
   if (sanitized.alquilerActivo) {
     sanitized.alquilerActivo = { ...sanitized.alquilerActivo, inquilino: sinDocumento(sanitized.alquilerActivo.inquilino) };
@@ -201,6 +202,119 @@ async function revalidarInquilino(tx: Prisma.TransactionClient, inquilinoId: num
   assertInquilinoAsignable(persona ?? null);
 }
 
+// ===================
+// Copropietarios (#427)
+// ===================
+// Mismo patrón que Venta.compradores (relación M:N implícita): el propietario principal sigue en
+// Lote.propietarioId y los demás titulares en `copropietarios`. El principal nunca figura también
+// como copropietario.
+
+/** Campos de persona que el lote informa para el propietario y para cada copropietario. */
+const PERSONA_DEL_LOTE_SELECT = {
+  id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true,
+} as const;
+
+const INCLUDE_COPROPIETARIOS = {
+  copropietarios: { select: PERSONA_DEL_LOTE_SELECT, orderBy: { id: 'asc' } },
+} satisfies Prisma.LoteInclude;
+
+export const MENSAJE_PRINCIPAL_ES_COPROPIETARIO =
+  'El propietario principal no puede figurar también como copropietario. Quitalo de los copropietarios en la misma actualización.';
+
+function principalEsCopropietarioError(): Error {
+  const error: any = new Error(MENSAJE_PRINCIPAL_ES_COPROPIETARIO);
+  error.statusCode = 400;
+  return error;
+}
+
+/**
+ * Las personas que se asignan como copropietarias tienen que existir (404 con la primera que falta,
+ * mismo criterio que los compradores de una venta). Corre dentro de la transacción y las toma FOR KEY
+ * SHARE: un borrado definitivo de la persona (FOR UPDATE, borrarPersonaSinAsociaciones) que confirmó
+ * antes se ve acá como inexistente; uno que llega después espera este commit y ve la copropiedad (409).
+ * Orden de locks: lote → personas, igual que el inquilino (revalidarInquilino).
+ */
+async function bloquearCopropietarios(tx: Prisma.TransactionClient, ids: number[]): Promise<void> {
+  if (ids.length === 0) return;
+  const filas = await tx.$queryRaw<Array<{ id: number }>>`
+    SELECT "id" FROM "Persona" WHERE "id" = ANY(${ids}::int[]) ORDER BY "id" FOR KEY SHARE`;
+  const existentes = new Set(filas.map((f) => Number(f.id)));
+  const faltante = ids.find((id) => !existentes.has(id));
+  if (faltante !== undefined) {
+    const error: any = new Error(`Copropietario no encontrado (personaId: ${faltante})`);
+    error.statusCode = 404;
+    throw error;
+  }
+}
+
+/** Titularidad que vio el formulario al abrirse (PR #433). No se escribe. */
+type TitularidadEsperada = { propietarioEsperadoId?: number; copropietarioIdsEsperados?: number[] };
+
+/** Mismo conjunto de personas, sin importar el orden (los IDs ya vienen sin repetidos). */
+const mismoConjunto = (a: number[], b: number[]) => {
+  const ordenar = (ids: number[]) => [...ids].sort((x, y) => x - y).join(',');
+  return ordenar(a) === ordenar(b);
+};
+
+/**
+ * Control optimista de la titularidad (PR #433), mismo patrón que estadoEsperado/precioEsperado
+ * (#396): el principal y los copropietarios que vio el formulario deben ser los vigentes, leídos con
+ * el lote bloqueado. Si no, otra operación cambió la titularidad mientras tanto: 409 antes de escribir.
+ * Sin esto, `set` reemplazaba el conjunto vigente por uno armado sobre datos viejos y una
+ * copropiedad agregada por otro operador desaparecía en silencio.
+ */
+function assertTitularidadSinCambios(
+  vigente: { propietarioId: number | undefined; copropietarioIds: number[] },
+  esperado: TitularidadEsperada,
+): void {
+  const cambioPrincipal = esperado.propietarioEsperadoId !== undefined && esperado.propietarioEsperadoId !== vigente.propietarioId;
+  const cambioCopropietarios = esperado.copropietarioIdsEsperados !== undefined
+    && !mismoConjunto(esperado.copropietarioIdsEsperados, vigente.copropietarioIds);
+  if (cambioPrincipal || cambioCopropietarios) {
+    throw loteCambioError('otra operación modificó el propietario principal o los copropietarios');
+  }
+}
+
+/**
+ * Titularidad de una edición (#427, PR #433), con el lote ya bloqueado: todas las escrituras de
+ * copropietarios pasan por updatedLote, así que dos ediciones del mismo lote se serializan acá.
+ * - Primero, los valores esperados (si vienen; con un cambio de titularidad son obligatorios y eso
+ *   ya se validó): si no coinciden con la titularidad vigente, 409 sin escribir nada.
+ * - `copropietarioIds` ausente: no se tocan los existentes. Presente: reemplaza el conjunto completo
+ *   (`set`, [] los quita a todos).
+ * - El invariante se evalúa sobre el resultado: el principal final (el nuevo o el vigente) no puede
+ *   estar entre los copropietarios finales (los nuevos o los vigentes). Si el nuevo principal era
+ *   copropietario y la edición no informa los copropietarios, 400: no se reescribe en silencio un
+ *   conjunto que el cliente no envió.
+ */
+async function prepararCopropietarios(
+  tx: Prisma.TransactionClient,
+  loteId: number,
+  propietarioId: number | undefined,
+  copropietarioIds: number[] | undefined,
+  esperado: TitularidadEsperada,
+): Promise<Prisma.LoteUpdateInput['copropietarios'] | undefined> {
+  const hayEsperados = esperado.propietarioEsperadoId !== undefined || esperado.copropietarioIdsEsperados !== undefined;
+  if (copropietarioIds === undefined && propietarioId === undefined && !hayEsperados) return undefined;
+
+  const vigente = await tx.lote.findUnique({
+    where: { id: loteId },
+    select: { propietarioId: true, copropietarios: { select: { id: true } } },
+  });
+  const copropietariosVigentes = (vigente?.copropietarios ?? []).map((c) => c.id);
+  assertTitularidadSinCambios({ propietarioId: vigente?.propietarioId, copropietarioIds: copropietariosVigentes }, esperado);
+
+  const principalFinal = propietarioId ?? vigente?.propietarioId;
+  const copropietariosFinales = copropietarioIds ?? copropietariosVigentes;
+  if (principalFinal !== undefined && copropietariosFinales.includes(principalFinal)) {
+    throw principalEsCopropietarioError();
+  }
+
+  if (copropietarioIds === undefined) return undefined;
+  await bloquearCopropietarios(tx, copropietarioIds);
+  return { set: copropietarioIds.map((id) => ({ id })) };
+}
+
 // Normaliza filtros de query (DTO) a enums Prisma
 function buildWhereFromQueryDTO(query: any, role?: string) {
   const where: any = {};
@@ -223,7 +337,11 @@ function buildWhereFromQueryDTO(query: any, role?: string) {
 
   if (query?.subestado)   where.subestado   = subestadoLoteToPrisma(query.subestado);
   if (query?.tipo)        where.tipo        = tipoLoteToPrisma(query.tipo);
-  if (query?.propietarioId) where.propietarioId = Number(query.propietarioId) || undefined;
+  // #427: el filtro por propietario encuentra el lote por su propietario principal o por un copropietario.
+  const propietarioFiltro = Number(query?.propietarioId) || undefined;
+  if (propietarioFiltro) {
+    where.OR = [{ propietarioId: propietarioFiltro }, { copropietarios: { some: { id: propietarioFiltro } } }];
+  }
   if (query?.ubicacionId)   where.ubicacionId   = Number(query.ubicacionId) || undefined;
 
   // TECNICO e INMOBILIARIA no ven la deuda: filtrar por ella les permitiría inferir quién es deudor
@@ -308,7 +426,8 @@ export async function getAllLotes(query: any = {}, role?: string, inmobiliariaId
       orderBy: { id: 'asc' },
       include: {
         ubicacion: { select: { calle: true, numero: true} },
-        propietario: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
+        propietario: { select: PERSONA_DEL_LOTE_SELECT },
+        ...INCLUDE_COPROPIETARIOS,
         fraccion: { select: { numero: true } },
         inquilino: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
         ...INCLUDE_ALQUILER_ACTIVO,
@@ -366,7 +485,8 @@ export async function getLoteById(id: number, role?: string, inmobiliariaId?: nu
     where: { id: id },
     include: {
       ubicacion: { select: { calle: true, numero: true } },
-      propietario: { select: { nombre: true, apellido: true, razonSocial: true, id: true, identificadorTipo: true, identificadorValor: true } },
+      propietario: { select: PERSONA_DEL_LOTE_SELECT },
+      ...INCLUDE_COPROPIETARIOS,
       fraccion: { select: { numero: true } },
       inquilino: { select: { nombre: true, apellido: true, razonSocial: true, id: true, identificadorTipo: true, identificadorValor: true } },
       ...INCLUDE_ALQUILER_ACTIVO,
@@ -491,37 +611,47 @@ export async function createLote(data: any): Promise<Lote> {
     numero: Number(data.numeroCalle),
   } : undefined;
 
-  return prisma.lote.create({
-    data: {
-      // Mapeo de DTO a Prisma
-      tipo: tipoLoteToPrisma(data.tipo),
-      estado: estadoLoteToPrisma(data.estado),
-      subestado: subestadoLoteToPrisma(data.subestado),
+  // Copropietarios (#427): el principal no se repite (también lo valida el schema) y las personas tienen
+  // que existir. La comprobación y el alta van en la misma transacción (ver bloquearCopropietarios).
+  const copropietarioIds: number[] = data.copropietarioIds ?? [];
+  if (copropietarioIds.includes(data.propietarioId)) throw principalEsCopropietarioError();
 
-      // Campos directos desde el DTO validado por Zod
-      descripcion: data.descripcion,
-      frente: data.frente,
-      fondo: data.fondo,
-      superficie: data.superficie,
-      precio: data.precio,
-      numPartido: data.numPartido,
-      alquiler: data.alquiler,
-      nombreEspacioComun: data.nombreEspacioComun,
-      capacidad: data.capacidad,
-      numero: numeroLote,
-      mapId: mapId || null,
-      // Un lote recién creado arranca sin deuda -> AL_DÍA (deuda = false)
-      // Si no se especifica, establecer false por defecto para que muestre "AL DÍA" en lugar de "N/D"
-      deuda: data.deuda !== undefined ? data.deuda : false,
-
-      // Relaciones por ID
-      fraccion: { connect: { id: data.fraccionId } },
-      propietario: { connect: { id: data.propietarioId } },
-      // Si se proporciona ubicacionId, conectar ubicación existente
-      // Si se proporcionan calle y numeroCalle, crear nueva ubicación
-      ...(data.ubicacionId && { ubicacion: { connect: { id: data.ubicacionId } } }),
-      ...(ubicacionData && !data.ubicacionId && { ubicacion: { create: ubicacionData } }),
-    },
+  return prisma.$transaction(async (tx) => {
+    await bloquearCopropietarios(tx, copropietarioIds);
+    return tx.lote.create({
+      include: { propietario: { select: PERSONA_DEL_LOTE_SELECT }, ...INCLUDE_COPROPIETARIOS },
+      data: {
+        // Mapeo de DTO a Prisma
+        tipo: tipoLoteToPrisma(data.tipo),
+        estado: estadoLoteToPrisma(data.estado),
+        subestado: subestadoLoteToPrisma(data.subestado),
+  
+        // Campos directos desde el DTO validado por Zod
+        descripcion: data.descripcion,
+        frente: data.frente,
+        fondo: data.fondo,
+        superficie: data.superficie,
+        precio: data.precio,
+        numPartido: data.numPartido,
+        alquiler: data.alquiler,
+        nombreEspacioComun: data.nombreEspacioComun,
+        capacidad: data.capacidad,
+        numero: numeroLote,
+        mapId: mapId || null,
+        // Un lote recién creado arranca sin deuda -> AL_DÍA (deuda = false)
+        // Si no se especifica, establecer false por defecto para que muestre "AL DÍA" en lugar de "N/D"
+        deuda: data.deuda !== undefined ? data.deuda : false,
+  
+        // Relaciones por ID
+        fraccion: { connect: { id: data.fraccionId } },
+        propietario: { connect: { id: data.propietarioId } },
+        ...(copropietarioIds.length > 0 && { copropietarios: { connect: copropietarioIds.map((id) => ({ id })) } }),
+        // Si se proporciona ubicacionId, conectar ubicación existente
+        // Si se proporcionan calle y numeroCalle, crear nueva ubicación
+        ...(data.ubicacionId && { ubicacion: { connect: { id: data.ubicacionId } } }),
+        ...(ubicacionData && !data.ubicacionId && { ubicacion: { create: ubicacionData } }),
+      },
+    });
   });
 }
 
@@ -590,25 +720,31 @@ export async function updatedLote(id: number, data: any, role?: string) {
 
   // La autorización para TECNICO ya fue manejada por el middleware y la lógica en getLoteById.
   // Aquí solo transformamos el DTO para la actualización.
-  // estadoEsperado, precioEsperado y alquilerActivoEsperadoId (#396) no se escriben: son los valores
-  // que vio el formulario al abrirse, para detectar que otra operación cambió el lote mientras tanto.
+  // estadoEsperado, precioEsperado y alquilerActivoEsperadoId (#396), propietarioEsperadoId y
+  // copropietarioIdsEsperados (PR #433) no se escriben: son los valores que vio el formulario al
+  // abrirse, para detectar que otra operación cambió el lote mientras tanto.
   const {
-    estado, subestado, tipo, propietarioId, inquilinoId, ocupacion, ubicacionId, superficie, calle, numeroCalle,
-    estadoEsperado, precioEsperado, alquilerActivoEsperadoId, ...rest
+    estado, subestado, tipo, propietarioId, copropietarioIds, inquilinoId, ocupacion, ubicacionId, superficie, calle, numeroCalle,
+    estadoEsperado, precioEsperado, alquilerActivoEsperadoId, propietarioEsperadoId, copropietarioIdsEsperados, ...rest
   } = payload;
   const dataToUpdate: Prisma.LoteUpdateInput = {};
 
   // #396/#398: un cambio comercial (estado, precio u ocupación) informa el valor que vio el
   // formulario. Omitirlo no equivale a "no había nada": sin él no se puede saber si otra operación
   // cambió el lote mientras tanto. null sí es un valor (sin precio, sin alquiler activo).
+  // PR #433: la titularidad es el principal y los copropietarios juntos; cambiar cualquiera de los dos
+  // exige informar ambos como los vio el formulario ([] = sin copropietarios).
+  const cambiaTitularidad = propietarioId !== undefined || copropietarioIds !== undefined;
   const faltantes = [
     estado !== undefined && estadoEsperado === undefined ? 'estadoEsperado' : null,
     rest.precio !== undefined && precioEsperado === undefined ? 'precioEsperado' : null,
     ocupacion !== undefined && alquilerActivoEsperadoId === undefined ? 'alquilerActivoEsperadoId' : null,
+    cambiaTitularidad && propietarioEsperadoId === undefined ? 'propietarioEsperadoId' : null,
+    cambiaTitularidad && copropietarioIdsEsperados === undefined ? 'copropietarioIdsEsperados' : null,
   ].filter(Boolean);
   if (faltantes.length > 0) {
     const error: any = new Error(
-      `Para cambiar el estado, el precio o la ocupación del lote indicá el valor que tenía al abrir el formulario (${faltantes.join(', ')}).`,
+      `Para cambiar el estado, el precio, la ocupación o la titularidad del lote indicá el valor que tenía al abrir el formulario (${faltantes.join(', ')}).`,
     );
     error.statusCode = 400;
     throw error;
@@ -658,7 +794,9 @@ export async function updatedLote(id: number, data: any, role?: string) {
   try {
     const include = {
       ubicacion: { select: { calle: true, numero: true } },
-      propietario: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
+      propietario: { select: PERSONA_DEL_LOTE_SELECT },
+      // #427: la respuesta informa los copropietarios resultantes (el editor la usa como nuevo detalle).
+      ...INCLUDE_COPROPIETARIOS,
       fraccion: { select: { numero: true } },
       inquilino: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
       promociones: {
@@ -691,6 +829,15 @@ export async function updatedLote(id: number, data: any, role?: string) {
       }
 
       assertSinCambiosDesdeElFormulario(bloqueado, { estadoEsperado, precioEsperado });
+
+      // #427 / PR #433: la titularidad esperada se compara con la vigente y principal y copropietarios
+      // se validan contra el resultado, con el lote bloqueado y antes de cualquier escritura; el
+      // reemplazo del conjunto va en el mismo UPDATE del lote.
+      const copropietarios = await prepararCopropietarios(tx, id, propietarioId, copropietarioIds, {
+        propietarioEsperadoId,
+        copropietarioIdsEsperados,
+      });
+      if (copropietarios) dataToUpdate.copropietarios = copropietarios;
 
       if (estadoNuevo && estadoNuevo !== bloqueado.estado) {
         const rechazo = evaluarTransicionManualLote(bloqueado.estado, estadoNuevo, await operacionesVigentes(tx, id));
@@ -837,6 +984,8 @@ function loteConAsociacionesError(): Error & { statusCode: number } {
  * promociones, alquileres y archivos del lote, en cualquier estado (incluidos los dados de baja):
  * son historia comercial o documentos. Borrar la metadata de un archivo dejaría además el objeto
  * huérfano en storage. La ubicación no bloquea: su FK es SET NULL y queda disponible para reasignarse.
+ * Los copropietarios (#427) tampoco: son titulares del lote, igual que el principal, y su vínculo se
+ * borra con el lote (FK CASCADE de la tabla implícita); las personas no se tocan.
  *
  * Atomicidad y carreras: el chequeo y el borrado corren en la misma transacción y el lote es lo único
  * que se borra. Si entre el chequeo y el DELETE aparece una asociación, la FK (RESTRICT) hace fallar

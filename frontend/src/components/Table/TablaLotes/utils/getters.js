@@ -8,6 +8,18 @@ export function getPropietarioNombre(l) {
   return p.razonSocial ?? String(p.id ?? '—');
 }
 
+/** #427: copropietarios del lote (nunca incluye al principal). */
+export function getCopropietarios(l) {
+  return Array.isArray(l?.copropietarios) ? l.copropietarios : [];
+}
+
+/** Columna Propietario de la tabla (#427): "Nombre del principal + N" si tiene copropietarios. */
+export function getPropietarioResumen(l) {
+  const principal = getPropietarioNombre(l);
+  const n = getCopropietarios(l).length;
+  return n > 0 ? `${principal} + ${n}` : principal;
+}
+
 export function getUbicacion(l) {
   const u = l?.ubicacion;
   if (!u || !u.calle) return '—';

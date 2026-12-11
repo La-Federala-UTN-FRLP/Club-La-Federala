@@ -3,14 +3,24 @@
 // El editor manda solo los campos que el usuario cambió respecto de lo que vio al abrir el
 // formulario (`inicial`). Un campo que no tocó no se envía: si otra operación cambió el lote
 // mientras tanto (reserva, venta, promoción, prioridad, alquiler), no se pisa con el valor viejo.
-// Para los cambios comerciales intencionales (estado, precio, ocupación) manda además el valor que
-// vio (estadoEsperado, precioEsperado, alquilerActivoEsperadoId): si ya no es el vigente, el
-// backend responde 409 sin escribir nada.
+// Para los cambios comerciales intencionales (estado, precio, ocupación) y de titularidad
+// (propietario principal, copropietarios) manda además el valor que vio (estadoEsperado,
+// precioEsperado, alquilerActivoEsperadoId, propietarioEsperadoId, copropietarioIdsEsperados): si
+// ya no es el vigente, el backend responde 409 sin escribir nada.
 
 export const toNumberOrNull = (val) => {
   if (val === "" || val === null || val === undefined) return null;
   const n = Number(val);
   return Number.isFinite(n) ? n : null;
+};
+
+/**
+ * IDs de copropietarios normalizados (#427): números, sin repetidos y ordenados. El orden no es un
+ * cambio. null/undefined (lote que no informó sus copropietarios) se conserva como null.
+ */
+export const normalizarCopropietarioIds = (ids) => {
+  if (!Array.isArray(ids)) return null;
+  return [...new Set(ids.map(toNumberOrNull).filter((id) => id != null && id > 0))].sort((a, b) => a - b);
 };
 
 const texto = (v) => (v === null || v === undefined ? "" : String(v).trim());
@@ -56,8 +66,28 @@ export function construirPayloadLote({ form, inicial, detalle, puedeEditarComerc
   if (cambio(form.descripcion, inicial.descripcion)) payload.descripcion = form.descripcion ?? "";
   if (puedeVerDeuda && Boolean(form.deuda) !== Boolean(inicial.deuda)) payload.deuda = Boolean(form.deuda);
 
-  const propietarioId = toNumberOrNull(form.propietarioId);
-  if (cambioNumero(form.propietarioId, inicial.propietarioId) && propietarioId) payload.propietarioId = propietarioId;
+  // Titularidad (#427, PR #433): propietario principal y copropietarios. El backend reemplaza el
+  // conjunto completo, así que se envía solo lo que el usuario cambió, junto con la titularidad que
+  // vio al abrir (`inicial`, la referencia de la sesión): si otra operación la cambió, 409 en lugar
+  // de borrar en silencio una copropiedad. Si el lote abierto no informaba sus copropietarios (null)
+  // no se envía nada de la titularidad: no hay conjunto esperado que informar (el editor deshabilita
+  // ambos selectores en ese caso).
+  const copropietariosIniciales = normalizarCopropietarioIds(inicial.copropietarioIds);
+  const propietarioInicial = toNumberOrNull(inicial.propietarioId);
+  if (copropietariosIniciales && propietarioInicial) {
+    const propietarioId = toNumberOrNull(form.propietarioId);
+    if (propietarioId && propietarioId !== propietarioInicial) payload.propietarioId = propietarioId;
+
+    const copropietarios = normalizarCopropietarioIds(form.copropietarioIds);
+    if (copropietarios && copropietarios.join(",") !== copropietariosIniciales.join(",")) {
+      payload.copropietarioIds = copropietarios;
+    }
+
+    if (payload.propietarioId !== undefined || payload.copropietarioIds !== undefined) {
+      payload.propietarioEsperadoId = propietarioInicial;
+      payload.copropietarioIdsEsperados = copropietariosIniciales;
+    }
+  }
 
   // Ocupación: cambiar de alquilado a no alquilado (o al revés) o de inquilino.
   const cambiaOcupacion = cambio(form.ocupacion, inicial.ocupacion);

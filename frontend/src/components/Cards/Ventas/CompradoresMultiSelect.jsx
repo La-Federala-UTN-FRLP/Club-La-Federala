@@ -8,6 +8,9 @@
 //   error          string|null   — mensaje de error inline (modo editable)
 //   personas       {Persona[]}   — lista completa para el buscador (solo cuando disabled=false)
 //   tooltipReadOnly string|null  — texto del tooltip cuando disabled=true
+// Textos (opcionales; por defecto los de compradores de una venta). Lotes lo reutiliza para los
+// copropietarios (#427):
+//   label, removeTitle, placeholderVacio, placeholderOtro, emptyText
 
 import { Info } from "lucide-react";
 import PersonaSearchSelect from "../Lotes/PersonaSearchSelect.jsx";
@@ -32,6 +35,11 @@ export default function CompradoresMultiSelect({
   error = null,
   personas = [],
   tooltipReadOnly = null,
+  label = "Compradores",
+  removeTitle = "Quitar comprador",
+  placeholderVacio = "Buscar por nombre, apellido o DNI",
+  placeholderOtro = "Agregar otro comprador…",
+  emptyText = "Sin información",
 }) {
   const personasDisponibles = personas.filter(
     (p) => !value.some((c) => String(c.id) === String(p.id))
@@ -41,7 +49,7 @@ export default function CompradoresMultiSelect({
     <div className="buyersBlock">
       <div className="buyersBlock__header">
         <span className="buyersBlock__label">
-          Compradores
+          {label}
           {disabled && tooltipReadOnly && (
             <span
               className="buyersBlock__tooltipIcon"
@@ -71,7 +79,7 @@ export default function CompradoresMultiSelect({
                   type="button"
                   className="buyerRemoveBtn"
                   onClick={() => onRemove?.(c.id)}
-                  title="Quitar comprador"
+                  title={removeTitle}
                 >
                   ×
                 </button>
@@ -82,7 +90,7 @@ export default function CompradoresMultiSelect({
       )}
 
       {value.length === 0 && disabled && (
-        <div className="buyersEmpty">Sin información</div>
+        <div className="buyersEmpty">{emptyText}</div>
       )}
 
       {!disabled && (
@@ -100,9 +108,7 @@ export default function CompradoresMultiSelect({
             }}
             personas={personasDisponibles}
             placeholder={
-              value.length === 0
-                ? "Buscar por nombre, apellido o DNI"
-                : "Agregar otro comprador…"
+              value.length === 0 ? placeholderVacio : placeholderOtro
             }
           />
         </div>

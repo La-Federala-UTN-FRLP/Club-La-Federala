@@ -33,7 +33,7 @@ export async function cleanupPlan() {
         'alquileres de inquilinos demo en lotes no demo': await prisma.alquiler.count({ where: { inquilinoId: { in: P }, loteId: { notIn: L } } }),
         'pagos no demo sobre ventas demo': await prisma.pagoRegistrado.count({ where: { ventaId: { in: V }, NOT: { referencia: { startsWith: DEMO_PAGO_PREFIX } } } }),
         'personas no demo vinculadas a personas o inmobiliarias demo': await prisma.persona.count({ where: { NOT: demoPersona, OR: [{ jefeDeFamiliaId: { in: P } }, { inmobiliariaId: { in: I } }] } }),
-        'lotes no demo con propietario o inquilino demo': await prisma.lote.count({ where: { NOT: demoLote, OR: [{ propietarioId: { in: P } }, { inquilinoId: { in: P } }] } }),
+        'lotes no demo con propietario, copropietario o inquilino demo': await prisma.lote.count({ where: { NOT: demoLote, OR: [{ propietarioId: { in: P } }, { inquilinoId: { in: P } }, { copropietarios: { some: { id: { in: P } } } }] } }),
     };
     const borrar = {
         pagos: await prisma.pagoRegistrado.count({ where: { ventaId: { in: V } } }),

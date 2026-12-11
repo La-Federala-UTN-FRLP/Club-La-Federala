@@ -41,7 +41,8 @@ export const lotesTablePreset = {
     const fmtM2    = fmt.fmtM2;
     const fmtM     = fmt.fmtM;
 
-    const getPropietarioNombre = getters.getPropietarioNombre;
+    // #427: "Nombre principal + N" cuando el lote tiene copropietarios.
+    const getPropietarioNombre = getters.getPropietarioResumen ?? getters.getPropietarioNombre;
     const getUbicacion         = getters.getUbicacion;
     const getTipo              = getters.getTipo;
     const getFraccion          = getters.getFraccion;

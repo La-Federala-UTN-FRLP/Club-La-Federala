@@ -59,8 +59,14 @@ function formularioViejo(abierto: { propietarioId: number }, cambios: Record<str
     };
 }
 
-/** El mismo formulario completo, pero informando los valores que vio al abrirse (ya desactualizados). */
-const VISTO_AL_ABRIR = { estadoEsperado: 'Disponible', precioEsperado: 1000, alquilerActivoEsperadoId: null };
+/**
+ * El mismo formulario completo, pero informando los valores que vio al abrirse (ya desactualizados).
+ * Como reenvía propietarioId, informa también la titularidad que vio (PR #433): esa no cambió.
+ */
+const vistoAlAbrir = (abierto: { propietarioId: number }) => ({
+    estadoEsperado: 'Disponible', precioEsperado: 1000, alquilerActivoEsperadoId: null,
+    propietarioEsperadoId: abierto.propietarioId, copropietarioIdsEsperados: [],
+});
 
 /** Lo que devuelve updatedLote, con la ocupación resultante (PR #426). */
 type RespuestaLote = {
@@ -156,7 +162,7 @@ describe('#396 edición descriptiva después de una operación comercial posteri
         await operar(abierto.id);
         const antes = await lote(abierto.id);
 
-        await expect(editar(abierto.id, formularioViejo(abierto, { descripcion: 'Frente al lago', ...VISTO_AL_ABRIR }))).rejects.toMatchObject({
+        await expect(editar(abierto.id, formularioViejo(abierto, { descripcion: 'Frente al lago', ...vistoAlAbrir(abierto) }))).rejects.toMatchObject({
             statusCode: 409,
             message: expect.stringMatching(/cambió desde que abriste el formulario/),
         });
@@ -407,7 +413,10 @@ describe('#398 alquileres activos', () => {
 
         // El propietario inexistente falla en el UPDATE del lote, después de crear el alquiler en la
         // misma transacción (P2025 del connect, que el service informa como 404).
-        await expect(editar(abierto.id, { ocupacion: 'ALQUILADO', inquilinoId: await inquilino(), alquilerActivoEsperadoId: null, propietarioId: 999999 }))
+        await expect(editar(abierto.id, {
+            ocupacion: 'ALQUILADO', inquilinoId: await inquilino(), alquilerActivoEsperadoId: null,
+            propietarioId: 999999, propietarioEsperadoId: abierto.propietarioId, copropietarioIdsEsperados: [],
+        }))
             .rejects.toMatchObject({ statusCode: 404 });
 
         expect(await prisma.alquiler.count({ where: { loteId: abierto.id } })).toBe(0);

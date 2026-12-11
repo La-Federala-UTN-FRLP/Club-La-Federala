@@ -68,7 +68,8 @@ const baseColumns = [
   {
     id: 'lotes',
     header: 'Lotes',
-    accessor: (row) => row._count?.lotesPropios ?? 0,
+    // #427: lotes como propietario principal o copropietario.
+    accessor: (row) => (row._count?.lotesPropios ?? 0) + (row._count?.lotesCopropiedad ?? 0),
     width: 100,
     sortable: true,
     align: 'center',

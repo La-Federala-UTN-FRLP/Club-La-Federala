@@ -129,7 +129,8 @@ const TablaPersonas = ({
     
     // Botón "Grupo familiar" (solo para propietarios/inquilinos operativos)
     if (onGrupoFamiliar) {
-      const esPropietario = (persona._count?.lotesPropios ?? 0) > 0;
+      // #427: un copropietario también es propietario.
+      const esPropietario = (persona._count?.lotesPropios ?? 0) > 0 || (persona._count?.lotesCopropiedad ?? 0) > 0;
       const esInquilino = (persona._count?.alquileres ?? 0) > 0 || persona.esInquilino === true;
       const esAplicable = esPropietario || esInquilino;
       const esMiembroFamiliar = persona.categoria === 'MIEMBRO_FAMILIAR';

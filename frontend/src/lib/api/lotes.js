@@ -32,6 +32,15 @@ const deriveMapId = (row = {}) => {
   return strOrNull(candidate);
 };
 
+// Mensaje de error de la API: un 400 de validación trae el detalle en errors[] (p. ej. copropietarios
+// repetidos o el principal repetido, #427); se muestra ese detalle en lugar de "Datos inválidos".
+export function mensajeErrorApi(json, porDefecto) {
+  const detalle = Array.isArray(json?.errors)
+    ? [...new Set(json.errors.map((e) => e?.message).filter(Boolean))].join(". ")
+    : "";
+  return detalle || json?.message || porDefecto;
+}
+
 // --------------------------- MAPEO BACK -> UI ---------------------------
 function fromApi(x = {}) {
   const id = parseId(x.id ?? x.loteId ?? x.Id);
@@ -125,7 +134,7 @@ async function apiCreate(payload) {
   const res  = await http(PRIMARY, { method: "POST", body: payload });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const error = new Error(json?.message || "Error al crear lote");
+    const error = new Error(mensajeErrorApi(json, "Error al crear lote"));
     error.statusCode = res.status;
     error.response = { status: res.status };
     throw error;
@@ -137,7 +146,12 @@ async function apiCreate(payload) {
 async function apiUpdate(id, payload) {
   const res  = await http(`${PRIMARY}/${id}`, { method: "PUT", body: payload });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(json?.message || "Error al actualizar lote");
+  if (!res.ok) {
+    // El status permite al editor distinguir un conflicto (409: el lote cambió desde que se abrió).
+    const error = new Error(mensajeErrorApi(json, "Error al actualizar lote"));
+    error.statusCode = res.status;
+    throw error;
+  }
   const row = json?.data ?? json;
   return ok(fromApi(row));
 }

@@ -33,7 +33,7 @@ const prisma = prismaReal as unknown as {
 };
 
 const SIN_ASOCIACIONES = {
-    lotesPropios: 0, lotesAlquilados: 0, alquileres: 0, Reserva: 0, Venta: 0, ventasComoComprador: 0, miembrosFamilia: 0,
+    lotesPropios: 0, lotesCopropiedad: 0, lotesAlquilados: 0, alquileres: 0, Reserva: 0, Venta: 0, ventasComoComprador: 0, miembrosFamilia: 0,
 };
 const conteo = (counts: Partial<typeof SIN_ASOCIACIONES>) => ({ _count: { ...SIN_ASOCIACIONES, ...counts } });
 
@@ -73,6 +73,7 @@ describe('deletePersonaDefinitivo', () => {
         ['co-compradora de una venta', { ventasComoComprador: 1 }],
         ['comprador principal', { Venta: 1 }],
         ['propietaria de un lote', { lotesPropios: 1 }],
+        ['copropietaria de un lote (#427)', { lotesCopropiedad: 1 }],
         ['inquilina de un lote', { lotesAlquilados: 1 }],
         ['con alquileres', { alquileres: 1 }],
         ['con reservas', { Reserva: 1 }],

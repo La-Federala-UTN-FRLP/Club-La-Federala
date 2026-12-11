@@ -182,6 +182,7 @@ export default function Personas() {
       const counts = detalle._count || {};
       const tieneAsociaciones = 
         (counts.lotesPropios || 0) > 0 ||
+        (counts.lotesCopropiedad || 0) > 0 ||
         (counts.lotesAlquilados || 0) > 0 ||
         (counts.alquileres || 0) > 0 ||
         (counts.Reserva || 0) > 0 ||

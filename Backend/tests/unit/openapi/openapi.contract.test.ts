@@ -12,6 +12,7 @@ import path from 'path';
 import YAML from 'yaml';
 import app, { apiRouters } from '../../../src/app';
 import { authenticate } from '../../../src/middlewares/auth.middleware';
+import { updateLoteSchema } from '../../../src/validations/lote.validation';
 
 const SPEC_PATH = path.resolve(__dirname, '../../../documents/documentacionApi.yaml');
 const spec = YAML.parse(fs.readFileSync(SPEC_PATH, 'utf8'));
@@ -198,5 +199,24 @@ describe('OpenAPI — respuestas por tipo de operación', () => {
     test('el campo legacy `error` de auth está marcado deprecated', () => {
         const auth = spec.components.schemas.AuthErrorResponse.allOf[1].properties.error;
         expect(auth.deprecated).toBe(true);
+    });
+});
+
+describe('OpenAPI — PUT /lotes/{id}: valores esperados (#396, PR #433)', () => {
+    const put = () => opByKey.get('PUT /api/lotes/{id}');
+    const actualizar = () => spec.components.schemas.LoteActualizar.properties;
+
+    test('LoteActualizar documenta cada campo del schema de actualización, incluida la titularidad esperada', () => {
+        const documentados = Object.keys(actualizar());
+        for (const campo of Object.keys(updateLoteSchema.shape)) expect(documentados).toContain(campo);
+        expect(actualizar().copropietarioIdsEsperados).toMatchObject({ type: 'array', items: { $ref: '#/components/schemas/IdEntrada' } });
+        expect(actualizar().propietarioEsperadoId.nullable).toBeUndefined();
+    });
+
+    test('documenta el 400 por valores esperados omitidos y el 409 por titularidad desactualizada', () => {
+        expect(put().responses['400'].content['application/json'].example.message).toMatch(/propietarioEsperadoId, copropietarioIdsEsperados/);
+        expect(put().responses['409'].description).toMatch(/titularidad/);
+        expect(put().description).toMatch(/propietarioEsperadoId/);
+        expect(put().description).toMatch(/copropietarioIdsEsperados/);
     });
 });

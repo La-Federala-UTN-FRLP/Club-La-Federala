@@ -43,7 +43,7 @@ export interface Persona {
     estado?: string;
     inmobiliariaId?: number | null;
     inmobiliaria?: { id: number; nombre: string } | null;
-    _count?: { lotesPropios?: number; lotesAlquilados?: number; Reserva?: number; Venta?: number };
+    _count?: { lotesPropios?: number; lotesCopropiedad?: number; lotesAlquilados?: number; Reserva?: number; Venta?: number };
 
     // Extensiones para módulo Propietarios/Inquilinos y Grupo Familiar
     esPropietario?: boolean;
@@ -54,6 +54,8 @@ export interface Persona {
     
     // Arrays mínimos para mini detalles
     lotesPropios?: Array<{ id: number; numero: number | null; mapId: string | null; fraccionNumero: number }>;
+    /** #427: lotes donde la persona es copropietaria (no propietaria principal). */
+    lotesCopropiedad?: Array<{ id: number; numero: number | null; mapId: string | null; fraccionNumero: number }>;
     lotesAlquilados?: Array<{ id: number; numero: number | null; mapId: string | null; fraccionNumero: number; estado: string }>;
     reservas?: Array<{ id: number; numero: string; createdAt: Date; loteId: number }>;
     ventas?: Array<{ id: number; numero: string }>;
@@ -78,6 +80,8 @@ export interface LoteVenta extends Lote {
     deuda?: boolean;
     precio: number;
     propietario: Persona;
+    /** #427: titulares además del propietario principal (nunca lo incluye). */
+    copropietarios?: Persona[];
     ubicacion: Ubicacion;
 }
 
