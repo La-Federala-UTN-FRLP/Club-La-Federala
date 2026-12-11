@@ -580,8 +580,13 @@ paths:
         respetan las transiciones del lifecycle (400/409) y se confirman contra el estado vigente: si
         otra operación cambió la reserva mientras tanto (expiración, aceptación, una venta), responde
         409 sin tocar el lote. Una reserva consumida por una venta no cambia de estado (400) y no
-        cuenta como vigente. Reactivar exige, al confirmar, que el lote siga Disponible o En Promoción,
-        sin otra reserva vigente ni prioridad activa (409).
+        cuenta como vigente. Tampoco cambia su seña, cliente, fecha de reserva ni plazo (AI-063): un
+        cambio efectivo de cualquiera responde 409 sin aplicar ningún campo del request; reenviar el
+        mismo valor no es un cambio y el número de reserva sigue siendo editable. Se decide con el lote
+        bloqueado, así que una venta que consume la reserva y una edición concurrente no se pisan (la
+        venta también exige que la reserva conserve el cliente validado). Reactivar exige, al
+        confirmar, que el lote siga Disponible o En Promoción, sin otra reserva vigente ni prioridad
+        activa (409).
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -1012,6 +1017,8 @@ paths:
       description: >-
         Venta eliminada o cancelada → 409. Se aplica de a uno con los pagos de la misma cuota, sobre
         el saldo actualizado. Si el plan se reemplazó mientras se aplicaba, 409 sin aplicarlo (#399).
+        Recalcula el estado de cobro con el saldo del plan vigente y todos los pagos de la venta,
+        también los imputados a planes reemplazados.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -1087,7 +1094,16 @@ paths:
         concurrente, responde 409 sin escrituras. Un formulario armado sobre un saldo anterior (mismo
         plan, pero con un pago registrado después) se rechaza porque la suma de las cuotas ya no
         coincide con el saldo real recalculado por el servidor (409, sin escrituras). Esa comparación
-        tolera hasta 0,01 por redondeo (#401).
+        tolera hasta 0,01 por redondeo (#401). También corrige un plan vigente sin pagos (R-14,
+        AI-063): el saldo incluye los recargos aplicados, que no se pueden perdonar con la corrección.
+        Si el plan inicial (versión 1) no cierra con monto de la venta − seña de la reserva consumida,
+        el saldo a refinanciar no es determinable y responde 409 sin escrituras
+        (`planificacion.requiereRevision`). El responsable (`createdBy`) es el usuario autenticado.
+        El estado de cobro resultante considera todos los pagos de la venta y el saldo del plan nuevo.
+        Trazabilidad (AI-063): `origen` (CORRECCION o REFINANCIACION) y `motivo` son obligatorios; un
+        cliente que no los envía recibe 400 sin escrituras. Con pagos registrados en la venta (en
+        cualquier versión) solo se admite REFINANCIACION (409). INICIAL y CORRECCION_MONTO no se
+        aceptan: los asignan el alta y la corrección de monto. La etiqueta no cambia el importe.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -1107,6 +1123,52 @@ paths:
                   success: { type: boolean, enum: [true] }
                   message: { type: string, example: Plan de pago reemplazado correctamente }
                   data: { $ref: '#/components/schemas/ReemplazoPlanResultado' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  /ventas/{ventaId}/pagos/plan/corregir-monto:
+    parameters:
+      - $ref: '#/components/parameters/VentaId'
+    post:
+      tags: [Pagos]
+      operationId: corregirMontoVenta
+      summary: Corregir el monto de la venta y generar una nueva versión del plan
+      description: >-
+        Solo para una venta INICIADA, operativa, con plan vigente, sin pagos registrados, sin recargos
+        en ninguna versión del plan, sin boleto ni escritura cargados y con la financiación coherente
+        (AI-063, RN-008). En una transacción con la venta bloqueada: actualiza el monto, cierra el plan
+        vigente (REEMPLAZADO) y crea la versión siguiente (origen CORRECCION_MONTO) cuyo total es el
+        capital nuevo (monto nuevo − seña de la reserva consumida), y registra la corrección
+        (`CorreccionMontoVenta`). La moneda es la del plan vigente. `montoEsperado` y
+        `planVigenteEsperadoId` son los que el operador estaba viendo: si cambiaron, 409 sin escrituras.
+        CON_BOLETO, ESCRITURADO, CANCELADA o eliminada → 409. Monto nuevo igual al actual o capital
+        no positivo → 400. No modifica la reserva (oferta, seña, cliente). `PUT /ventas/{id}` sigue
+        rechazando el cambio de monto con plan vigente. El estado de cobro se recalcula (sin pagos:
+        PENDIENTE), también si tenía un valor manual.
+      x-roles: [ADMINISTRADOR, GESTOR]
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CorreccionMontoVentaEntrada' }
+      responses:
+        '201':
+          description: Monto corregido y nueva versión del plan creada
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  message: { type: string, example: 'Monto de la venta corregido: se generó una nueva versión del plan' }
+                  data: { $ref: '#/components/schemas/CorreccionMontoVentaResultado' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -3482,11 +3544,25 @@ components:
         descripcion: { type: string }
         montoAnticipo: { $ref: '#/components/schemas/NumeroEntrada' }
         observaciones: { type: string }
+    OrigenPlanPago:
+      type: string
+      enum: [INICIAL, CORRECCION, REFINANCIACION, CORRECCION_MONTO]
+      description: Por qué existe la versión del plan (AI-063). null en versiones anteriores a la trazabilidad.
+    MotivoVersionPlan:
+      type: string
+      minLength: 1
+      maxLength: 500
+      description: Motivo de la nueva versión; se recorta y no puede quedar vacío.
     PlanPagoReemplazar:
       type: object
-      required: [nombre, tipoFinanciacion, cantidadCuotas, fechaInicio, cuotas, planVigenteEsperadoId]
+      required: [nombre, tipoFinanciacion, cantidadCuotas, fechaInicio, cuotas, planVigenteEsperadoId, origen, motivo]
       description: Mismas reglas de cuotas que PlanPagoCrear; el total lo fija el saldo pendiente real.
       properties:
+        origen:
+          type: string
+          enum: [CORRECCION, REFINANCIACION]
+          description: CORRECCION solo si la venta no tiene pagos registrados.
+        motivo: { $ref: '#/components/schemas/MotivoVersionPlan' }
         planVigenteEsperadoId:
           allOf: [{ $ref: '#/components/schemas/IdEntrada' }]
           description: Id del plan vigente que el operador estaba viendo al preparar el reemplazo (#399).
@@ -3499,6 +3575,64 @@ components:
         descripcion: { type: string }
         montoAnticipo: { $ref: '#/components/schemas/NumeroEntrada' }
         observaciones: { type: string }
+    CorreccionMontoVentaEntrada:
+      type: object
+      required: [montoEsperado, montoNuevo, planVigenteEsperadoId, motivo, nombre, tipoFinanciacion, cantidadCuotas, fechaInicio, cuotas]
+      description: >-
+        Mismas reglas de cuotas que PlanPagoCrear; el total lo fija el servidor (monto nuevo − seña).
+      properties:
+        montoEsperado:
+          allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
+          description: Monto actual de la venta que el operador estaba viendo.
+        montoNuevo: { $ref: '#/components/schemas/NumeroEntrada' }
+        planVigenteEsperadoId:
+          allOf: [{ $ref: '#/components/schemas/IdEntrada' }]
+          description: Id del plan vigente que el operador estaba viendo.
+        motivo: { $ref: '#/components/schemas/MotivoVersionPlan' }
+        nombre: { type: string, minLength: 1, maxLength: 100 }
+        tipoFinanciacion: { $ref: '#/components/schemas/TipoFinanciacion' }
+        cantidadCuotas: { $ref: '#/components/schemas/NumeroEntrada' }
+        fechaInicio: { $ref: '#/components/schemas/FechaEntrada' }
+        cuotas: { type: array, minItems: 1, items: { $ref: '#/components/schemas/CuotaEntrada' } }
+        descripcion: { type: string }
+        montoAnticipo: { $ref: '#/components/schemas/NumeroEntrada' }
+        observaciones: { type: string }
+    CorreccionMontoVenta:
+      type: object
+      description: >-
+        Corrección de monto registrada. Motivo, responsable y fecha son los del plan nuevo. Montos como number.
+      properties:
+        id: { type: integer }
+        montoAnterior: { type: number }
+        montoNuevo: { type: number }
+        senaConsiderada: { type: number }
+        moneda: { $ref: '#/components/schemas/Moneda' }
+        versionAnterior: { type: integer }
+        versionNueva: { type: integer }
+        planAnteriorId: { type: integer }
+        planNuevoId: { type: integer }
+        motivo: { type: string, nullable: true }
+        createdBy: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+    CorreccionMontoVentaResultado:
+      type: object
+      required: [correccion, planAnterior, planNuevo, estadoCobro]
+      properties:
+        correccion:
+          type: object
+          properties:
+            id: { type: integer }
+            montoAnterior: { type: number }
+            montoNuevo: { type: number }
+            senaConsiderada: { type: number }
+            capitalAnterior: { type: number }
+            capitalNuevo: { type: number }
+            moneda: { $ref: '#/components/schemas/Moneda' }
+            versionAnterior: { type: integer }
+            versionNueva: { type: integer }
+        planAnterior: { type: object }
+        planNuevo: { $ref: '#/components/schemas/PlanPagoResumen' }
+        estadoCobro: { $ref: '#/components/schemas/EstadoCobro' }
     PagoRegistrar:
       type: object
       required: [cuotaId, fechaPago, monto, medioPago]
@@ -3549,6 +3683,10 @@ components:
         observaciones: { type: string, nullable: true }
         createdAt: { type: string, format: date-time }
         createdBy: { type: string, nullable: true }
+        origen:
+          allOf: [{ $ref: '#/components/schemas/OrigenPlanPago' }]
+          nullable: true
+        motivo: { type: string, nullable: true }
     PlanPagoPersistido:
       type: object
       description: Plan tal como queda en la base, con sus cuotas. Montos Decimal como string.
@@ -3592,6 +3730,10 @@ components:
               fechaPago: { type: string, format: date-time }
               esPagoPrevioReserva: { type: boolean }
         planesHistoricos: { type: array, items: { type: object } }
+        correccionesMonto:
+          type: array
+          description: Correcciones de monto de la venta, de la más antigua a la más reciente.
+          items: { $ref: '#/components/schemas/CorreccionMontoVenta' }
         resumen:
           type: object
           properties:
@@ -3608,6 +3750,48 @@ components:
             montoVenta: { type: number }
             montoSenaReserva: { type: number }
             saldoAPlanificar: { type: number }
+            saldoReemplazo:
+              type: number
+              nullable: true
+              description: >-
+                Saldo que refinanciaría un reemplazo del plan vigente (Σ exigible − Σ pagos del plan),
+                calculado igual que en `reemplazarPlanPago`. null sin plan vigente. En un plan inicial
+                cargado sobre el monto total de la venta con la seña aparte (datos anteriores a I8)
+                difiere de `resumen.saldoPendienteTotal`, que descuenta la seña.
+            pagosPlanVigente:
+              type: number
+              nullable: true
+              description: Σ pagos registrados imputados al plan vigente. null sin plan vigente.
+            recargosPlanVigente:
+              type: number
+              nullable: true
+              description: Σ recargos aplicados a las cuotas del plan vigente (incluidos en `saldoReemplazo`). null sin plan vigente.
+            requiereRevision:
+              type: boolean
+              description: >-
+                true si el plan inicial (versión 1) no coincide con monto de la venta − seña de la
+                reserva consumida, si una corrección de monto registrada no encadena con sus planes o
+                con el monto actual, o si una versión que no es corrección de monto no financia el
+                saldo de la anterior (Σ exigible − Σ pagos de esa versión) (#315, AI-063). Pago,
+                recargo, reemplazo y corrección de monto responden 409 sin escrituras; la consulta no
+                se restringe.
+            causaRevision:
+              type: string
+              nullable: true
+              enum: [PLAN_INICIAL_NO_COINCIDE, CORRECCION_MONTO_INCONSISTENTE, REEMPLAZO_NO_CONSERVA_SALDO, null]
+            montoPlanInicial:
+              type: number
+              nullable: true
+              description: Total planificado de la versión 1. null si la venta no tiene planes.
+            origenesReemplazo:
+              type: array
+              items: { type: string, enum: [CORRECCION, REFINANCIACION] }
+              description: Orígenes que admite hoy un reemplazo (con pagos registrados, solo REFINANCIACION).
+            correccionMonto:
+              type: object
+              properties:
+                habilitada: { type: boolean }
+                motivoNoHabilitada: { type: string, nullable: true }
     PagoRegistrado:
       type: object
       description: Montos como number.

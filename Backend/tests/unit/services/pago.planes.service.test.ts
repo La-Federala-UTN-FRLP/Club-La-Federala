@@ -4,10 +4,12 @@
 // previa. Las carreras reales se prueban sobre PostgreSQL en tests/integration/pagos.concurrencia.int.test.ts.
 const mockTx = {
     $queryRaw: jest.fn(),
-    planPago: { findFirst: jest.fn(), updateMany: jest.fn(), create: jest.fn(), findUnique: jest.fn() },
-    cuotaPlanPago: { aggregate: jest.fn(), createMany: jest.fn(), findMany: jest.fn() },
-    pagoRegistrado: { aggregate: jest.fn() },
+    planPago: { findFirst: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), create: jest.fn(), findUnique: jest.fn() },
+    // groupBy: sumas por plan de la conservación del saldo entre versiones (evaluarBaseFinanciacion).
+    cuotaPlanPago: { aggregate: jest.fn(), createMany: jest.fn(), findMany: jest.fn(), groupBy: jest.fn(async () => []) },
+    pagoRegistrado: { aggregate: jest.fn(), count: jest.fn(), groupBy: jest.fn(async () => []) },
     reserva: { findUnique: jest.fn() },
+    correccionMontoVenta: { findMany: jest.fn() },
     venta: { update: jest.fn() },
 };
 
@@ -15,9 +17,11 @@ jest.mock('../../../src/config/prisma', () => ({
     __esModule: true,
     default: {
         venta: { findUnique: jest.fn() },
-        planPago: { findFirst: jest.fn() },
-        pagoRegistrado: { count: jest.fn(), aggregate: jest.fn() },
-        cuotaPlanPago: { aggregate: jest.fn() },
+        planPago: { findFirst: jest.fn(), findMany: jest.fn() },
+        reserva: { findUnique: jest.fn() },
+        correccionMontoVenta: { findMany: jest.fn() },
+        pagoRegistrado: { count: jest.fn(), aggregate: jest.fn(), groupBy: jest.fn(async () => []) },
+        cuotaPlanPago: { aggregate: jest.fn(), groupBy: jest.fn(async () => []) },
         $transaction: jest.fn(async (cb: (tx: unknown) => unknown) => cb(mockTx)),
     },
 }));
@@ -27,14 +31,17 @@ import { createPlanPagoInicial, reemplazarPlanPagoVigente } from '../../../src/s
 import {
     MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO,
     MENSAJE_SALDO_REEMPLAZO_CAMBIO,
+    MENSAJE_CORRECCION_CON_PAGOS,
 } from '../../../src/services/pagoPlanReemplazo.service';
 import { MENSAJE_MONTO_VENTA_CAMBIO } from '../../../src/services/pago.service';
-import { MENSAJE_VENTA_CANCELADA_SIN_PLANES } from '../../../src/services/pago.shared';
+import { MENSAJE_FINANCIACION_REQUIERE_REVISION, MENSAJE_VENTA_CANCELADA_SIN_PLANES } from '../../../src/services/pago.shared';
 
 type Mock = jest.Mock;
 const prisma = prismaReal as unknown as {
     venta: { findUnique: Mock };
-    planPago: { findFirst: Mock };
+    planPago: { findFirst: Mock; findMany: Mock };
+    reserva: { findUnique: Mock };
+    correccionMontoVenta: { findMany: Mock };
     pagoRegistrado: { count: Mock; aggregate: Mock };
     cuotaPlanPago: { aggregate: Mock };
     $transaction: Mock;
@@ -47,6 +54,8 @@ const sumas = (exigible: number, pagos: number) => ({
 
 let saldoEnTx = sumas(9000, 1000);
 let vigenteEnTx: { id: number } | null;
+/** Planes de la venta para `evaluarBaseFinanciacion` (venta de 9000 sin seña: v1 coherente). */
+const PLANES_COHERENTES = [{ version: 1, montoTotalPlanificado: 9000, moneda: 'ARS', origen: 'INICIAL' }];
 
 const cronograma = (montos: number[]) =>
     montos.map((montoOriginal, i) => ({
@@ -57,6 +66,7 @@ const reemplazo = (planVigenteEsperadoId = 7, montos = [4000, 4000]) =>
     reemplazarPlanPagoVigente(1, {
         nombre: 'Refinanciado', tipoFinanciacion: 'CUOTAS_FIJAS', cantidadCuotas: montos.length,
         fechaInicio: '2030-01-01T00:00:00.000Z', cuotas: cronograma(montos), planVigenteEsperadoId,
+        origen: 'REFINANCIACION', motivo: 'Refinanciación pedida por el comprador',
     } as any);
 
 const sinEscrituras = () => {
@@ -70,6 +80,9 @@ beforeEach(() => {
     jest.clearAllMocks();
     prisma.venta.findUnique.mockResolvedValue({ id: 1, estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 9000, reservaConsumo: null });
     prisma.planPago.findFirst.mockResolvedValue({ id: 7, version: 1, moneda: 'ARS', nombre: 'Plan', estadoPlan: 'VIGENTE' });
+    prisma.planPago.findMany.mockResolvedValue(PLANES_COHERENTES);
+    prisma.correccionMontoVenta.findMany.mockResolvedValue([]);
+    prisma.reserva.findUnique.mockResolvedValue(null);
     prisma.pagoRegistrado.count.mockResolvedValue(1);
     // Lectura previa (fuera de la transacción): saldo real 8000.
     prisma.cuotaPlanPago.aggregate.mockResolvedValue(sumas(9000, 1000).cuotas);
@@ -79,6 +92,9 @@ beforeEach(() => {
     vigenteEnTx = { id: 7 };
     mockTx.$queryRaw.mockResolvedValue([{ estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 9000 }]);
     mockTx.planPago.findFirst.mockImplementation(async () => vigenteEnTx);
+    mockTx.planPago.findMany.mockResolvedValue(PLANES_COHERENTES);
+    mockTx.correccionMontoVenta.findMany.mockResolvedValue([]);
+    mockTx.pagoRegistrado.count.mockResolvedValue(1);
     mockTx.cuotaPlanPago.aggregate.mockImplementation(async () => saldoEnTx.cuotas);
     mockTx.pagoRegistrado.aggregate.mockImplementation(async (args: { where: { planPagoId?: number } }) =>
         args.where.planPagoId != null ? saldoEnTx.pagos : { _sum: { monto: 1000 } },
@@ -106,9 +122,35 @@ describe('reemplazarPlanPagoVigente (#399)', () => {
         expect(mockTx.planPago.findFirst.mock.invocationCallOrder[0]).toBeLessThan(mockTx.planPago.updateMany.mock.invocationCallOrder[0]);
         expect(mockTx.planPago.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 7, esVigente: true } }));
         expect(mockTx.planPago.create).toHaveBeenCalledWith({
-            data: expect.objectContaining({ version: 2, montoTotalPlanificado: 8000, esVigente: true }),
+            data: expect.objectContaining({
+                version: 2, montoTotalPlanificado: 8000, esVigente: true,
+                origen: 'REFINANCIACION', motivo: 'Refinanciación pedida por el comprador',
+            }),
         });
         expect(r.saldoPendienteRealUsado).toBe(8000);
+    });
+
+    // AI-063: con pagos en la venta (decidido con el lock tomado) la versión nueva solo puede ser una
+    // refinanciación; la etiqueta no cambia el importe.
+    test('CORRECCION con pagos registrados en la venta → 409 sin escrituras', async () => {
+        const r = reemplazarPlanPagoVigente(1, {
+            nombre: 'Corregido', tipoFinanciacion: 'CUOTAS_FIJAS', cantidadCuotas: 2, fechaInicio: '2030-01-01T00:00:00.000Z',
+            cuotas: cronograma([4000, 4000]), planVigenteEsperadoId: 7, origen: 'CORRECCION', motivo: 'Cuotas mal cargadas',
+        } as any);
+
+        await expect(r).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_CORRECCION_CON_PAGOS });
+        expect(mockTx.pagoRegistrado.count).toHaveBeenCalledWith({ where: { ventaId: 1 } });
+        sinEscrituras();
+    });
+
+    test('sin motivo (llamada interna sin pasar por Zod) → 400 sin crear la versión', async () => {
+        const r = reemplazarPlanPagoVigente(1, {
+            nombre: 'Refinanciado', tipoFinanciacion: 'CUOTAS_FIJAS', cantidadCuotas: 2, fechaInicio: '2030-01-01T00:00:00.000Z',
+            cuotas: cronograma([4000, 4000]), planVigenteEsperadoId: 7, origen: 'REFINANCIACION', motivo: '   ',
+        } as any);
+
+        await expect(r).rejects.toMatchObject({ statusCode: 400 });
+        expect(mockTx.planPago.create).not.toHaveBeenCalled();
     });
 
     test('solicitud preparada sobre otro plan → 409 sin abrir la transacción', async () => {
@@ -150,6 +192,16 @@ describe('reemplazarPlanPagoVigente (#399)', () => {
         await expect(reemplazo()).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO });
     });
 
+    // AI-063: la base de la financiación se vuelve a evaluar con la venta bloqueada (la corrección sin
+    // pagos se prueba sobre PostgreSQL en finanzas.coherencia.int.test.ts).
+    test('base de la financiación incoherente al tomar el lock → 409 "requiere revisión" sin escrituras', async () => {
+        // Antes del lock la venta no tenía seña; con el lock tomado, el plan v1 (9000) + seña (1000) ≠ monto (9000).
+        mockTx.reserva.findUnique.mockResolvedValue({ sena: 1000 });
+
+        await expect(reemplazo()).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_FINANCIACION_REQUIERE_REVISION });
+        sinEscrituras();
+    });
+
     test('venta dada de baja mientras esperaba el lock → 409 sin escrituras', async () => {
         mockTx.$queryRaw.mockResolvedValue([{ estado: 'INICIADA', estadoOperativo: 'ELIMINADO', monto: 9000 }]);
 
@@ -177,7 +229,7 @@ describe('createPlanPagoInicial (#399)', () => {
         expect((mockTx.$queryRaw.mock.calls[0][0] as TemplateStringsArray).join('?')).toMatch(/"Venta".*FOR NO KEY UPDATE/);
         expect(mockTx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(mockTx.planPago.findFirst.mock.invocationCallOrder[0]);
         expect(mockTx.planPago.findFirst.mock.invocationCallOrder[0]).toBeLessThan(mockTx.planPago.create.mock.invocationCallOrder[0]);
-        expect(mockTx.planPago.create).toHaveBeenCalledWith({ data: expect.objectContaining({ version: 1, montoTotalPlanificado: 9000 }) });
+        expect(mockTx.planPago.create).toHaveBeenCalledWith({ data: expect.objectContaining({ version: 1, montoTotalPlanificado: 9000, origen: 'INICIAL' }) });
     });
 
     test('otra alta confirmó mientras esperaba el lock → 409 sin crear el plan', async () => {

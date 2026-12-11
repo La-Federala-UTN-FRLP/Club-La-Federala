@@ -6,10 +6,10 @@ import { useEffect, useState, useRef, useMemo } from "react";
 import { useForm, useFieldArray, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Trash2, Info } from "lucide-react";
-import { createPlanPagoInicial, reemplazarPlanPago } from "../../lib/api/pagos";
+import { corregirMontoVenta, createPlanPagoInicial, reemplazarPlanPago } from "../../lib/api/pagos";
 import { toDateInputValue, fromDateInputToISO } from "../../utils/ventaDateUtils";
-import { mapPagoBackendError, mapReemplazarPlanPagoError } from "../../utils/pagoErrorMapper";
-import { construirPayloadReemplazo } from "./planReemplazoPayload";
+import { mapCorregirMontoError, mapPagoBackendError, mapReemplazarPlanPagoError } from "../../utils/pagoErrorMapper";
+import { construirPayloadCorreccionMonto, construirPayloadReemplazo } from "./planReemplazoPayload";
 import { fmtMonto } from "../../utils/pagoUtils";
 import { planPagoCreateSchema } from "../../lib/validations/planPagoCreate.schema.js";
 import {
@@ -28,6 +28,20 @@ import NiceSelect from "../Base/NiceSelect.jsx";
 import "../Cards/Base/cards.css";
 import "../Table/TablaLotes/TablaLotes.css";
 import "../../styles/venta-pagos.css";
+
+/** Motivo de una versión nueva del plan (AI-063): mismo límite que el servidor. */
+export const MOTIVO_MAX = 500;
+
+export const TEXTO_CORRECCION_MONTO =
+  "El monto de venta será corregido y se generará una nueva versión del plan. El plan anterior y sus condiciones permanecerán disponibles en el historial.";
+
+const ORIGENES_REEMPLAZO = {
+  CORRECCION: { label: "Corrección del plan", ayuda: "El plan se cargó mal; no cambia lo acordado con el comprador." },
+  REFINANCIACION: { label: "Refinanciación", ayuda: "Cambian las condiciones de pago del saldo." },
+};
+
+const redondear2 = (n) => Math.round(n * 100) / 100;
+const tieneHastaDosDecimales = (n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6;
 
 /** Extrae el mensaje de error del cronograma (cuotas) desde el objeto errors */
 const getCronogramaError = (err) => err?.cuotas?.root?.message || err?.cuotas?.message;
@@ -65,6 +79,12 @@ export default function PlanCrearForm({
   open,
   mode = "crear",
   reemplazoContext = null,
+  /**
+   * Corrección de monto (AI-063). Lo fija la página al abrir el formulario: plan y monto esperados no
+   * cambian mientras está abierto, aunque la vista se actualice.
+   * { planId, nombrePlanActual, version, tipoFinanciacion, cantidadCuotas, moneda, montoActual, sena }
+   */
+  correccionMontoContext = null,
   montoVentaBloqueado = undefined,
   /** Base del cronograma (venta − seña) cuando hay reserva con seña; si no viene, se usa montoVentaBloqueado. */
   saldoAPlanificarBloqueado = undefined,
@@ -72,11 +92,37 @@ export default function PlanCrearForm({
   monedaResumen = "ARS",
 }) {
   const isReemplazo = mode === "reemplazo";
-  const formId = isReemplazo ? "plan-reemplazar-form" : "plan-crear-form";
+  const isCorreccionMonto = mode === "correccionMonto" && Boolean(correccionMontoContext);
+  /** Reemplazo o corrección de monto: crean una versión nueva con origen y motivo (AI-063). */
+  const isVersionNueva = isReemplazo || isCorreccionMonto;
+  // R-14 (AI-063): sin pagos registrados en la venta, el reemplazo corrige un plan mal cargado. Con
+  // pagos (también en versiones anteriores) es una refinanciación y se sigue llamando reemplazo.
+  const isCorreccion = isReemplazo && Boolean(reemplazoContext?.esCorreccion);
+  const accionReemplazo = isCorreccion ? "Corregir plan" : "Reemplazar plan";
+  const formId = isCorreccionMonto ? "monto-corregir-form" : isReemplazo ? "plan-reemplazar-form" : "plan-crear-form";
+  const origenesPermitidos =
+    Array.isArray(reemplazoContext?.origenesReemplazo) && reemplazoContext.origenesReemplazo.length > 0
+      ? reemplazoContext.origenesReemplazo
+      : isCorreccion
+        ? ["CORRECCION", "REFINANCIACION"]
+        : ["REFINANCIACION"];
+  const origenInicial = isCorreccion && origenesPermitidos.includes("CORRECCION") ? "CORRECCION" : "REFINANCIACION";
+  const [origen, setOrigen] = useState(origenInicial);
+  const [motivo, setMotivo] = useState("");
+  const [montoNuevo, setMontoNuevo] = useState("");
+  const [trazaErrors, setTrazaErrors] = useState({});
+  const senaCorreccion = Number(correccionMontoContext?.sena) || 0;
+  const montoActualCorreccion = Number(correccionMontoContext?.montoActual);
+  const montoNuevoNum = montoNuevo === "" ? NaN : Number(montoNuevo);
+  const capitalNuevo = Number.isFinite(montoNuevoNum) ? redondear2(montoNuevoNum - senaCorreccion) : NaN;
   const saldoReemplazo = reemplazoContext?.saldoPendienteReal;
   const monedaReemplazo = reemplazoContext?.moneda;
 
+  const monedaCorreccion = correccionMontoContext?.moneda;
   const initialValues = useMemo(() => {
+    if (isCorreccionMonto) {
+      return { ...getDefaultValues(), moneda: monedaCorreccion ?? "ARS", montoTotalPlanificado: "" };
+    }
     if (isReemplazo && saldoReemplazo != null && monedaReemplazo) {
       const n = Number(saldoReemplazo);
       if (!Number.isNaN(n) && n > 0) {
@@ -106,16 +152,16 @@ export default function PlanCrearForm({
       }
     }
     return getDefaultValues();
-  }, [isReemplazo, saldoReemplazo, monedaReemplazo, montoVentaBloqueado, saldoAPlanificarBloqueado]);
+  }, [isCorreccionMonto, monedaCorreccion, isReemplazo, saldoReemplazo, monedaReemplazo, montoVentaBloqueado, saldoAPlanificarBloqueado]);
 
   const montoPlanReadonly =
-    isReemplazo ||
+    isVersionNueva ||
     (!isReemplazo &&
       (Number(saldoAPlanificarBloqueado) > 0 || Number(montoVentaBloqueado) > 0));
 
   /** Base numérica para generar cronograma y payload (I8 2B: saldo a planificar si aplica). */
   const baseMontoPlanificacion = useMemo(() => {
-    if (isReemplazo) return null;
+    if (isVersionNueva) return null;
     if (saldoAPlanificarBloqueado != null) {
       const n = Number(saldoAPlanificarBloqueado);
       if (!Number.isNaN(n) && n > 0) return n;
@@ -125,11 +171,11 @@ export default function PlanCrearForm({
       if (!Number.isNaN(n) && n > 0) return n;
     }
     return null;
-  }, [isReemplazo, saldoAPlanificarBloqueado, montoVentaBloqueado]);
+  }, [isVersionNueva, saldoAPlanificarBloqueado, montoVentaBloqueado]);
 
   const senaNum = Number(montoSenaReserva);
   const mostrarBloqueReserva =
-    !isReemplazo &&
+    !isVersionNueva &&
     montoVentaBloqueado != null &&
     !Number.isNaN(Number(montoVentaBloqueado)) &&
     Number(montoVentaBloqueado) > 0;
@@ -176,6 +222,44 @@ export default function PlanCrearForm({
     if (!open) return;
     reset(initialValues);
   }, [open, reset, initialValues]);
+
+  // Origen, motivo y monto nuevo se piden de nuevo cada vez que se abre el formulario.
+  useEffect(() => {
+    if (!open) return;
+    setOrigen(origenInicial);
+    setMotivo("");
+    setMontoNuevo("");
+    setTrazaErrors({});
+  }, [open, origenInicial]);
+
+  const handleMontoNuevoChange = (e) => {
+    const valor = e.target.value;
+    setMontoNuevo(valor);
+    setTrazaErrors((prev) => ({ ...prev, montoNuevo: undefined }));
+    const n = valor === "" ? NaN : Number(valor);
+    const capital = Number.isFinite(n) ? redondear2(n - senaCorreccion) : NaN;
+    // El cronograma se arma sobre el capital corregido (monto nuevo − seña); lo confirma el servidor.
+    setValue("montoTotalPlanificado", Number.isFinite(capital) && capital > 0 ? capital.toFixed(2) : "", {
+      shouldValidate: false,
+    });
+  };
+
+  /** Validación local de lo que no está en el esquema del cronograma; el servidor vuelve a validar. */
+  const validarTrazabilidad = () => {
+    const errores = {};
+    const motivoLimpio = motivo.trim();
+    if (!motivoLimpio) errores.motivo = "El motivo es obligatorio: indicá por qué se crea la nueva versión del plan";
+    else if (motivoLimpio.length > MOTIVO_MAX) errores.motivo = `El motivo no puede superar los ${MOTIVO_MAX} caracteres`;
+    if (isReemplazo && !origenesPermitidos.includes(origen)) errores.origen = "Elegí si es una corrección o una refinanciación";
+    if (isCorreccionMonto) {
+      if (!Number.isFinite(montoNuevoNum) || montoNuevoNum <= 0) errores.montoNuevo = "Ingresá el monto correcto de la venta";
+      else if (!tieneHastaDosDecimales(montoNuevoNum)) errores.montoNuevo = "El monto admite hasta dos decimales";
+      else if (redondear2(montoNuevoNum) === redondear2(montoActualCorreccion)) errores.montoNuevo = "El monto nuevo es igual al actual";
+      else if (!(capitalNuevo > 0)) errores.montoNuevo = "El monto nuevo debe ser mayor que la seña de la reserva";
+    }
+    setTrazaErrors(errores);
+    return Object.keys(errores).length === 0;
+  };
 
   const formValues = watch();
   const tipoFinanciacion = formValues.tipoFinanciacion;
@@ -293,11 +377,14 @@ export default function PlanCrearForm({
 
   const handleCancel = () => {
     setPendingRegenerarConfirm(false);
+    setTrazaErrors({});
     reset(getDefaultValues());
     onCancel?.();
   };
 
   const onInvalid = (validationErrors) => {
+    // Motivo, origen y monto nuevo no están en el esquema del cronograma: se informan junto con el resto.
+    if (isVersionNueva) validarTrazabilidad();
     const msg = getCronogramaError(validationErrors);
     if (msg) {
       setError("cuotas.root", { type: "manual", message: msg });
@@ -309,7 +396,8 @@ export default function PlanCrearForm({
 
   const onSubmit = async (data) => {
     clearErrors();
-    if (!isReemplazo && baseMontoPlanificacion != null) {
+    if (isVersionNueva && !validarTrazabilidad()) return;
+    if (!isVersionNueva && baseMontoPlanificacion != null) {
       const target = baseMontoPlanificacion;
       const mp = Number(data.montoTotalPlanificado);
       if (!Number.isNaN(target) && target > 0 && Math.abs(mp - target) > 0.01) {
@@ -334,12 +422,26 @@ export default function PlanCrearForm({
         ...(c.descripcion?.trim() ? { descripcion: c.descripcion.trim() } : {}),
       }));
 
-      if (isReemplazo) {
+      if (isCorreccionMonto) {
+        const payload = construirPayloadCorreccionMonto(
+          data,
+          cuotasPayload,
+          {
+            montoEsperado: correccionMontoContext.montoActual,
+            planVigenteEsperadoId: correccionMontoContext.planId,
+            montoNuevo: montoNuevoNum,
+            motivo,
+          },
+          fromDateInputToISO
+        );
+        await corregirMontoVenta(ventaId, payload);
+      } else if (isReemplazo) {
         const payload = construirPayloadReemplazo(
           data,
           cuotasPayload,
           reemplazoContext?.planId,
-          fromDateInputToISO
+          fromDateInputToISO,
+          { origen, motivo }
         );
         await reemplazarPlanPago(ventaId, payload);
       } else {
@@ -369,12 +471,20 @@ export default function PlanCrearForm({
       }
       await Promise.resolve(onSuccess?.());
     } catch (err) {
-      const { fieldErrors, generalMessage } = isReemplazo
+      const { fieldErrors, generalMessage } = isCorreccionMonto
+        ? mapCorregirMontoError(err)
+        : isReemplazo
         ? mapReemplazarPlanPagoError(err)
         : mapPagoBackendError(err, { defaultMessage: "Error al crear el plan de pago" });
+      const erroresTraza = {};
       Object.entries(fieldErrors).forEach(([field, message]) => {
-        setError(field, { type: "manual", message });
+        if (["motivo", "origen", "montoNuevo", "montoEsperado"].includes(field)) {
+          erroresTraza[field === "montoEsperado" ? "montoNuevo" : field] = message;
+        } else {
+          setError(field, { type: "manual", message });
+        }
       });
+      if (Object.keys(erroresTraza).length > 0) setTrazaErrors(erroresTraza);
       if (generalMessage) {
         setError("root", { type: "manual", message: generalMessage });
       }
@@ -392,10 +502,18 @@ export default function PlanCrearForm({
         <div className="cclf-card__header">
           <div>
             <h2 className="cclf-card__title">
-              {isReemplazo ? "Reemplazar plan de pago" : "Crear plan de pago"}
+              {isCorreccionMonto
+                ? "Corregir monto de la venta"
+                : isReemplazo
+                ? `${accionReemplazo} de pago`
+                : "Crear plan de pago"}
             </h2>
             <p className="vp-plan-form__subtitle-modal">
-              {isReemplazo
+              {isCorreccionMonto
+                ? TEXTO_CORRECCION_MONTO
+                : isCorreccion
+                ? "Armá el cronograma correcto sobre el mismo saldo; el plan actual quedará en historial."
+                : isReemplazo
                 ? "Armá el nuevo cronograma sobre el saldo pendiente real; el plan actual quedará en historial."
                 : "Definí la financiación inicial de la venta"}
             </p>
@@ -425,9 +543,13 @@ export default function PlanCrearForm({
 
               {isReemplazo && reemplazoContext ? (
                 <div className="vp-plan-form__section vp-plan-form__reemplazo-context">
-                  <h6 className="vp-plan-form__subtitle">Plan que se reemplaza</h6>
+                  <h6 className="vp-plan-form__subtitle">
+                    {isCorreccion ? "Plan que se corrige" : "Plan que se reemplaza"}
+                  </h6>
                   <p className="vp-plan-form__reemplazo-nota text-muted small mb-3">
-                    El plan actual pasará a estado histórico (reemplazado). No se pierden pagos ni datos anteriores.
+                    El plan actual pasará a estado histórico (reemplazado) con sus cuotas, vencimientos, recargos y
+                    pagos. Solo las cuotas nuevas quedarán vigentes. El saldo no se puede cambiar: incluye los recargos
+                    aplicados y descuenta los pagos ya registrados.
                   </p>
                   <div className="venta-grid" style={{ "--sale-label-w": "200px" }}>
                     <div className="venta-col">
@@ -469,12 +591,163 @@ export default function PlanCrearForm({
                           </div>
                         </div>
                       </div>
+                      {reemplazoContext.pagosRegistrados != null ? (
+                        <div className="fieldRow">
+                          <div className="field-row">
+                            <div className="field-label">Pagos ya registrados (no se refinancian)</div>
+                            <div className="field-value is-readonly">
+                              {fmtMonto(reemplazoContext.pagosRegistrados, reemplazoContext.moneda)}
+                            </div>
+                          </div>
+                        </div>
+                      ) : null}
+                      {reemplazoContext.recargosIncluidos != null ? (
+                        <div className="fieldRow">
+                          <div className="field-row">
+                            <div className="field-label">Recargos incluidos en el saldo</div>
+                            <div className="field-value is-readonly">
+                              {fmtMonto(reemplazoContext.recargosIncluidos, reemplazoContext.moneda)}
+                            </div>
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                 </div>
               ) : null}
 
-              {!isReemplazo && mostrarBloqueReserva ? (
+              {isCorreccionMonto ? (
+                <div className="vp-plan-form__section vp-plan-form__reemplazo-context">
+                  <h6 className="vp-plan-form__subtitle">Monto de la venta</h6>
+                  <p className="vp-plan-form__reemplazo-nota text-muted small mb-3" role="note">
+                    {TEXTO_CORRECCION_MONTO} Solo se puede corregir el monto de una venta iniciada, sin pagos ni recargos.
+                    La reserva (oferta, seña y cliente) no se modifica.
+                  </p>
+                  <div className="venta-grid" style={{ "--sale-label-w": "200px" }}>
+                    <div className="venta-col">
+                      <div className="fieldRow">
+                        <div className="field-row">
+                          <div className="field-label">Monto anterior</div>
+                          <div className="field-value is-readonly" data-testid="correccion-monto-anterior">
+                            {fmtMonto(correccionMontoContext.montoActual, correccionMontoContext.moneda)}
+                          </div>
+                        </div>
+                      </div>
+                      <div className={`fieldRow ${trazaErrors.montoNuevo ? "hasError" : ""}`}>
+                        <div className="field-row">
+                          <label className="field-label" htmlFor="correccion-monto-nuevo">Monto nuevo *</label>
+                          <div className="field-value p0">
+                            <input
+                              id="correccion-monto-nuevo"
+                              type="number"
+                              min="0"
+                              step="any"
+                              inputMode="decimal"
+                              className={`field-input vp-input-monto ${trazaErrors.montoNuevo ? "is-invalid" : ""}`}
+                              onWheel={(e) => e.currentTarget.blur()}
+                              value={montoNuevo}
+                              onChange={handleMontoNuevoChange}
+                              placeholder="0"
+                            />
+                          </div>
+                        </div>
+                        {trazaErrors.montoNuevo ? <div className="fieldError">{trazaErrors.montoNuevo}</div> : null}
+                      </div>
+                      <div className="fieldRow">
+                        <div className="field-row">
+                          <div className="field-label">Seña (reserva)</div>
+                          <div className="field-value is-readonly">
+                            {fmtMonto(senaCorreccion, correccionMontoContext.moneda)}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="venta-col">
+                      <div className="fieldRow">
+                        <div className="field-row">
+                          <div className="field-label">Capital anterior</div>
+                          <div className="field-value is-readonly" data-testid="correccion-capital-anterior">
+                            {fmtMonto(redondear2(montoActualCorreccion - senaCorreccion), correccionMontoContext.moneda)}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="fieldRow">
+                        <div className="field-row">
+                          <div className="field-label">Capital nuevo (monto nuevo − seña)</div>
+                          <div className="field-value is-readonly" data-testid="correccion-capital-nuevo">
+                            {capitalNuevo > 0 ? fmtMonto(capitalNuevo, correccionMontoContext.moneda) : "—"}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="fieldRow">
+                        <div className="field-row">
+                          <div className="field-label">Plan vigente</div>
+                          <div className="field-value is-readonly">
+                            {correccionMontoContext.nombrePlanActual} · v{correccionMontoContext.version} ·{" "}
+                            {correccionMontoContext.cantidadCuotas} cuota(s) · {correccionMontoContext.moneda}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              {isVersionNueva ? (
+                <div className="vp-plan-form__section">
+                  <h6 className="vp-plan-form__subtitle">Motivo de la nueva versión</h6>
+                  {isReemplazo ? (
+                    <div className={`fieldRow ${trazaErrors.origen ? "hasError" : ""}`}>
+                      <fieldset className="vp-plan-form__origen" aria-label="Tipo de operación">
+                        {origenesPermitidos.map((o) => (
+                          <label key={o} className="d-block mb-1">
+                            <input
+                              type="radio"
+                              name="origen"
+                              value={o}
+                              checked={origen === o}
+                              onChange={() => {
+                                setOrigen(o);
+                                setTrazaErrors((prev) => ({ ...prev, origen: undefined }));
+                              }}
+                            />{" "}
+                            <strong>{ORIGENES_REEMPLAZO[o]?.label ?? o}</strong>
+                            <span className="text-muted small"> — {ORIGENES_REEMPLAZO[o]?.ayuda}</span>
+                          </label>
+                        ))}
+                        {!origenesPermitidos.includes("CORRECCION") ? (
+                          <p className="text-muted small mb-0">
+                            La venta tiene pagos registrados: la nueva versión es una refinanciación.
+                          </p>
+                        ) : null}
+                      </fieldset>
+                      {trazaErrors.origen ? <div className="fieldError">{trazaErrors.origen}</div> : null}
+                    </div>
+                  ) : null}
+                  <div className={`fieldRow ${trazaErrors.motivo ? "hasError" : ""}`}>
+                    <div className="field-row">
+                      <label className="field-label" htmlFor="version-plan-motivo">Motivo *</label>
+                      <div className="field-value p0">
+                        <textarea
+                          id="version-plan-motivo"
+                          className={`field-input ${trazaErrors.motivo ? "is-invalid" : ""}`}
+                          rows={2}
+                          maxLength={MOTIVO_MAX}
+                          value={motivo}
+                          onChange={(e) => {
+                            setMotivo(e.target.value);
+                            setTrazaErrors((prev) => ({ ...prev, motivo: undefined }));
+                          }}
+                          placeholder="Ej.: las cuotas se cargaron con un vencimiento equivocado"
+                        />
+                      </div>
+                    </div>
+                    {trazaErrors.motivo ? <div className="fieldError">{trazaErrors.motivo}</div> : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {!isVersionNueva && mostrarBloqueReserva ? (
                 <div className="vp-plan-form__section vp-plan-form__reemplazo-context">
                   <h6 className="vp-plan-form__subtitle">Montos de la venta</h6>
                   <p className="vp-plan-form__reemplazo-nota text-muted small mb-3">
@@ -571,10 +844,10 @@ export default function PlanCrearForm({
                         <div className="field-label" title="Moneda *">
                           Moneda *
                         </div>
-                        {isReemplazo ? (
+                        {isVersionNueva ? (
                           <div className="field-value is-readonly">
                             <input type="hidden" {...register("moneda")} />
-                            {formValues.moneda ?? monedaReemplazo ?? "—"}
+                            {formValues.moneda ?? monedaReemplazo ?? monedaCorreccion ?? "—"}
                           </div>
                         ) : (
                           <div className="field-value p0">
@@ -629,14 +902,18 @@ export default function PlanCrearForm({
                           <span
                             className="vp-label-monto__icon"
                             title={
-                              isReemplazo
+                              isCorreccionMonto
+                                ? "Capital corregido: monto nuevo − seña"
+                                : isReemplazo
                                 ? "Saldo pendiente real a redistribuir en el nuevo cronograma"
                                 : montoPlanReadonly
                                   ? "Coincide con el monto de la venta"
                                   : "Monto total planificado *"
                             }
                             aria-label={
-                              isReemplazo
+                              isCorreccionMonto
+                                ? "Capital corregido a financiar"
+                                : isReemplazo
                                 ? "Saldo pendiente real a redistribuir"
                                 : montoPlanReadonly
                                   ? "Monto total planificado (igual a la venta)"
@@ -646,7 +923,9 @@ export default function PlanCrearForm({
                             <Info size={14} />
                           </span>
                           <span className="vp-label-monto__text">
-                            {isReemplazo
+                            {isCorreccionMonto
+                              ? "Capital a financiar *"
+                              : isReemplazo
                               ? "Saldo pendiente real a redistribuir *"
                               : "Monto total planificado *"}
                           </span>
@@ -981,7 +1260,7 @@ export default function PlanCrearForm({
               form={formId}
               disabled={saving}
             >
-              {saving ? "Guardando…" : isReemplazo ? "Reemplazar plan" : "Crear plan"}
+              {saving ? "Guardando…" : isCorreccionMonto ? "Corregir monto" : isReemplazo ? accionReemplazo : "Crear plan"}
             </button>
           </div>
         </div>

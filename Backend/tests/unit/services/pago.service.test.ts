@@ -9,10 +9,13 @@
 //   PostgreSQL en tests/integration/pagos.concurrencia.int.test.ts.
 const mockTx = {
     $queryRaw: jest.fn(),
-    planPago: { findFirst: jest.fn() },
-    cuotaPlanPago: { update: jest.fn(), findMany: jest.fn() },
-    pagoRegistrado: { create: jest.fn() },
+    planPago: { findFirst: jest.fn(), findMany: jest.fn() },
+    // groupBy: sumas por plan de la conservación del saldo entre versiones (evaluarBaseFinanciacion).
+    cuotaPlanPago: { update: jest.fn(), findMany: jest.fn(), groupBy: jest.fn(async () => []) },
+    pagoRegistrado: { create: jest.fn(), aggregate: jest.fn(), groupBy: jest.fn(async () => []) },
     venta: { update: jest.fn() },
+    reserva: { findUnique: jest.fn() },
+    correccionMontoVenta: { findMany: jest.fn() },
 };
 
 jest.mock('../../../src/config/prisma', () => ({
@@ -32,6 +35,7 @@ import {
     MENSAJE_PLAN_REEMPLAZADO_RECARGO,
     registrarPagoEnVenta,
 } from '../../../src/services/pago.service';
+import { MENSAJE_FINANCIACION_REQUIERE_REVISION } from '../../../src/services/pago.shared';
 
 type Mock = jest.Mock;
 const prisma = prismaReal as unknown as {
@@ -64,11 +68,13 @@ function buildCuota(overrides: CuotaRow = {}): CuotaRow {
 }
 
 /** Estado de la venta que devuelve el SELECT … FOR NO KEY UPDATE dentro de la transacción. */
-let ventaBloqueada: { estado: string; estadoOperativo: string };
+let ventaBloqueada: { estado: string; estadoOperativo: string; monto?: number };
 /** Cuota releída dentro de la transacción (con el lock tomado). */
 let cuotaBloqueada: CuotaRow;
 /** Plan vigente releído dentro de la transacción; null = el de la cuota releída (id 7). */
 let planEnTransaccion: { id: number; cuotas: CuotaRow[] } | null;
+/** Pagos de la venta imputados a planes ya reemplazados (no aparecen en las cuotas del plan vigente). */
+let pagosAnteriores: number;
 
 function stubCuota(previa: CuotaRow, enTransaccion: CuotaRow = previa) {
     prisma.cuotaPlanPago.findUnique.mockResolvedValue(previa);
@@ -79,7 +85,7 @@ function stubCuota(previa: CuotaRow, enTransaccion: CuotaRow = previa) {
 beforeEach(() => {
     jest.clearAllMocks();
     prisma.venta.findUnique.mockResolvedValue({ id: 1, estado: 'INICIADA', estadoOperativo: 'OPERATIVO' });
-    ventaBloqueada = { estado: 'INICIADA', estadoOperativo: 'OPERATIVO' };
+    ventaBloqueada = { estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 10000 };
     planEnTransaccion = null;
     stubCuota(buildCuota());
     mockTx.$queryRaw.mockImplementation(async () => [ventaBloqueada]);
@@ -91,7 +97,16 @@ beforeEach(() => {
     });
     mockTx.cuotaPlanPago.findMany.mockImplementation(async () => [cuotaBloqueada]);
     mockTx.pagoRegistrado.create.mockImplementation(async ({ data }: { data: CuotaRow }) => ({ id: 900, ...data }));
+    // Σ pagos de la venta (estado de cobro): por defecto, los reflejados en la cuota del plan vigente.
+    pagosAnteriores = 0;
+    mockTx.pagoRegistrado.aggregate.mockImplementation(async () => ({
+        _sum: { monto: pagosAnteriores + Number(cuotaBloqueada.montoPagado) },
+    }));
     mockTx.venta.update.mockResolvedValue({});
+    // Base de la financiación (M3): venta de 10000 sin seña, plan inicial de 10000 → coherente.
+    mockTx.planPago.findMany.mockResolvedValue([{ version: 1, montoTotalPlanificado: 10000, moneda: 'ARS', origen: 'INICIAL' }]);
+    mockTx.correccionMontoVenta.findMany.mockResolvedValue([]);
+    mockTx.reserva.findUnique.mockResolvedValue(null);
 });
 
 const pagar = (monto: number) =>
@@ -272,5 +287,49 @@ describe('aplicarRecargoManualEnVenta — concurrencia (bug QA 22, #399) y venta
 
         await expect(recargar(500)).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_CANCELADA });
         expect(mockTx.cuotaPlanPago.update).not.toHaveBeenCalled();
+    });
+});
+
+describe('estado de cobro con pagos de planes reemplazados (AI-063)', () => {
+    const cuotaPlanNuevoSinPagos = () =>
+        buildCuota({ fechaVencimiento: VENCIDA, montoPagado: 0, saldoPendiente: 6000, montoTotalExigible: 6000, montoOriginal: 6000, estadoCuota: 'PENDIENTE' });
+
+    test('un recargo sobre un plan sin pagos de una venta con pagos anteriores deja EN_CURSO', async () => {
+        stubCuota(cuotaPlanNuevoSinPagos());
+        pagosAnteriores = 4000;
+
+        await recargar(200);
+
+        expect(mockTx.pagoRegistrado.aggregate).toHaveBeenCalledWith({ where: { ventaId: 1 }, _sum: { monto: true } });
+        expect(mockTx.venta.update).toHaveBeenCalledWith({ where: { id: 1 }, data: expect.objectContaining({ estadoCobro: 'EN_CURSO' }) });
+    });
+
+    test('sin pagos en la venta, el recargo deja PENDIENTE como antes', async () => {
+        stubCuota(cuotaPlanNuevoSinPagos());
+
+        await recargar(200);
+
+        expect(mockTx.venta.update).toHaveBeenCalledWith({ where: { id: 1 }, data: expect.objectContaining({ estadoCobro: 'PENDIENTE' }) });
+    });
+});
+
+// M3 (AI-063): con la venta bloqueada se evalúa la base de la financiación. Si no es coherente, ni el
+// pago ni el recargo escriben (la consulta sigue disponible; el estado de cobro no cambia).
+describe('financiación que requiere revisión (M3)', () => {
+    beforeEach(() => {
+        // Plan inicial cargado sobre el monto bruto con una seña aparte: 10000 + 1000 ≠ 10000.
+        mockTx.reserva.findUnique.mockResolvedValue({ sena: 1000 });
+        stubCuota(buildCuota({ fechaVencimiento: VENCIDA }));
+    });
+
+    test.each([
+        ['pago', () => pagar(1000)],
+        ['recargo', () => recargar(500)],
+    ])('%s → 409 sin escrituras', async (_op, operar) => {
+        await expect(operar()).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_FINANCIACION_REQUIERE_REVISION });
+        expect(mockTx.pagoRegistrado.create).not.toHaveBeenCalled();
+        expect(mockTx.cuotaPlanPago.update).not.toHaveBeenCalled();
+        expect(mockTx.venta.update).not.toHaveBeenCalled();
+        expect(mockTx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(mockTx.planPago.findMany.mock.invocationCallOrder[0]);
     });
 });

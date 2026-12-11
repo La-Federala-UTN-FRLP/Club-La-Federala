@@ -51,6 +51,8 @@ const planReemplazoBase = {
     cantidadCuotas: 1,
     fechaInicio: '2030-01-01T00:00:00.000Z',
     cuotas: [{ numeroCuota: 1, tipoCuota: 'CUOTA', fechaVencimiento: '2030-02-01T00:00:00.000Z', montoOriginal: 100 }],
+    origen: 'REFINANCIACION',
+    motivo: 'Refinanciación',
 };
 const prioridadBase = { numero: 'P-1', loteId: 1, fechaInicio: '2030-01-01T00:00:00.000Z', fechaFin: '2030-02-01T00:00:00.000Z' };
 const pagoBase = { cuotaId: 1, fechaPago: '2026-01-01T00:00:00.000Z', monto: 100, medioPago: 'EFECTIVO' };

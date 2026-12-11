@@ -12,7 +12,7 @@
 import { Prisma } from '../../src/generated/prisma';
 import { createVenta, updateVenta } from '../../src/services/venta.service';
 import {
-    aplicarRecargoManualEnVenta, createPlanPagoInicial, reemplazarPlanPagoVigente, registrarPagoEnVenta,
+    MENSAJE_MONTO_VENTA_CAMBIO, aplicarRecargoManualEnVenta, createPlanPagoInicial, reemplazarPlanPagoVigente, registrarPagoEnVenta,
 } from '../../src/services/pago.service';
 import { crearLote, crearPersona, esperarBloqueados, prisma, resetDb, resultado, retenerLock } from './support/db';
 
@@ -43,6 +43,7 @@ function payloadReemplazo(planVigenteEsperadoId: number, montos: string[]) {
     return {
         nombre: 'Plan refinanciado', tipoFinanciacion: 'CUOTAS_FIJAS' as const, cantidadCuotas: montos.length,
         fechaInicio: new Date().toISOString(), cuotas: cronograma(montos) as any, planVigenteEsperadoId,
+        origen: 'REFINANCIACION', motivo: 'Refinanciación del saldo',
     } as any;
 }
 
@@ -525,7 +526,7 @@ describe('#399 — alta del plan inicial', () => {
         expect((await edicion).ok).toBe(true);
         expect(await alta).toMatchObject({
             ok: false,
-            error: { statusCode: 409, message: 'El monto de la venta cambió mientras se creaba el plan. Actualizá la página y volvé a intentarlo.' },
+            error: { statusCode: 409, message: MENSAJE_MONTO_VENTA_CAMBIO },
         });
         expect(await prisma.planPago.count({ where: { ventaId } })).toBe(0);
     });

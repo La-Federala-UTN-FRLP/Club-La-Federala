@@ -23,10 +23,30 @@ const MSG_PLAN_CREADO = "¡Plan de pago creado exitosamente!";
 const MSG_PAGO_REGISTRADO = "¡Pago registrado exitosamente!";
 const MSG_RECARGO_APLICADO = "¡Recargo aplicado exitosamente!";
 const MSG_PLAN_REEMPLAZADO = "¡Plan de pago reemplazado exitosamente!";
+const MSG_PLAN_CORREGIDO = "¡Plan de pago corregido exitosamente!";
+const MSG_MONTO_CORREGIDO = "¡Monto de la venta corregido! Se generó una nueva versión del plan.";
 const MSG_REFRESH_FALLIDO =
   "La operación se completó pero no se pudo actualizar la vista. Actualizá la página para ver los datos al día.";
 const MSG_REFRESH_AL_CERRAR_FALLIDO =
   "No se pudo actualizar la vista. Actualizá la página para ver los datos al día.";
+
+/** Origen de cada versión del plan (AI-063). null: versión anterior a la trazabilidad. */
+const ORIGEN_PLAN_LABEL = {
+  INICIAL: "Plan inicial",
+  CORRECCION: "Corrección del plan",
+  REFINANCIACION: "Refinanciación",
+  CORRECCION_MONTO: "Corrección de monto",
+};
+export const TEXTO_OPERACION_HISTORICA = "Operación histórica — motivo no registrado";
+
+/** Causa de la revisión que informa el servidor (#315, AI-063). */
+const CAUSA_REVISION_TEXTO = {
+  PLAN_INICIAL_NO_COINCIDE: "el plan inicial no coincide con el monto de la venta menos la seña de la reserva",
+  CORRECCION_MONTO_INCONSISTENTE:
+    "una corrección de monto registrada no coincide con sus planes o con el monto actual de la venta",
+  REEMPLAZO_NO_CONSERVA_SALDO:
+    "una versión del plan no coincide con el saldo que quedaba en la versión anterior (cuotas y recargos menos pagos)",
+};
 
 // Comprador: nombre + apellido o razón social
 const getCompradorLabel = (comprador) => {
@@ -77,6 +97,8 @@ export default function VentaPagosPage() {
   const [showFormPago, setShowFormPago] = useState(false);
   const [showRecargoModal, setShowRecargoModal] = useState(false);
   const [showReemplazoModal, setShowReemplazoModal] = useState(false);
+  /** Datos fijados al abrir la corrección de monto: no cambian aunque la vista se actualice. */
+  const [correccionMontoAbierta, setCorreccionMontoAbierta] = useState(null);
   const [cuotaRecargoSeleccionada, setCuotaRecargoSeleccionada] = useState(null);
   const [successAnimMessage, setSuccessAnimMessage] = useState(null);
   const [contextRefreshWarning, setContextRefreshWarning] = useState(null);
@@ -178,9 +200,14 @@ export default function VentaPagosPage() {
     showSuccessThenRefresh(MSG_RECARGO_APLICADO);
   }, [showSuccessThenRefresh]);
 
-  const handlePlanReemplazado = useCallback(() => {
+  const handlePlanReemplazado = useCallback((esCorreccion) => {
     setShowReemplazoModal(false);
-    showSuccessThenRefresh(MSG_PLAN_REEMPLAZADO);
+    showSuccessThenRefresh(esCorreccion ? MSG_PLAN_CORREGIDO : MSG_PLAN_REEMPLAZADO);
+  }, [showSuccessThenRefresh]);
+
+  const handleMontoCorregido = useCallback(() => {
+    setCorreccionMontoAbierta(null);
+    showSuccessThenRefresh(MSG_MONTO_CORREGIDO);
   }, [showSuccessThenRefresh]);
 
   const planVista = useMemo(() => {
@@ -253,21 +280,89 @@ export default function VentaPagosPage() {
     data?.resumen?.montoTotalPlanificado,
   ]);
 
-  const puedeMostrarReemplazoPlan = useMemo(() => {
-    if (modoConsultaCancelada) return false;
-    if (planVista.esHistorico) return false;
-    const pv = data?.planVigente;
-    if (!pv?.id) return false;
-    const listPagos = data?.pagos ?? [];
-    const tienePagosEnPlanVigente = listPagos.some(
-      (p) => Number(p.planPagoId) === Number(pv.id)
-    );
-    const saldo = Number(data?.resumen?.saldoPendienteTotal);
-    return tienePagosEnPlanVigente && !Number.isNaN(saldo) && saldo > 0;
-  }, [data, planVista.esHistorico, modoConsultaCancelada]);
+  /**
+   * Saldo que refinancia el reemplazo según el servidor (Σ exigible − Σ pagos del plan vigente,
+   * AI-063) y si la base de la financiación requiere revisión (plan inicial ≠ monto − seña, #315).
+   * El servidor es la autoridad: rechaza el reemplazo en ese caso. Si todavía no informa
+   * `requiereRevision`, se usa como antes la diferencia entre ese saldo y el del resumen.
+   */
+  const saldoReemplazo = useMemo(() => {
+    const planificacion = data?.planificacion;
+    const delServidor = planificacion?.saldoReemplazo;
+    const resumen = Number(data?.resumen?.saldoPendienteTotal);
+    if (delServidor == null) return { importe: resumen, requiereRevision: false, resumen };
+    const importe = Number(delServidor);
+    const requiereRevision =
+      typeof planificacion?.requiereRevision === "boolean"
+        ? planificacion.requiereRevision
+        : Math.round(importe * 100) !== Math.round(resumen * 100);
+    const recargos = Number(planificacion?.recargosPlanVigente);
+    return {
+      importe,
+      requiereRevision,
+      resumen,
+      recargosIncluidos: Number.isFinite(recargos) ? recargos : null,
+    };
+  }, [data?.planificacion, data?.resumen?.saldoPendienteTotal]);
+
+  /** Pagos registrados en la venta (todas las versiones del plan); la seña de la reserva no cuenta. */
+  const pagosRegistradosVenta = useMemo(() => {
+    const total = (data?.pagos ?? [])
+      .filter((p) => !p.esPagoPrevioReserva)
+      .reduce((acc, p) => acc + (Number(p.monto) || 0), 0);
+    return Math.round(total * 100) / 100;
+  }, [data?.pagos]);
+
+  // R-14: sin ningún pago registrado el reemplazo corrige la carga del plan; con pagos (aunque sean
+  // de versiones anteriores) cambia las condiciones de una deuda en curso y se llama reemplazo.
+  const esCorreccionPlan = pagosRegistradosVenta === 0;
+  const accionReemplazoPlan = esCorreccionPlan ? "Corregir plan" : "Reemplazar plan";
+
+  const reemplazoAplicable =
+    !modoConsultaCancelada && !planVista.esHistorico && Boolean(data?.planVigente?.id);
+
+  const puedeMostrarReemplazoPlan =
+    reemplazoAplicable &&
+    !saldoReemplazo.requiereRevision &&
+    !Number.isNaN(saldoReemplazo.importe) &&
+    saldoReemplazo.importe > 0;
+
+  // M3 (AI-063): con la financiación en revisión el servidor rechaza pagos, recargos, reemplazos y
+  // correcciones de monto; la pantalla no los ofrece y no presenta el saldo como deuda confirmada.
+  const financiacionEnRevision = Boolean(data?.planVigente?.id) && saldoReemplazo.requiereRevision;
+  const avisoFinanciacionRevision = financiacionEnRevision && !modoConsultaCancelada;
+  const causaRevisionTexto =
+    CAUSA_REVISION_TEXTO[data?.planificacion?.causaRevision] ?? CAUSA_REVISION_TEXTO.PLAN_INICIAL_NO_COINCIDE;
 
   const puedeAplicarRecargoCuota = (c) =>
-    Boolean(c?.estaVencida) && Number(c?.saldoPendiente) > 0;
+    !financiacionEnRevision && Boolean(c?.estaVencida) && Number(c?.saldoPendiente) > 0;
+
+  /** Elegibilidad que calcula el servidor (estado, pagos, recargos, documentos, revisión). */
+  const correccionMontoInfo = data?.planificacion?.correccionMonto ?? null;
+  const puedeCorregirMonto =
+    reemplazoAplicable && !financiacionEnRevision && Boolean(correccionMontoInfo?.habilitada);
+
+  const abrirCorreccionMonto = () => {
+    const pv = data?.planVigente;
+    if (!pv) return;
+    setCorreccionMontoAbierta({
+      planId: pv.id,
+      nombrePlanActual: pv.nombre,
+      version: pv.version,
+      tipoFinanciacion: pv.tipoFinanciacion,
+      cantidadCuotas: pv.cantidadCuotas,
+      moneda: pv.moneda ?? "ARS",
+      montoActual: Number(data?.planificacion?.montoVenta ?? data?.venta?.monto),
+      sena: Number(data?.planificacion?.montoSenaReserva) || 0,
+    });
+  };
+
+  /** Corrección de monto que creó la versión mostrada (si la hay). */
+  const correccionDeLaVersion = useMemo(() => {
+    const id = planVista.plan?.id;
+    if (id == null) return null;
+    return (data?.correccionesMonto ?? []).find((c) => Number(c.planNuevoId) === Number(id)) ?? null;
+  }, [data?.correccionesMonto, planVista.plan?.id]);
 
   const mostrarAccionesCronograma =
     Boolean(data?.planVigente) && !planVista.esHistorico && !modoConsultaCancelada;
@@ -393,7 +488,9 @@ export default function VentaPagosPage() {
         </div>
         <div className="col-6 col-md-4 col-xl-2">
           <div className="vp-summary-card vp-summary-card--highlight">
-            <div className="vp-summary-label">Saldo pendiente</div>
+            <div className="vp-summary-label">
+              {financiacionEnRevision ? "Saldo pendiente (sin confirmar)" : "Saldo pendiente"}
+            </div>
             <div className="vp-summary-value vp-summary-value--warn">
               {fmtMonto(resumenCoherente.saldoPendienteTotal, moneda)}
             </div>
@@ -460,12 +557,28 @@ export default function VentaPagosPage() {
                     className="vp-btn-crear-plan"
                     onClick={() => setShowReemplazoModal(true)}
                   >
-                    Reemplazar plan
+                    {accionReemplazoPlan}
+                  </button>
+                </Can>
+              ) : null}
+              {puedeCorregirMonto ? (
+                <Can permission={PERMISSIONS.SALE_EDIT}>
+                  <button type="button" className="vp-btn-crear-plan" onClick={abrirCorreccionMonto}>
+                    Corregir monto
                   </button>
                 </Can>
               ) : null}
             </div>
           </div>
+          {avisoFinanciacionRevision ? (
+            <p className="text-muted small mb-2" role="note">
+              La financiación de esta venta requiere revisión: {causaRevisionTexto}. Hasta conciliarla no se
+              pueden registrar pagos ni recargos, corregir el monto ni corregir o reemplazar el plan. Los
+              saldos no están confirmados: el de las cuotas es {fmtMonto(saldoReemplazo.importe, moneda)} y el
+              del resumen es {fmtMonto(saldoReemplazo.resumen, moneda)}. La consulta y el historial siguen
+              disponibles.
+            </p>
+          ) : null}
           <div className="vp-plan-grid">
             <div className="vp-plan-field">
               <div className="vp-plan-field__label">Nombre</div>
@@ -499,6 +612,56 @@ export default function VentaPagosPage() {
               <div className="vp-plan-field__label">Fecha inicio</div>
               <div className="vp-plan-field__value">{fmtFecha(planVista.plan?.fechaInicio)}</div>
             </div>
+            <div className="vp-plan-field">
+              <div className="vp-plan-field__label">Importe del plan</div>
+              <div className="vp-plan-field__value">
+                {fmtMonto(planVista.plan?.montoTotalPlanificado, monedaVistaPlan)}
+              </div>
+            </div>
+            <div className="vp-plan-field">
+              <div className="vp-plan-field__label">Origen</div>
+              <div className="vp-plan-field__value" data-testid="plan-origen">
+                {planVista.plan?.origen
+                  ? `${ORIGEN_PLAN_LABEL[planVista.plan.origen] ?? planVista.plan.origen} (v${planVista.plan?.version})`
+                  : TEXTO_OPERACION_HISTORICA}
+              </div>
+            </div>
+            <div className="vp-plan-field">
+              <div className="vp-plan-field__label">Vigencia</div>
+              <div className="vp-plan-field__value">{planVista.esHistorico ? "Reemplazado" : "Vigente"}</div>
+            </div>
+            <div className="vp-plan-field">
+              <div className="vp-plan-field__label">Registrado</div>
+              <div className="vp-plan-field__value">
+                {fmtFecha(planVista.plan?.createdAt)}
+                {planVista.plan?.createdBy ? ` · ${planVista.plan.createdBy}` : ""}
+              </div>
+            </div>
+            {planVista.esHistorico ? (
+              <div className="vp-plan-field">
+                <div className="vp-plan-field__label">Reemplazado el</div>
+                <div className="vp-plan-field__value">{fmtFecha(planVista.plan?.updateAt)}</div>
+              </div>
+            ) : null}
+            {planVista.plan?.origen && planVista.plan.origen !== "INICIAL" ? (
+              <div className="vp-plan-field" style={{ gridColumn: "1 / -1" }}>
+                <div className="vp-plan-field__label">Motivo</div>
+                <div className="vp-plan-field__value" data-testid="plan-motivo">
+                  {planVista.plan.motivo ?? "—"}
+                </div>
+              </div>
+            ) : null}
+            {correccionDeLaVersion ? (
+              <div className="vp-plan-field" style={{ gridColumn: "1 / -1" }} data-testid="plan-correccion-monto">
+                <div className="vp-plan-field__label">Corrección de monto</div>
+                <div className="vp-plan-field__value">
+                  Monto {fmtMonto(correccionDeLaVersion.montoAnterior, correccionDeLaVersion.moneda)} →{" "}
+                  {fmtMonto(correccionDeLaVersion.montoNuevo, correccionDeLaVersion.moneda)} · seña{" "}
+                  {fmtMonto(correccionDeLaVersion.senaConsiderada, correccionDeLaVersion.moneda)} · v
+                  {correccionDeLaVersion.versionAnterior} → v{correccionDeLaVersion.versionNueva}
+                </div>
+              </div>
+            ) : null}
             {planVista.plan?.descripcion ? (
               <div className="vp-plan-field" style={{ gridColumn: "1 / -1" }}>
                 <div className="vp-plan-field__label">Descripción</div>
@@ -554,7 +717,12 @@ export default function VentaPagosPage() {
               </p>
             ) : null}
           </div>
-          {mostrarAccionesCronograma &&
+          {mostrarAccionesCronograma && financiacionEnRevision ? (
+            <span className="vp-no-cuotas-msg text-muted">
+              Financiación en revisión: no se pueden registrar pagos ni recargos.
+            </span>
+          ) : null}
+          {mostrarAccionesCronograma && !financiacionEnRevision &&
             (cuotaHabilitada ? (
               <div className="vp-cronograma-cta">
                 <div className="vp-cronograma-cta__context">
@@ -760,10 +928,25 @@ export default function VentaPagosPage() {
             version: planVigente.version,
             tipoFinanciacion: planVigente.tipoFinanciacion,
             moneda: planVigente.moneda ?? "ARS",
-            saldoPendienteReal: Number(resumenCoherente.saldoPendienteTotal),
+            saldoPendienteReal: saldoReemplazo.importe,
+            esCorreccion: esCorreccionPlan,
+            origenesReemplazo: data?.planificacion?.origenesReemplazo,
+            pagosRegistrados: pagosRegistradosVenta,
+            recargosIncluidos: saldoReemplazo.recargosIncluidos,
           }}
-          onSuccess={handlePlanReemplazado}
+          onSuccess={() => handlePlanReemplazado(esCorreccionPlan)}
           onCancel={() => cerrarYActualizar(() => setShowReemplazoModal(false))}
+        />
+      )}
+
+      {planVigente && correccionMontoAbierta && (
+        <PlanCrearForm
+          open
+          ventaId={parseInt(ventaId, 10)}
+          mode="correccionMonto"
+          correccionMontoContext={correccionMontoAbierta}
+          onSuccess={handleMontoCorregido}
+          onCancel={() => cerrarYActualizar(() => setCorreccionMontoAbierta(null))}
         />
       )}
     </div>

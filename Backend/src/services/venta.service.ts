@@ -361,8 +361,10 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
             // venta: si otra transición confirmó antes (contraoferta, expiración, cancelación, otra
             // venta), afecta 0 filas y la venta entera se revierte con 409. Las transiciones de
             // reservas bloquean primero el lote, igual que esta transacción (sin ciclos de espera).
+            // También se condiciona al cliente validado (VEN-06): una edición de la reserva que
+            // confirmó antes con otro cliente revierte la venta en vez de dejarla con otro comprador.
             const { count: consumida } = await tx.reserva.updateMany({
-                where: { id: reserva.id, estado: reserva.estado, ventaId: null },
+                where: { id: reserva.id, estado: reserva.estado, ventaId: null, clienteId: reserva.clienteId },
                 data: {
                     ventaId: venta.id,
                     ...(reserva.estado === EstadoReserva.ACTIVA

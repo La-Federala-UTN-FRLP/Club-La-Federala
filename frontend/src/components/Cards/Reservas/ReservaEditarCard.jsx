@@ -49,6 +49,16 @@ function fromDateInputToISO(s) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
+/**
+ * Día (YYYY-MM-DD) de un valor del formulario. El resolver de Zod convierte el texto del input en
+ * Date a las 00:00 UTC; sin normalizar, la comparación con el valor inicial (texto) siempre daba
+ * distinta y se reenviaban fechas que el usuario no había tocado.
+ */
+function diaDelFormulario(v) {
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? "" : v.toISOString().slice(0, 10);
+  return v == null ? "" : String(v);
+}
+
 /* ========================================================================== */
 
 export default function ReservaEditarCard({
@@ -67,6 +77,9 @@ export default function ReservaEditarCard({
   const [showSuccess, setShowSuccess] = useState(false);
   const [numeroBackendError, setNumeroBackendError] = useState(null);
   const [generalError, setGeneralError] = useState(null);
+  // R-02 / AI-063: una reserva consumida por una venta conserva seña, cliente, fechas y estado como
+  // historial de esa venta. El backend rechaza cambiarlos (409); acá se muestran como solo lectura.
+  const consumida = esReservaConsumida(detalle);
 
   // ancho de label
   const [labelW, setLabelW] = useState(180);
@@ -195,6 +208,14 @@ export default function ReservaEditarCard({
   function buildPatch(data) {
     const patch = {};
 
+    // Reserva consumida: solo el número de reserva es editable. Los campos protegidos no se envían
+    // aunque el formulario tenga otros valores (el backend igual los rechazaría con 409).
+    if (consumida) {
+      const initialNum = detalle?.numero != null ? String(detalle.numero) : "";
+      if (!isInmobiliaria && data.numero !== initialNum) patch.numero = data.numero;
+      return patch;
+    }
+
     // Estado logic
     const estadoActual = String(detalle?.estado ?? "").toUpperCase();
     const nuevoEstado = String(data.estado ?? "").toUpperCase(); // data.estado puede venir del form (si agregamos campo estado al form state) -> agregarlo a defaultValues
@@ -213,12 +234,12 @@ export default function ReservaEditarCard({
 
     // Fechas
     const initialFR = toDateInputValue(detalle?.fechaReserva);
-    if (data.fecha !== initialFR) {
+    if (diaDelFormulario(data.fecha) !== initialFR) {
       patch.fechaReserva = fromDateInputToISO(data.fecha);
     }
 
     const initialPlazo = toDateInputValue(detalle?.fechaFinReserva);
-    if (data.plazoReserva !== initialPlazo) {
+    if (diaDelFormulario(data.plazoReserva) !== initialPlazo) {
       patch.fechaFinReserva = fromDateInputToISO(data.plazoReserva);
     }
 
@@ -232,7 +253,8 @@ export default function ReservaEditarCard({
     // Inmobiliaria
     if (!isInmobiliaria) {
       const initialInmob = detalle?.inmobiliaria?.id ?? detalle?.inmobiliariaId;
-      if (data.inmobiliariaId !== initialInmob) {
+      // Sin inmobiliaria (La Federala) el formulario tiene undefined y el detalle null: no es un cambio.
+      if ((data.inmobiliariaId ?? null) !== (initialInmob ?? null)) {
         patch.inmobiliariaId = data.inmobiliariaId || null;
       }
     }
@@ -381,7 +403,6 @@ export default function ReservaEditarCard({
   
   // Disponibilidad de estados según transiciones permitidas. R-02: una reserva consumida por una
   // venta solo muestra su estado actual (el backend rechaza cualquier cambio).
-  const consumida = esReservaConsumida(detalle);
   const estadosDisponibles = useMemo(
     () => estadosReservaDisponibles(detalle?.estado, { consumida }),
     [detalle?.estado, consumida],
@@ -398,6 +419,7 @@ export default function ReservaEditarCard({
   
   // Detectar si estamos en proceso de reactivación
   const estadoEnReactivacion = isExpirada && estadoSeleccionado === "ACTIVA";
+  const senaSoloLectura = estaEliminada || isInmobiliaria || isExpirada || consumida;
 
   return (
     <>
@@ -423,6 +445,14 @@ export default function ReservaEditarCard({
             </div>
           )}
           
+          {consumida && (
+            <div role="note" className="alert alert-info" style={{ marginBottom: '1rem', padding: '0.75rem 1rem' }}>
+              <strong>Reserva consumida por una venta.</strong> La seña, el cliente, la oferta, las fechas y el estado
+              forman parte de esa venta y se conservan como historial, aunque la venta se cancele: no se pueden
+              modificar. Solo se puede actualizar el número de reserva.
+            </div>
+          )}
+
           <h3 className="venta-section-title">Información de la reserva</h3>
 
           <div className="venta-grid" ref={containerRef}>
@@ -436,7 +466,7 @@ export default function ReservaEditarCard({
               <div className={`fieldRow ${errors.fecha ? "hasError" : ""}`}>
                   <div className="field-row">
                     <div className="field-label">FECHA</div>
-                    {isInmobiliaria || estaEliminada || isExpirada ? (
+                    {isInmobiliaria || estaEliminada || isExpirada || consumida ? (
                       <div className="field-value is-readonly">
                         {detalle?.fechaReserva ? new Date(detalle.fechaReserva).toLocaleDateString('es-AR') : "—"}
                       </div>
@@ -531,7 +561,7 @@ export default function ReservaEditarCard({
               <div className={`fieldRow ${errors.plazoReserva ? "hasError" : ""}`}>
                   <div className="field-row">
                     <div className="field-label">PLAZO DE RESERVA</div>
-                    {(isInmobiliaria || estaEliminada || (isExpirada && !estadoEnReactivacion)) ? (
+                    {(isInmobiliaria || estaEliminada || consumida || (isExpirada && !estadoEnReactivacion)) ? (
                       <div className="field-value is-readonly">
                         {detalle?.fechaFinReserva ? new Date(detalle.fechaFinReserva).toLocaleDateString('es-AR') : "—"}
                       </div>
@@ -566,17 +596,18 @@ export default function ReservaEditarCard({
                 <div className={`fieldRow ${errors.montoSeña ? "hasError" : ""}`}>
                 <div className="field-row">
                     <div className="field-label">SEÑA</div>
-                    <div className={`field-value p0 ${estaEliminada || isInmobiliaria || isExpirada ? "is-readonly" : ""}`} style={{ position: "relative" }}>
+                    <div className={`field-value p0 ${senaSoloLectura ? "is-readonly" : ""}`} style={{ position: "relative" }}>
                       <input
-                        className={`field-input ${estaEliminada || isInmobiliaria || isExpirada ? "is-readonly" : ""} ${errors.montoSeña ? "is-invalid" : ""}`}
+                        aria-label="Seña"
+                        className={`field-input ${senaSoloLectura ? "is-readonly" : ""} ${errors.montoSeña ? "is-invalid" : ""}`}
                         type="number"
                         inputMode="decimal"
                         min="0"
                         step="100"
                         {...register("montoSeña", { valueAsNumber: true })}
                         style={{ paddingRight: "50px" }}
-                        disabled={estaEliminada || isInmobiliaria || isExpirada}
-                        readOnly={estaEliminada || isInmobiliaria || isExpirada}
+                        disabled={senaSoloLectura}
+                        readOnly={senaSoloLectura}
                       />
                       <span style={{ position: "absolute", right: "12px", top: "50%", transform: "translateY(-50%)", color: "#6B7280", fontSize: "13px", pointerEvents: "none", fontWeight: 500 }}>
                          USD
