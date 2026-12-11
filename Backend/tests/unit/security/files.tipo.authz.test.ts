@@ -26,6 +26,8 @@ jest.mock('../../../src/config/prisma', () => {
         venta: { findUnique: jest.fn(), findMany: jest.fn() },
         // listByLote consulta el estado del lote para INMOBILIARIA (undefined = no es NO_DISPONIBLE).
         lote: { findUnique: jest.fn() },
+        // bloquearVenta: el registro de boleto o escritura toma el lock de la venta (AI-062, cierre punto 3).
+        $queryRaw: jest.fn(async () => [{ estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 0 }]),
     };
     db.$transaction = jest.fn((fn: (tx: unknown) => unknown) => fn(db));
     return { __esModule: true, default: db };
@@ -185,6 +187,8 @@ describe('TECNICO — POST /api/files (upload)', () => {
         const res = await adjuntarPdf(request(app).post('/api/files').set(TECNICO).field('idLoteAsociado', String(LOTE)).field('tipo', tipo));
         expect(res.status).toBe(201);
         expect(mockStorage.upload).toHaveBeenCalledTimes(1);
+        // Sin venta ni contenido contractual: no toma el lock de ninguna venta.
+        expect(db.$queryRaw).not.toHaveBeenCalled();
     });
 });
 
@@ -265,6 +269,9 @@ describe.each([
             request(app).post('/api/files').set(header).field('idLoteAsociado', String(LOTE)).field('tipo', tipo).field('ventaId', String(VENTA)),
         );
         expect(res.status).toBe(201);
+        // AI-062 (cierre, punto 3): boleto y escritura se registran con la venta bloqueada, como la
+        // corrección de monto; OTRO no es contractual.
+        expect((db.$queryRaw as jest.Mock).mock.calls.length > 0).toBe(tipo !== 'OTRO');
     });
 
     test.each(VEDADOS_TECNICO)('sustituir %s → 200', async (tipo) => {

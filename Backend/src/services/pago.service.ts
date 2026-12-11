@@ -6,7 +6,6 @@ import {
   calcularMontoTotalExigible,
   calcularSaldoPendiente,
   determinarEstadoCuota,
-  determinarEstadoCobro,
   estaCuotaVencida,
   obtenerPrimeraCuotaPendiente,
 } from '../domain/pagoState/pagoState.rules';
@@ -17,10 +16,16 @@ import {
   toNum,
   type PagoUserContext,
   assertVentaAdmitePlanes,
+  calcularEstadoCobroVenta,
   conConflictoDeUnicidad,
+  evaluarBaseFinanciacion,
+  assertFinanciacionSinRevision,
+  MENSAJE_FINANCIACION_REQUIERE_REVISION,
 } from './pago.shared';
+import { motivoNoCorregibleMonto } from './pagoCorreccionMonto.service';
 import { MONTO_VENTA_RESERVA_TOLERANCIA } from '../domain/reserva/reservaMontoVenta.utils';
 import { bloquearVenta } from './ventaLock';
+import { calcularSaldoPendienteRealPlan } from './pagoPlanReemplazo.service';
 
 type PagoConCuotaHistorica = Prisma.PagoRegistradoGetPayload<{
   include: {
@@ -138,6 +143,11 @@ export async function getPagosContextByVentaId(ventaId: number) {
     observaciones: ph.observaciones,
     createdAt: ph.createdAt,
     createdBy: ph.createdBy,
+    // AI-062: null en versiones anteriores a la trazabilidad (el frontend lo informa como histórico).
+    origen: ph.origen,
+    motivo: ph.motivo,
+    // Un plan no vigente solo se modifica al cerrarlo (REEMPLAZADO/CANCELADO): es la fecha de ese cierre.
+    updateAt: ph.updateAt,
     cuotas: ph.cuotas.map((c) => normalizarCuotaPlanPagoContext(c, ahora)),
   }));
 
@@ -177,7 +187,11 @@ export async function getPagosContextByVentaId(ventaId: number) {
     const planTotal = toNum(planVigente.montoTotalPlanificado);
     const cierraNetoConSeña =
       Math.abs(planTotal + montoSena - montoVentaNum) <= MONTO_VENTA_RESERVA_TOLERANCIA;
+    // Solo un plan inicial (versión 1) pudo armarse sobre el monto bruto: un reemplazo refinancia el
+    // saldo real del plan anterior y nunca incluye la seña, aunque su total coincida con el monto de la
+    // venta (por ejemplo, por recargos). Ver AI-062.
     const planLegacyBrutoConSeña =
+      planVigente.version === 1 &&
       montoSena > 0 &&
       Math.abs(planTotal - montoVentaNum) <= MONTO_VENTA_RESERVA_TOLERANCIA;
     if (cierraNetoConSeña) {
@@ -267,6 +281,48 @@ export async function getPagosContextByVentaId(ventaId: number) {
   // Visión global de la venta: planificado = pagado (incl. seña) + saldo pendiente coherente.
   const montoTotalPlanificadoResumen = roundMoney2(montoTotalPagado + saldoPendienteTotal);
 
+  // Importe que refinanciaría un reemplazo, con la misma fórmula que valida el servidor (AI-062). En
+  // un plan heredado con la seña incluida puede diferir de `resumen.saldoPendienteTotal`: el frontend
+  // no ofrece el reemplazo en ese caso, porque cuál de los dos es correcto depende de #315.
+  const saldoReemplazo = planVigente ? await calcularSaldoPendienteRealPlan(planVigente.id, prisma) : null;
+  // Misma evaluación que bloquea el reemplazo en el servidor: si el plan inicial no coincide con
+  // monto − seña, el saldo a refinanciar no es determinable y el frontend muestra el aviso.
+  const baseFinanciacion = await evaluarBaseFinanciacion(prisma, ventaId, venta.monto);
+  const pagosPlanVigente = planVigente
+    ? roundMoney2(pagos.filter((p) => p.planPagoId === planVigente.id).reduce((acc, p) => acc + toNum(p.monto), 0))
+    : null;
+  const recargosPlanVigente = planVigente
+    ? roundMoney2(cuotas.reduce((acc, c) => acc + toNum(c.montoRecargoManual), 0))
+    : null;
+  // Elegibilidad calculada por el servidor con las mismas reglas que deciden las operaciones (el
+  // frontend no repite fórmulas). Con la financiación en revisión no se habilita ninguna escritura.
+  const motivoSinCorreccionMonto = !baseFinanciacion.coherente
+    ? MENSAJE_FINANCIACION_REQUIERE_REVISION
+    : await motivoNoCorregibleMonto(prisma, ventaId, venta);
+  const correccionesMontoRaw = await prisma.correccionMontoVenta.findMany({
+    where: { ventaId },
+    orderBy: { versionNueva: 'asc' },
+    include: {
+      planAnterior: { select: { id: true } },
+      planNuevo: { select: { id: true, motivo: true, createdBy: true, createdAt: true } },
+    },
+  });
+  const correccionesMonto = correccionesMontoRaw.map((c) => ({
+    id: c.id,
+    montoAnterior: toNum(c.montoAnterior),
+    montoNuevo: toNum(c.montoNuevo),
+    senaConsiderada: toNum(c.senaConsiderada),
+    moneda: c.moneda,
+    versionAnterior: c.versionAnterior,
+    versionNueva: c.versionNueva,
+    planAnteriorId: c.planAnterior.id,
+    planNuevoId: c.planNuevo.id,
+    // Motivo, responsable y fecha son los de la versión que creó la corrección (no se duplican).
+    motivo: c.planNuevo.motivo,
+    createdBy: c.planNuevo.createdBy,
+    createdAt: c.planNuevo.createdAt,
+  }));
+
   return {
     venta: {
       id: venta.id,
@@ -296,6 +352,8 @@ export async function getPagosContextByVentaId(ventaId: number) {
       observaciones: planVigente.observaciones,
       createdAt: planVigente.createdAt,
       createdBy: planVigente.createdBy,
+      origen: planVigente.origen,
+      motivo: planVigente.motivo,
     } : null,
     cuotas: cuotasNormalizadas,
     pagos: pagosHistorialOrdenados,
@@ -313,7 +371,20 @@ export async function getPagosContextByVentaId(ventaId: number) {
       montoVenta: montoVentaNum,
       montoSenaReserva: montoSena,
       saldoAPlanificar: roundMoney2(Math.max(0, montoVentaNum - montoSena)),
+      saldoReemplazo,
+      pagosPlanVigente,
+      recargosPlanVigente,
+      requiereRevision: !baseFinanciacion.coherente,
+      causaRevision: baseFinanciacion.causa,
+      montoPlanInicial: baseFinanciacion.montoPlanInicial,
+      // Reemplazo: con pagos registrados en la venta solo se admite una refinanciación.
+      origenesReemplazo: pagos.length > 0 ? ['REFINANCIACION'] : ['CORRECCION', 'REFINANCIACION'],
+      correccionMonto: {
+        habilitada: motivoSinCorreccionMonto == null,
+        motivoNoHabilitada: motivoSinCorreccionMonto,
+      },
     },
+    correccionesMonto,
   };
 }
 
@@ -459,6 +530,8 @@ export async function createPlanPagoInicial(
         descripcion: payload.descripcion ?? null,
         observaciones: payload.observaciones ?? null,
         createdBy,
+        // AI-062: la alta inicial la marca el servidor; no lleva motivo.
+        origen: 'INICIAL',
       },
     });
 
@@ -510,7 +583,7 @@ export const MENSAJE_PLAN_REEMPLAZADO_PAGO =
 export const MENSAJE_PLAN_REEMPLAZADO_RECARGO =
   'El plan de pagos fue reemplazado mientras se aplicaba el recargo. El recargo no se aplicó: actualizá la página y revisá el plan vigente.';
 export const MENSAJE_MONTO_VENTA_CAMBIO =
-  'El monto de la venta cambió mientras se creaba el plan. Actualizá la página y volvé a intentarlo.';
+  'El monto de la venta o la seña de la reserva cambiaron mientras se creaba el plan. Actualizá la página y volvé a intentarlo.';
 
 /**
  * Primer paso de la transacción de un pago o un recargo (bug QA 22, #399): bloquea la venta (ver
@@ -537,6 +610,8 @@ async function releerCuotaDelPlanVigente(
     throw error;
   }
   assertVentaAdmitePagos(venta);
+  // M3 (AI-062): sin una base de financiación coherente no se registran pagos ni recargos.
+  await assertFinanciacionSinRevision(tx, ventaId, venta.monto);
 
   const plan = await tx.planPago.findFirst({
     where: { ventaId, esVigente: true },
@@ -736,7 +811,7 @@ export async function registrarPagoEnVenta(
       }
     }
 
-    const estadoCobro = determinarEstadoCobro(montoTotalPagado, saldoPendienteTotal);
+    const estadoCobro = await calcularEstadoCobroVenta(tx, ventaId, saldoPendienteTotal);
 
     await tx.venta.update({
       where: { id: ventaId },
@@ -900,15 +975,11 @@ export async function aplicarRecargoManualEnVenta(
       orderBy: { numeroCuota: 'asc' },
     });
 
-    let montoTotalPagado = 0;
     let saldoPendienteTotal = 0;
     const ref = new Date();
 
     for (const c of cuotasActualizadas) {
-      const pagado = toNum(c.montoPagado);
-      const saldo = toNum(c.saldoPendiente);
-      montoTotalPagado += pagado;
-      saldoPendienteTotal += saldo;
+      saldoPendienteTotal += toNum(c.saldoPendiente);
     }
 
     let cuotasPagas = 0;
@@ -927,7 +998,7 @@ export async function aplicarRecargoManualEnVenta(
       }
     }
 
-    const estadoCobro = determinarEstadoCobro(montoTotalPagado, saldoPendienteTotal);
+    const estadoCobro = await calcularEstadoCobroVenta(tx, ventaId, saldoPendienteTotal);
 
     await tx.venta.update({
       where: { id: ventaId },
@@ -937,3 +1008,4 @@ export async function aplicarRecargoManualEnVenta(
 }
 
 export { reemplazarPlanPagoVigente } from './pagoPlanReemplazo.service';
+export { corregirMontoVenta } from './pagoCorreccionMonto.service';

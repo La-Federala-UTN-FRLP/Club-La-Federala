@@ -1,5 +1,8 @@
 // Constantes y utilidades compartidas del submódulo Pagos (evita inflar pago.service.ts)
 import { Decimal } from '../generated/prisma/runtime/library';
+import type { EstadoCobro, Prisma } from '../generated/prisma';
+import { determinarEstadoCobro } from '../domain/pagoState/pagoState.rules';
+import { MONTO_VENTA_RESERVA_TOLERANCIA } from '../domain/reserva/reservaMontoVenta.utils';
 
 export const VENTA_INCLUDE_PAGOS = {
   lote: { select: { id: true, numero: true, fraccion: { select: { numero: true } } } },
@@ -26,7 +29,158 @@ export type PagoUserContext = {
   role?: string;
 };
 
-export const MENSAJE_VENTA_CANCELADA_SIN_PLANES = 'No se pueden crear ni reemplazar planes de pago sobre una venta cancelada';
+/**
+ * Estado de cobro que calculan el pago, el recargo y el reemplazo (RN-008, AI-062). El saldo es el
+ * del plan vigente; el importe pagado es Σ de todos los pagos registrados de la venta, también los
+ * imputados a planes reemplazados. Antes, pago y recargo contaban solo los pagos del plan vigente:
+ * un recargo sobre un plan nuevo sin pagos dejaba en PENDIENTE una venta con pagos anteriores. Los
+ * pagos solo se suman para saber si hubo alguno; el saldo no los resta otra vez. La seña de la reserva
+ * no es un pago registrado y no interviene, como antes.
+ */
+export async function calcularEstadoCobroVenta(
+  tx: Prisma.TransactionClient,
+  ventaId: number,
+  saldoPendientePlanVigente: number
+): Promise<EstadoCobro> {
+  const agg = await tx.pagoRegistrado.aggregate({ where: { ventaId }, _sum: { monto: true } });
+  return determinarEstadoCobro(toNum(agg._sum.monto ?? 0), saldoPendientePlanVigente);
+}
+
+export const MENSAJE_FINANCIACION_REQUIERE_REVISION =
+  'La financiación de esta venta requiere revisión: sus planes de pago no coinciden con el monto de la venta menos la seña de la reserva, con sus correcciones de monto registradas o con el saldo refinanciado de la versión anterior, así que no se puede determinar con seguridad la deuda. No se hicieron cambios.';
+
+/** Por qué una financiación requiere revisión (#315, AI-062). */
+export type CausaRevisionFinanciacion =
+  | 'PLAN_INICIAL_NO_COINCIDE'
+  | 'CORRECCION_MONTO_INCONSISTENTE'
+  | 'REEMPLAZO_NO_CONSERVA_SALDO';
+
+export type BaseFinanciacion = {
+  /** El plan inicial cierra con monto − seña y cada corrección de monto registrada encadena con él. */
+  coherente: boolean;
+  causa: CausaRevisionFinanciacion | null;
+  /** Total del plan inicial; null si la venta no tiene planes. */
+  montoPlanInicial: number | null;
+  senaConsiderada: number;
+};
+
+const igualMonto = (a: Decimal.Value, b: Decimal.Value) =>
+  new Decimal(a).minus(new Decimal(b)).abs().lte(MONTO_VENTA_RESERVA_TOLERANCIA);
+
+/**
+ * Coherencia de la base de la financiación (AI-062, #315). Regla única: la usan el contexto de pagos,
+ * el pago, el recargo, el reemplazo y la corrección de monto, siempre con el monto leído con la venta
+ * bloqueada cuando decide una escritura.
+ *
+ * Toda la cadena de versiones parte del plan inicial, que se crea sobre venta − seña
+ * (`createPlanPagoInicial`, tolerancia de 0,01). Sin correcciones de monto, el plan inicial debe
+ * cerrar con el monto actual. Con correcciones (`CorreccionMontoVenta`), el plan inicial cierra con el
+ * monto anterior a la primera, cada corrección parte del monto en que terminó la anterior, usa la seña
+ * actual y la moneda de sus planes, el plan que cerró y el que creó financian exactamente
+ * monto − seña antes y después (la corrección exige que no haya pagos ni recargos), el plan nuevo es
+ * CORRECCION_MONTO, y la última termina en el monto actual. Un plan CORRECCION_MONTO sin su registro
+ * o un registro que no encaja con sus planes no oculta la diferencia: la venta requiere revisión.
+ * Los reemplazos posteriores no se comparan con el monto: difieren legítimamente por pagos y recargos.
+ *
+ * Conservación entre versiones (cierre de D3.2A, punto 4): toda versión que no sea una corrección de
+ * monto registrada (corrección de cuotas, refinanciación o versión histórica sin origen) refinancia el
+ * saldo real de la anterior, y desde el primer reemplazo (I6) se guardó con ese importe:
+ * importe(k+1) = Σ exigible de las cuotas de k (original + recargo) − Σ pagos imputados a k. Un plan
+ * reemplazado ya no recibe pagos ni recargos y nada borra planes, cuotas ni pagos, así que esa
+ * evidencia queda fija. Si no coincide (tolerancia existente), la deuda vigente no surge del historial:
+ * por ejemplo, una refinanciación por más que el saldo sin recargos que lo expliquen, o un pago
+ * imputado al plan anterior después de reemplazarlo. Los recargos del plan anterior se cuentan una sola
+ * vez (en su exigible); los del plan nuevo no intervienen. Con una versión faltante no hay evidencia
+ * y no se compara.
+ */
+export async function evaluarBaseFinanciacion(
+  db: Prisma.TransactionClient,
+  ventaId: number,
+  montoVenta: Decimal.Value
+): Promise<BaseFinanciacion> {
+  const [planes, correcciones, reserva, exigiblePorPlan, pagosPorPlan] = await Promise.all([
+    db.planPago.findMany({
+      where: { ventaId },
+      select: { id: true, version: true, montoTotalPlanificado: true, moneda: true, origen: true },
+    }),
+    db.correccionMontoVenta.findMany({
+      where: { ventaId },
+      orderBy: { versionNueva: 'asc' },
+      select: {
+        montoAnterior: true, montoNuevo: true, senaConsiderada: true, moneda: true,
+        versionAnterior: true, versionNueva: true,
+      },
+    }),
+    db.reserva.findUnique({ where: { ventaId }, select: { sena: true } }),
+    db.cuotaPlanPago.groupBy({ by: ['planPagoId'], where: { planPago: { ventaId } }, _sum: { montoTotalExigible: true } }),
+    db.pagoRegistrado.groupBy({ by: ['planPagoId'], where: { ventaId }, _sum: { monto: true } }),
+  ]);
+  const sena = reserva?.sena != null && new Decimal(reserva.sena).gt(0) ? new Decimal(reserva.sena) : new Decimal(0);
+  const porVersion = new Map(planes.map((p) => [p.version, p]));
+  const planInicial = porVersion.get(1);
+  const base = { montoPlanInicial: planInicial ? toNum(planInicial.montoTotalPlanificado) : null, senaConsiderada: sena.toNumber() };
+  if (!planInicial) return { coherente: true, causa: null, ...base };
+
+  const montoInicial = correcciones.length > 0 ? correcciones[0].montoAnterior : montoVenta;
+  if (!igualMonto(new Decimal(planInicial.montoTotalPlanificado).plus(sena), montoInicial)) {
+    return { coherente: false, causa: 'PLAN_INICIAL_NO_COINCIDE', ...base };
+  }
+
+  let montoEsperado: Decimal.Value = montoInicial;
+  for (const c of correcciones) {
+    const anterior = porVersion.get(c.versionAnterior);
+    const nuevo = porVersion.get(c.versionNueva);
+    const encaja =
+      anterior != null && nuevo != null && nuevo.origen === 'CORRECCION_MONTO' &&
+      igualMonto(c.montoAnterior, montoEsperado) &&
+      igualMonto(c.senaConsiderada, sena) &&
+      c.moneda === anterior.moneda && c.moneda === nuevo.moneda &&
+      igualMonto(anterior.montoTotalPlanificado, new Decimal(c.montoAnterior).minus(sena)) &&
+      igualMonto(nuevo.montoTotalPlanificado, new Decimal(c.montoNuevo).minus(sena));
+    if (!encaja) return { coherente: false, causa: 'CORRECCION_MONTO_INCONSISTENTE', ...base };
+    montoEsperado = c.montoNuevo;
+  }
+  const registradas = new Set(correcciones.map((c) => c.versionNueva));
+  const sinRegistro = planes.some((p) => p.origen === 'CORRECCION_MONTO' && !registradas.has(p.version));
+  if (sinRegistro || !igualMonto(montoEsperado, montoVenta)) {
+    return { coherente: false, causa: 'CORRECCION_MONTO_INCONSISTENTE', ...base };
+  }
+
+  const exigible = new Map(exigiblePorPlan.map((g) => [g.planPagoId, new Decimal(g._sum.montoTotalExigible ?? 0)]));
+  const pagado = new Map(pagosPorPlan.map((g) => [g.planPagoId, new Decimal(g._sum.monto ?? 0)]));
+  for (const p of planes) {
+    if (p.version <= 1 || registradas.has(p.version)) continue;
+    const anterior = porVersion.get(p.version - 1);
+    if (!anterior) continue;
+    const saldoAnterior = (exigible.get(anterior.id) ?? new Decimal(0)).minus(pagado.get(anterior.id) ?? new Decimal(0));
+    if (!igualMonto(p.montoTotalPlanificado, saldoAnterior)) {
+      return { coherente: false, causa: 'REEMPLAZO_NO_CONSERVA_SALDO', ...base };
+    }
+  }
+  return { coherente: true, causa: null, ...base };
+}
+
+/**
+ * M3 (AI-062): con la financiación en revisión no se registran pagos ni recargos, no se reemplaza el
+ * plan y no se corrige el monto. 409 sin escrituras; la consulta sigue disponible. No cancela la venta
+ * ni cambia su estado de cobro. Se llama con la venta bloqueada y el monto leído bajo ese lock.
+ */
+export async function assertFinanciacionSinRevision(
+  db: Prisma.TransactionClient,
+  ventaId: number,
+  montoVenta: Decimal.Value
+): Promise<BaseFinanciacion> {
+  const base = await evaluarBaseFinanciacion(db, ventaId, montoVenta);
+  if (!base.coherente) {
+    const error = new Error(MENSAJE_FINANCIACION_REQUIERE_REVISION) as any;
+    error.statusCode = 409;
+    error.causa = base.causa;
+    throw error;
+  }
+  return base;
+}
+
+export const MENSAJE_VENTA_CANCELADA_SIN_PLANES ='No se pueden crear ni reemplazar planes de pago sobre una venta cancelada';
 
 /**
  * #399 (decisión aprobada, extensión de PAG-28): una venta cancelada no admite crear ni reemplazar

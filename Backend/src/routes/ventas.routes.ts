@@ -8,6 +8,7 @@ import {
   ventaIdParamSchema,
   createPlanPagoSchema,
   reemplazarPlanPagoSchema,
+  corregirMontoVentaSchema,
   registrarPagoSchema,
   aplicarRecargoSchema,
 } from '../validations/pago.validation';
@@ -104,6 +105,16 @@ router.post(
     validateParams(ventaIdParamSchema),
     validate(registrarPagoSchema),
     pagoController.registrarPago);
+
+// POST /api/ventas/:ventaId/pagos/plan/corregir-monto (AI-062): mismos roles que el reemplazo del
+// plan, que es la operación que extiende; PUT /ventas no cambia el monto de una venta con plan.
+router.post(
+    '/:ventaId/pagos/plan/corregir-monto',
+    authenticate,
+    authorize('ADMINISTRADOR', 'GESTOR'),
+    validateParams(ventaIdParamSchema),
+    validate(corregirMontoVentaSchema),
+    pagoController.corregirMontoVenta);
 
 // POST /api/ventas/:ventaId/pagos/plan/reemplazar (antes que /plan para no colisionar rutas)
 router.post(

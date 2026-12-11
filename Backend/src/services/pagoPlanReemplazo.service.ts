@@ -1,9 +1,10 @@
 // Reemplazo de plan vigente con pagos (I6): lógica aislada de pago.service.ts
 import type { Prisma } from '@prisma/client';
+import type { OrigenPlanPago } from '../generated/prisma';
 import type { Decimal } from '../generated/prisma/runtime/library';
 import { z } from 'zod';
 import prisma from '../config/prisma';
-import { calcularMontoFinanciado, determinarEstadoCobro, estaCuotaVencida } from '../domain/pagoState/pagoState.rules';
+import { calcularMontoFinanciado, estaCuotaVencida } from '../domain/pagoState/pagoState.rules';
 import { createPlanPagoSchema, reemplazarPlanPagoSchema } from '../validations/pago.validation';
 import {
   PLAN_INCLUDE,
@@ -11,7 +12,9 @@ import {
   roundMoney2,
   type PagoUserContext,
   assertVentaAdmitePlanes,
+  calcularEstadoCobroVenta,
   conConflictoDeUnicidad,
+  assertFinanciacionSinRevision,
 } from './pago.shared';
 import { bloquearVenta } from './ventaLock';
 
@@ -19,16 +22,23 @@ export type ReemplazarPlanPayload = z.infer<typeof reemplazarPlanPagoSchema>;
 
 export const MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO =
   'El plan de pagos ya no es el que se estaba reemplazando: otra operación lo modificó. Actualizá la página y revisá el plan vigente antes de volver a intentarlo.';
+export const MENSAJE_CORRECCION_CON_PAGOS =
+  'La venta tiene pagos registrados: la nueva versión del plan es una refinanciación del saldo, no una corrección. Elegí "Refinanciación" e indicá el motivo. No se hicieron cambios.';
 export const MENSAJE_SALDO_REEMPLAZO_CAMBIO =
   'El saldo pendiente del plan cambió mientras se preparaba el reemplazo (se registró un pago o un recargo). Actualizá la página y revisá el saldo antes de volver a intentarlo.';
 
-function conflicto(mensaje: string): Error & { statusCode?: number } {
+export function conflicto(mensaje: string): Error & { statusCode?: number } {
   const error = new Error(mensaje) as Error & { statusCode?: number };
   error.statusCode = 409;
   return error;
 }
 
-async function calcularSaldoPendienteRealPlan(
+/**
+ * Saldo que refinancia un reemplazo: Σ exigible de las cuotas del plan (con recargos) − Σ pagos
+ * imputados a él. El contexto de pagos lo expone como `planificacion.saldoReemplazo` para que el
+ * formulario use el mismo importe que valida el servidor.
+ */
+export async function calcularSaldoPendienteRealPlan(
   planPagoId: number,
   tx: Prisma.TransactionClient
 ): Promise<number> {
@@ -62,9 +72,128 @@ function normalizarCuotasPlanResponse(cuotas: any[], ahora: Date) {
   });
 }
 
+export type DatosNuevaVersion = z.infer<typeof createPlanPagoSchema>;
+
 /**
- * Reemplaza el plan vigente cuando ya hay pagos: cierra el plan actual (REEMPLAZADO), crea versión+1 con el mismo cronograma
- * validado contra el saldo pendiente real (Σ exigible − Σ pagos del plan).
+ * Cierra el plan vigente (REEMPLAZADO) y crea la versión siguiente con sus cuotas, su origen y su
+ * motivo (AI-062). Solo se llama dentro de una transacción con la venta bloqueada, después de validar
+ * el cronograma contra el importe que corresponda (saldo real o capital corregido). No toca pagos,
+ * recargos ni cuotas del plan anterior: quedan como historial.
+ */
+export async function cerrarPlanYCrearVersion(
+  tx: Prisma.TransactionClient,
+  args: {
+    ventaId: number;
+    planAnteriorId: number;
+    versionNueva: number;
+    plan: DatosNuevaVersion;
+    origen: Exclude<OrigenPlanPago, 'INICIAL'>;
+    motivo: string;
+    createdBy: string | null;
+    ahora: Date;
+  }
+) {
+  const { ventaId, planAnteriorId, versionNueva, plan: v, origen, motivo: motivoRecibido, createdBy, ahora } = args;
+  // El contrato HTTP ya lo exige (Zod); esta guarda cubre llamadas internas: sin motivo no hay versión.
+  const motivo = motivoRecibido?.trim();
+  if (!motivo) {
+    const error = new Error('El motivo es obligatorio: indicá por qué se crea la nueva versión del plan') as any;
+    error.statusCode = 400;
+    throw error;
+  }
+  // Escritura condicionada a que siga vigente (defensa: el lock de la venta ya lo garantiza).
+  const { count: reemplazado } = await tx.planPago.updateMany({
+    where: { id: planAnteriorId, esVigente: true },
+    data: { estadoPlan: 'REEMPLAZADO', esVigente: false, updateAt: ahora },
+  });
+  if (reemplazado !== 1) {
+    throw conflicto(MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO);
+  }
+
+  const nuevo = await tx.planPago.create({
+    data: {
+      ventaId,
+      nombre: v.nombre,
+      estadoPlan: 'VIGENTE',
+      tipoFinanciacion: v.tipoFinanciacion as any,
+      moneda: v.moneda as any,
+      cantidadCuotas: v.cantidadCuotas,
+      montoTotalPlanificado: v.montoTotalPlanificado,
+      montoFinanciado: calcularMontoFinanciado(v.montoTotalPlanificado, v.montoAnticipo ?? 0),
+      montoAnticipo: v.montoAnticipo ?? 0,
+      fechaInicio: new Date(v.fechaInicio),
+      version: versionNueva,
+      esVigente: true,
+      descripcion: v.descripcion ?? null,
+      observaciones: v.observaciones ?? null,
+      createdBy,
+      origen,
+      motivo,
+    },
+  });
+
+  await tx.cuotaPlanPago.createMany({
+    data: v.cuotas.map((c) => ({
+      planPagoId: nuevo.id,
+      numeroCuota: c.numeroCuota,
+      tipoCuota: c.tipoCuota as any,
+      fechaVencimiento: new Date(c.fechaVencimiento),
+      montoOriginal: c.montoOriginal,
+      montoRecargoManual: 0,
+      montoTotalExigible: c.montoOriginal,
+      montoPagado: 0,
+      saldoPendiente: c.montoOriginal,
+      estadoCuota: 'PENDIENTE' as const,
+      descripcion: c.descripcion ?? null,
+    })),
+  });
+
+  const cuotasNuevas = await tx.cuotaPlanPago.findMany({
+    where: { planPagoId: nuevo.id },
+    orderBy: { numeroCuota: 'asc' },
+  });
+  const saldoPendienteNuevoPlan = cuotasNuevas.reduce(
+    (acc: number, c: { saldoPendiente: Decimal | number }) => acc + toNum(c.saldoPendiente),
+    0
+  );
+  return { nuevo, cuotasNuevas, saldoPendienteNuevoPlan };
+}
+
+export function respuestaPlanNuevo(planNuevo: any) {
+  return {
+    id: planNuevo.id,
+    nombre: planNuevo.nombre,
+    estadoPlan: planNuevo.estadoPlan,
+    tipoFinanciacion: planNuevo.tipoFinanciacion,
+    moneda: planNuevo.moneda,
+    cantidadCuotas: planNuevo.cantidadCuotas,
+    montoTotalPlanificado: toNum(planNuevo.montoTotalPlanificado),
+    montoFinanciado: toNum(planNuevo.montoFinanciado),
+    montoAnticipo: toNum(planNuevo.montoAnticipo),
+    fechaInicio: planNuevo.fechaInicio,
+    version: planNuevo.version,
+    descripcion: planNuevo.descripcion,
+    observaciones: planNuevo.observaciones,
+    createdAt: planNuevo.createdAt,
+    createdBy: planNuevo.createdBy,
+    origen: planNuevo.origen,
+    motivo: planNuevo.motivo,
+  };
+}
+
+/**
+ * Reemplaza el plan vigente: cierra el plan actual (REEMPLAZADO), crea versión+1 con el cronograma
+ * validado contra el saldo pendiente real (Σ exigible − Σ pagos del plan, recargos incluidos).
+ *
+ * R-14 (aprobado, AI-062): también sin pagos en el plan vigente. Es la forma de corregir un plan mal
+ * cargado: el plan original queda como historial (REEMPLAZADO, con cuotas, vencimientos y recargos) y
+ * el nuevo refinancia el mismo saldo; los recargos no se pierden porque forman parte del exigible.
+ * No hay edición ni borrado de planes. Se rechaza si la base de la financiación no es coherente
+ * (`evaluarBaseFinanciacion`): el saldo a refinanciar no puede determinarse con seguridad.
+ *
+ * Origen y motivo (AI-062): el operador elige CORRECCION o REFINANCIACION e indica el motivo. Con
+ * pagos registrados en la venta (en cualquier versión) solo REFINANCIACION; se decide bajo el lock.
+ * La etiqueta no cambia el importe: ambas refinancian el mismo saldo real.
  *
  * #399: el reemplazo identifica el plan que el operador estaba viendo (`planVigenteEsperadoId`) y se
  * decide con la venta bloqueada (ver ventaLock.ts), igual que pagos, recargos y alta de plan. Bajo el
@@ -83,7 +212,7 @@ export async function reemplazarPlanPagoVigente(
 ) {
   const venta = await prisma.venta.findUnique({
     where: { id: ventaId },
-    select: { id: true, estado: true, estadoOperativo: true },
+    select: { id: true, estado: true, estadoOperativo: true, monto: true },
   });
 
   if (!venta) {
@@ -124,17 +253,7 @@ export async function reemplazarPlanPagoVigente(
     throw conflicto(MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO);
   }
 
-  const countPagos = await prisma.pagoRegistrado.count({
-    where: { planPagoId: planVigente.id },
-  });
-
-  if (countPagos === 0) {
-    const error = new Error(
-      'El reemplazo de plan solo aplica cuando ya existen pagos registrados sobre el plan vigente; hasta entonces puede editarse el plan directamente'
-    ) as Error & { statusCode?: number };
-    error.statusCode = 409;
-    throw error;
-  }
+  await assertFinanciacionSinRevision(prisma, ventaId, venta.monto);
 
   if (payload.moneda != null && String(payload.moneda) !== planVigente.moneda) {
     const error = new Error('No se permite cambiar la moneda al reemplazar el plan') as Error & {
@@ -205,6 +324,12 @@ export async function reemplazarPlanPagoVigente(
       throw conflicto(MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO);
     }
 
+    await assertFinanciacionSinRevision(tx, ventaId, ventaBloqueada.monto);
+
+    if (payload.origen === 'CORRECCION' && (await tx.pagoRegistrado.count({ where: { ventaId } })) > 0) {
+      throw conflicto(MENSAJE_CORRECCION_CON_PAGOS);
+    }
+
     const saldoTxn = await calcularSaldoPendienteRealPlan(planAnteriorId, tx);
     if (saldoTxn !== saldoPendienteReal) {
       throw conflicto(MENSAJE_SALDO_REEMPLAZO_CAMBIO);
@@ -223,72 +348,18 @@ export async function reemplazarPlanPagoVigente(
       err.statusCode = 409;
       throw err;
     }
-    const v = zodTxn.data;
-
-    // Escritura condicionada a que siga vigente (defensa: el lock de la venta ya lo garantiza).
-    const { count: reemplazado } = await tx.planPago.updateMany({
-      where: { id: planAnteriorId, esVigente: true },
-      data: {
-        estadoPlan: 'REEMPLAZADO',
-        esVigente: false,
-        updateAt: ahora,
-      },
-    });
-    if (reemplazado !== 1) {
-      throw conflicto(MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO);
-    }
-
-    const nuevo = await tx.planPago.create({
-      data: {
-        ventaId,
-        nombre: v.nombre,
-        estadoPlan: 'VIGENTE',
-        tipoFinanciacion: v.tipoFinanciacion as any,
-        moneda: v.moneda as any,
-        cantidadCuotas: v.cantidadCuotas,
-        montoTotalPlanificado: v.montoTotalPlanificado,
-        montoFinanciado: calcularMontoFinanciado(v.montoTotalPlanificado, v.montoAnticipo ?? 0),
-        montoAnticipo: v.montoAnticipo ?? 0,
-        fechaInicio: new Date(v.fechaInicio),
-        version: versionNueva,
-        esVigente: true,
-        descripcion: v.descripcion ?? null,
-        observaciones: v.observaciones ?? null,
-        createdBy,
-      },
+    const { nuevo, cuotasNuevas, saldoPendienteNuevoPlan } = await cerrarPlanYCrearVersion(tx, {
+      ventaId,
+      planAnteriorId,
+      versionNueva,
+      plan: zodTxn.data,
+      origen: payload.origen,
+      motivo: payload.motivo,
+      createdBy,
+      ahora,
     });
 
-    const cuotasData = v.cuotas.map((c) => ({
-      planPagoId: nuevo.id,
-      numeroCuota: c.numeroCuota,
-      tipoCuota: c.tipoCuota as any,
-      fechaVencimiento: new Date(c.fechaVencimiento),
-      montoOriginal: c.montoOriginal,
-      montoRecargoManual: 0,
-      montoTotalExigible: c.montoOriginal,
-      montoPagado: 0,
-      saldoPendiente: c.montoOriginal,
-      estadoCuota: 'PENDIENTE' as const,
-      descripcion: c.descripcion ?? null,
-    }));
-
-    await tx.cuotaPlanPago.createMany({ data: cuotasData });
-
-    const cuotasNuevas = await tx.cuotaPlanPago.findMany({
-      where: { planPagoId: nuevo.id },
-      orderBy: { numeroCuota: 'asc' },
-    });
-
-    const aggPagosVenta = await tx.pagoRegistrado.aggregate({
-      where: { ventaId },
-      _sum: { monto: true },
-    });
-    const montoTotalPagadoVenta = toNum(aggPagosVenta._sum.monto ?? 0);
-    const saldoPendienteNuevoPlan = cuotasNuevas.reduce(
-      (acc: number, c: { saldoPendiente: Decimal | number }) => acc + toNum(c.saldoPendiente),
-      0
-    );
-    const estadoCobro = determinarEstadoCobro(montoTotalPagadoVenta, saldoPendienteNuevoPlan);
+    const estadoCobro = await calcularEstadoCobroVenta(tx, ventaId, saldoPendienteNuevoPlan);
 
     await tx.venta.update({
       where: { id: ventaId },
@@ -314,23 +385,7 @@ export async function reemplazarPlanPagoVigente(
 
   return {
     planAnterior: planAnteriorResumen,
-    planNuevo: {
-      id: planNuevo.id,
-      nombre: planNuevo.nombre,
-      estadoPlan: planNuevo.estadoPlan,
-      tipoFinanciacion: planNuevo.tipoFinanciacion,
-      moneda: planNuevo.moneda,
-      cantidadCuotas: planNuevo.cantidadCuotas,
-      montoTotalPlanificado: toNum(planNuevo.montoTotalPlanificado),
-      montoFinanciado: toNum(planNuevo.montoFinanciado),
-      montoAnticipo: toNum(planNuevo.montoAnticipo),
-      fechaInicio: planNuevo.fechaInicio,
-      version: planNuevo.version,
-      descripcion: planNuevo.descripcion,
-      observaciones: planNuevo.observaciones,
-      createdAt: planNuevo.createdAt,
-      createdBy: planNuevo.createdBy,
-    },
+    planNuevo: respuestaPlanNuevo(planNuevo),
     cuotas: cuotasNorm,
     saldoPendienteRealUsado: saldoUsado,
     versionAnterior,

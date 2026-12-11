@@ -58,6 +58,7 @@ const insertarPlanDirecto = (ventaId: number, version: number, esVigente: boolea
         data: {
             ventaId, nombre: `Directo v${version}`, estadoPlan: esVigente ? 'VIGENTE' : 'REEMPLAZADO', tipoFinanciacion: 'CONTADO',
             moneda: 'ARS', cantidadCuotas: 1, montoTotalPlanificado: 1000, montoFinanciado: 1000, fechaInicio: new Date(), version, esVigente,
+            ...(version > 1 ? { origen: 'REFINANCIACION' as const, motivo: 'Carga directa (prueba)' } : {}),
         },
     });
 
@@ -115,19 +116,27 @@ describe('restricción candidata: un plan vigente por venta (#399)', () => {
         expect(indices).toHaveLength(0);
     });
 
-    test('con el índice, alta, pago y reemplazo siguen funcionando (el plan anterior se cierra antes de crear el nuevo)', async () => {
+    test('con el índice, alta, corrección sin pagos, pago y reemplazo siguen funcionando (el plan anterior se cierra antes de crear el nuevo)', async () => {
         await aplicarMigracionCandidata();
         const { ventaId, plan } = await ventaConPlan();
-        await registrarPagoEnVenta(ventaId, { cuotaId: plan.cuotas[0].id, fechaPago: new Date().toISOString(), monto: 400, medioPago: 'EFECTIVO' });
-
-        const r = await reemplazarPlanPagoVigente(ventaId, {
-            nombre: 'Refinanciado', tipoFinanciacion: 'CUOTAS_FIJAS', cantidadCuotas: 1, fechaInicio: new Date().toISOString(),
-            cuotas: [{ numeroCuota: 1, tipoCuota: 'CUOTA', fechaVencimiento: new Date(Date.now() + 864e5).toISOString(), montoOriginal: 600 }],
-            planVigenteEsperadoId: plan.id,
+        const reemplazo = (planVigenteEsperadoId: number, montos: number[], origen = 'REFINANCIACION') => reemplazarPlanPagoVigente(ventaId, {
+            nombre: 'Nuevo plan', tipoFinanciacion: 'CUOTAS_FIJAS', cantidadCuotas: montos.length, fechaInicio: new Date().toISOString(),
+            cuotas: montos.map((montoOriginal, i) => ({
+                numeroCuota: i + 1, tipoCuota: 'CUOTA', fechaVencimiento: new Date(Date.now() + (i + 1) * 864e5).toISOString(), montoOriginal,
+            })),
+            planVigenteEsperadoId, origen, motivo: 'Prueba con el índice aplicado',
         } as any);
 
-        expect(r.versionNueva).toBe(2);
+        // R-14 (AI-062): corrección de un plan sin pagos.
+        const corregido = await reemplazo(plan.id, [500, 500], 'CORRECCION');
+        expect(corregido.versionNueva).toBe(2);
+        await registrarPagoEnVenta(ventaId, { cuotaId: corregido.cuotas[0].id, fechaPago: new Date().toISOString(), monto: 400, medioPago: 'EFECTIVO' });
+
+        const r = await reemplazo(corregido.planNuevo.id, [600]);
+
+        expect(r.versionNueva).toBe(3);
         expect(await detectarDuplicados()).toEqual([]);
+        expect(await prisma.planPago.count({ where: { ventaId, esVigente: true } })).toBe(1);
     });
 
     // Una carga directa (sin el lock de la venta) inserta un plan vigente sin confirmar; el alta del
@@ -141,6 +150,7 @@ describe('restricción candidata: un plan vigente por venta (#399)', () => {
             data: {
                 ventaId, nombre: 'Carga directa', estadoPlan: 'VIGENTE', tipoFinanciacion: 'CONTADO', moneda: 'ARS', cantidadCuotas: 1,
                 montoTotalPlanificado: 1000, montoFinanciado: 1000, fechaInicio: new Date(), version: 5, esVigente: true,
+                origen: 'REFINANCIACION', motivo: 'Carga directa (prueba)',
             },
         }));
         await carga.tomado;

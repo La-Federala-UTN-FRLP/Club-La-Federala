@@ -1,0 +1,174 @@
+// Corrección del monto de una venta (AI-062, RN-008, M2): operación explícita, solo INICIADA, sin
+// pagos ni recargos. Cambia el monto, cierra el plan vigente y crea la versión siguiente sobre el nuevo
+// capital (monto − seña), y registra la corrección. PUT /ventas sigue sin cambiar el monto con plan.
+import type { Prisma } from '@prisma/client';
+import { Decimal } from '../generated/prisma/runtime/library';
+import { z } from 'zod';
+import prisma from '../config/prisma';
+import { createPlanPagoSchema, corregirMontoVentaSchema } from '../validations/pago.validation';
+import {
+  PLAN_INCLUDE,
+  type PagoUserContext,
+  assertFinanciacionSinRevision,
+  calcularEstadoCobroVenta,
+  conConflictoDeUnicidad,
+  toNum,
+} from './pago.shared';
+import { cerrarPlanYCrearVersion, conflicto, respuestaPlanNuevo } from './pagoPlanReemplazo.service';
+import { bloquearVenta } from './ventaLock';
+
+export type CorregirMontoPayload = z.infer<typeof corregirMontoVentaSchema>;
+
+export const MENSAJE_CORRECCION_MONTO_ESTADO =
+  'Solo se puede corregir el monto de una venta INICIADA: con boleto, escriturada o cancelada, el monto ya forma parte de una operación formalizada. No se hicieron cambios.';
+export const MENSAJE_CORRECCION_MONTO_DESACTUALIZADA =
+  'El monto de la venta o su plan vigente cambiaron mientras se preparaba la corrección. Actualizá la página y revisá los datos antes de volver a intentarlo. No se hicieron cambios.';
+export const MENSAJE_CORRECCION_MONTO_SIN_PLAN =
+  'La venta no tiene un plan de pagos vigente: el monto se edita desde la venta. No se hicieron cambios.';
+export const MENSAJE_CORRECCION_MONTO_CON_PAGOS =
+  'La venta tiene pagos registrados: su monto ya no se puede corregir. No se hicieron cambios.';
+export const MENSAJE_CORRECCION_MONTO_CON_RECARGOS =
+  'El plan de pagos tiene recargos aplicados (en esta o en una versión anterior): el monto ya no se puede corregir. No se hicieron cambios.';
+export const MENSAJE_CORRECCION_MONTO_CON_DOCUMENTO =
+  'La venta tiene un boleto o una escritura cargados: el monto forma parte de un documento contractual y no se corrige desde acá. No se hicieron cambios.';
+export const MENSAJE_CORRECCION_MONTO_IGUAL =
+  'El monto nuevo es igual al actual: no hay nada que corregir.';
+export const MENSAJE_CORRECCION_MONTO_CAPITAL =
+  'El monto nuevo debe ser mayor que la seña de la reserva: el capital a financiar tiene que ser positivo.';
+
+function errorCon(statusCode: number, mensaje: string): Error & { statusCode?: number } {
+  const error = new Error(mensaje) as Error & { statusCode?: number };
+  error.statusCode = statusCode;
+  return error;
+}
+
+/**
+ * Condiciones de elegibilidad que dependen de datos de la venta (las mismas que decide la operación
+ * bajo el lock). El contexto de pagos las usa para habilitar el formulario; el servidor las vuelve a
+ * evaluar siempre con la venta bloqueada.
+ */
+export async function motivoNoCorregibleMonto(
+  db: Prisma.TransactionClient,
+  ventaId: number,
+  venta: { estado: string; estadoOperativo: string }
+): Promise<string | null> {
+  if (venta.estadoOperativo === 'ELIMINADO') return 'La venta está eliminada';
+  if (venta.estado !== 'INICIADA') return MENSAJE_CORRECCION_MONTO_ESTADO;
+  const [plan, pagos, recargos, documentos] = await Promise.all([
+    db.planPago.findFirst({ where: { ventaId, esVigente: true }, select: { id: true } }),
+    db.pagoRegistrado.count({ where: { ventaId } }),
+    db.cuotaPlanPago.count({ where: { planPago: { ventaId }, montoRecargoManual: { gt: 0 } } }),
+    db.archivos.count({ where: { ventaId, tipo: { in: ['BOLETO', 'ESCRITURA'] }, estadoOperativo: 'OPERATIVO' } }),
+  ]);
+  if (!plan) return MENSAJE_CORRECCION_MONTO_SIN_PLAN;
+  if (pagos > 0) return MENSAJE_CORRECCION_MONTO_CON_PAGOS;
+  if (recargos > 0) return MENSAJE_CORRECCION_MONTO_CON_RECARGOS;
+  if (documentos > 0) return MENSAJE_CORRECCION_MONTO_CON_DOCUMENTO;
+  return null;
+}
+
+/**
+ * Corrige el monto de una venta y crea la versión siguiente del plan (origen CORRECCION_MONTO).
+ *
+ * Todo ocurre en una transacción con la venta bloqueada (ver ventaLock.ts; orden venta → plan/cuotas,
+ * sin tomar el lote): se relee estado, monto, seña, moneda y plan vigente; se verifica que no haya
+ * pagos (en toda la venta), recargos (en ninguna versión) ni boleto o escritura cargados y que la base
+ * de la financiación sea coherente; se valida el cronograma contra el capital nuevo; y recién entonces
+ * se actualiza el monto, se cierra el plan, se crean el plan nuevo y sus cuotas, se registra la
+ * corrección y se recalcula el estado de cobro. Cualquier error revierte todo.
+ *
+ * No modifica la reserva (oferta, seña, cliente): la oferta aceptada queda como antecedente y el
+ * historial de correcciones explica la diferencia con el monto actual.
+ */
+export async function corregirMontoVenta(ventaId: number, payload: CorregirMontoPayload, user?: PagoUserContext) {
+  const createdBy = user?.email ?? null;
+  const ahora = new Date();
+
+  const resultado = await conConflictoDeUnicidad(MENSAJE_CORRECCION_MONTO_DESACTUALIZADA, () => prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    const venta = await bloquearVenta(tx, ventaId);
+    if (!venta) throw errorCon(404, 'Venta no encontrada');
+
+    const noCorregible = await motivoNoCorregibleMonto(tx, ventaId, venta);
+    // El estado se informa antes que la referencia desactualizada: es lo que el operador puede resolver.
+    if (noCorregible === MENSAJE_CORRECCION_MONTO_ESTADO || noCorregible === 'La venta está eliminada') {
+      throw conflicto(noCorregible);
+    }
+
+    const montoAnterior = new Decimal(venta.monto);
+    const planVigente = await tx.planPago.findFirst({
+      where: { ventaId, esVigente: true },
+      select: { id: true, version: true, moneda: true },
+    });
+    if (planVigente && (planVigente.id !== payload.planVigenteEsperadoId || !montoAnterior.equals(new Decimal(payload.montoEsperado)))) {
+      throw conflicto(MENSAJE_CORRECCION_MONTO_DESACTUALIZADA);
+    }
+    if (noCorregible) throw conflicto(noCorregible);
+    if (!planVigente) throw conflicto(MENSAJE_CORRECCION_MONTO_SIN_PLAN);
+
+    const base = await assertFinanciacionSinRevision(tx, ventaId, montoAnterior);
+    const sena = new Decimal(base.senaConsiderada);
+    const montoNuevo = new Decimal(payload.montoNuevo);
+    if (montoNuevo.equals(montoAnterior)) throw errorCon(400, MENSAJE_CORRECCION_MONTO_IGUAL);
+    const capital = montoNuevo.minus(sena);
+    if (capital.lte(0)) throw errorCon(400, MENSAJE_CORRECCION_MONTO_CAPITAL);
+
+    const cronograma = createPlanPagoSchema.safeParse({
+      ...payload,
+      moneda: planVigente.moneda,
+      montoTotalPlanificado: capital.toNumber(),
+    });
+    if (!cronograma.success) {
+      throw conflicto(cronograma.error.issues[0]?.message ?? 'El cronograma debe coincidir con el capital corregido');
+    }
+
+    await tx.venta.update({ where: { id: ventaId }, data: { monto: montoNuevo, updateAt: ahora } });
+
+    const versionNueva = planVigente.version + 1;
+    const { nuevo, cuotasNuevas, saldoPendienteNuevoPlan } = await cerrarPlanYCrearVersion(tx, {
+      ventaId,
+      planAnteriorId: planVigente.id,
+      versionNueva,
+      plan: cronograma.data,
+      origen: 'CORRECCION_MONTO',
+      motivo: payload.motivo,
+      createdBy,
+      ahora,
+    });
+
+    const correccion = await tx.correccionMontoVenta.create({
+      data: {
+        ventaId,
+        montoAnterior,
+        montoNuevo,
+        senaConsiderada: sena,
+        moneda: planVigente.moneda,
+        versionAnterior: planVigente.version,
+        versionNueva,
+      },
+    });
+
+    const estadoCobro = await calcularEstadoCobroVenta(tx, ventaId, saldoPendienteNuevoPlan);
+    await tx.venta.update({ where: { id: ventaId }, data: { estadoCobro, updateAt: ahora } });
+
+    const planNuevo = await tx.planPago.findUniqueOrThrow({ where: { id: nuevo.id }, include: PLAN_INCLUDE });
+    return { correccion, planNuevo, cuotasNuevas, planAnterior: planVigente, estadoCobro };
+  }));
+
+  const { correccion, planNuevo, planAnterior, estadoCobro } = resultado;
+  return {
+    correccion: {
+      id: correccion.id,
+      montoAnterior: toNum(correccion.montoAnterior),
+      montoNuevo: toNum(correccion.montoNuevo),
+      senaConsiderada: toNum(correccion.senaConsiderada),
+      capitalAnterior: toNum(new Decimal(correccion.montoAnterior).minus(correccion.senaConsiderada)),
+      capitalNuevo: toNum(new Decimal(correccion.montoNuevo).minus(correccion.senaConsiderada)),
+      moneda: correccion.moneda,
+      versionAnterior: correccion.versionAnterior,
+      versionNueva: correccion.versionNueva,
+    },
+    planAnterior: { id: planAnterior.id, version: planAnterior.version, estadoPlan: 'REEMPLAZADO' as const },
+    planNuevo: respuestaPlanNuevo(planNuevo),
+    estadoCobro,
+  };
+}
