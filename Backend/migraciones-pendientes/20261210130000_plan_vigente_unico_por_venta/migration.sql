@@ -1,5 +1,5 @@
 -- Como máximo un plan de pagos vigente por venta (#399; aprobado en el cierre de D3.1, PENDIENTE DE
--- ACTIVACIÓN: ver ACTIVACION.md). Los planes REEMPLAZADO (esVigente = false) quedan fuera: una venta
+-- ACTIVACIÓN: ver ../README.md). Los planes REEMPLAZADO (esVigente = false) quedan fuera: una venta
 -- puede tener muchos como historial. La aplicación ya lo garantiza bloqueando la venta (ventaLock.ts,
 -- AI-061); el índice es la barrera de la base frente a escrituras que no pasan por los services
 -- (scripts, cargas manuales).
