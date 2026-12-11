@@ -1,7 +1,13 @@
 // Conflictos financieros concurrentes (#399): el operador recibe un mensaje comprensible, sin
 // confirmación falsa, y la indicación de actualizar antes de reintentar.
 import { describe, expect, it } from "vitest";
-import { mapAplicarRecargoError, mapRegistrarPagoError, mapReemplazarPlanPagoError } from "./pagoErrorMapper";
+import {
+  MENSAJE_FINANCIACION_REVISION_UI,
+  mapAplicarRecargoError,
+  mapCorregirMontoError,
+  mapRegistrarPagoError,
+  mapReemplazarPlanPagoError,
+} from "./pagoErrorMapper";
 
 const conflicto = (message) => Object.assign(new Error(message), { statusCode: 409, response: { success: false, message } });
 
@@ -54,5 +60,77 @@ describe("conflictos de concurrencia financiera", () => {
     const r = mapReemplazarPlanPagoError(conflicto("No se pueden crear ni reemplazar planes de pago sobre una venta cancelada"));
 
     expect(r.generalMessage).toBe("La venta está cancelada: no se puede reemplazar su plan de pagos. No se hicieron cambios.");
+  });
+});
+
+describe("#400 / R-14 — corrección y reemplazo de planes", () => {
+  it("el texto de un backend anterior no promete la edición directa que no existe", () => {
+    const r = mapReemplazarPlanPagoError(conflicto(
+      "El reemplazo de plan solo aplica cuando ya existen pagos registrados sobre el plan vigente; hasta entonces puede editarse el plan directamente"
+    ));
+
+    expect(r.generalMessage).toBe(
+      "Esta versión del servidor todavía no permite corregir un plan sin pagos registrados. No se hicieron cambios."
+    );
+    expect(r.generalMessage).not.toMatch(/editar/i);
+  });
+
+  it("financiación que requiere revisión (AI-062): explica que no hubo cambios y qué falta", () => {
+    const r = mapReemplazarPlanPagoError(conflicto(
+      "La financiación de esta venta requiere revisión: el plan inicial no coincide con el monto de la venta menos la seña de la reserva, así que no se puede determinar con seguridad el saldo a refinanciar. No se hicieron cambios."
+    ));
+
+    expect(r.generalMessage).toMatch(/^La financiación de esta venta requiere revisión/);
+    expect(r.generalMessage).toMatch(/No se hicieron cambios\.$/);
+  });
+});
+
+// AI-062 (M3): el mismo rechazo del servidor se explica igual en las cuatro operaciones bloqueadas.
+describe("AI-062 — financiación en revisión, origen y corrección de monto", () => {
+  const REVISION =
+    "La financiación de esta venta requiere revisión: sus planes de pago no coinciden con el monto de la venta menos la seña de la reserva, con sus correcciones de monto registradas o con el saldo refinanciado de la versión anterior, así que no se puede determinar con seguridad la deuda. No se hicieron cambios.";
+
+  it.each([
+    ["pago", mapRegistrarPagoError],
+    ["recargo", mapAplicarRecargoError],
+    ["reemplazo", mapReemplazarPlanPagoError],
+    ["corrección de monto", mapCorregirMontoError],
+  ])("%s rechazado por revisión: mensaje claro, sin sugerir reintento", (_op, mapper) => {
+    const r = mapper(conflicto(REVISION));
+
+    expect(r.generalMessage).toBe(MENSAJE_FINANCIACION_REVISION_UI);
+    expect(r.generalMessage).not.toMatch(/volvé a intentar/);
+  });
+
+  it("corrección elegida con pagos registrados: indica elegir refinanciación", () => {
+    const r = mapReemplazarPlanPagoError(conflicto(
+      'La venta tiene pagos registrados: la nueva versión del plan es una refinanciación del saldo, no una corrección. Elegí "Refinanciación" e indicá el motivo. No se hicieron cambios.'
+    ));
+
+    expect(r.generalMessage).toMatch(/Elegí "Refinanciación"/);
+    expect(r.generalMessage).toMatch(/No se hicieron cambios\.$/);
+  });
+
+  it("corrección de monto desactualizada: pide revisar antes de reintentar, sin reintento automático", () => {
+    const r = mapCorregirMontoError(conflicto(
+      "El monto de la venta o su plan vigente cambiaron mientras se preparaba la corrección. Actualizá la página y revisá los datos antes de volver a intentarlo. No se hicieron cambios."
+    ));
+
+    expect(r.generalMessage).toMatch(/^Otra operación cambió el monto de la venta o su plan vigente/);
+    expect(r.generalMessage).toMatch(/No se hicieron cambios\./);
+  });
+
+  it("corrección de monto rechazada por pagos: se muestra el motivo del servidor", () => {
+    const msg = "La venta tiene pagos registrados: su monto ya no se puede corregir. No se hicieron cambios.";
+    expect(mapCorregirMontoError(conflicto(msg)).generalMessage).toBe(msg);
+  });
+
+  it("corrección de monto con motivo inválido: el error queda en el campo", () => {
+    const error = Object.assign(new Error("Datos inválidos"), {
+      statusCode: 400,
+      response: { success: false, message: "Datos inválidos", errors: [{ field: "motivo", message: "El motivo es obligatorio" }] },
+    });
+
+    expect(mapCorregirMontoError(error).fieldErrors).toEqual({ motivo: "El motivo es obligatorio" });
   });
 });

@@ -33,9 +33,24 @@ export function mapPagoBackendError(error, options = {}) {
 
 const HINT_ACTUALIZAR = " Cerrá este formulario o actualizá la página y volvé a intentar.";
 
+// AI-062 (M3): con la base de la financiación en revisión el servidor rechaza pagos, recargos,
+// reemplazos y correcciones de monto sin escribir nada. Mensaje del backend actual y del anterior.
+const MENSAJES_BACKEND_REVISION = [
+  "La financiación de esta venta requiere revisión: sus planes de pago no coinciden con el monto de la venta menos la seña de la reserva, con sus correcciones de monto registradas o con el saldo refinanciado de la versión anterior, así que no se puede determinar con seguridad la deuda. No se hicieron cambios.",
+  "La financiación de esta venta requiere revisión: el plan de pagos no coincide con el monto de la venta menos la seña de la reserva ni con sus correcciones de monto registradas, así que no se puede determinar con seguridad la deuda. No se hicieron cambios.",
+  "La financiación de esta venta requiere revisión: el plan inicial no coincide con el monto de la venta menos la seña de la reserva, así que no se puede determinar con seguridad el saldo a refinanciar. No se hicieron cambios.",
+];
+
+export const MENSAJE_FINANCIACION_REVISION_UI =
+  "La financiación de esta venta requiere revisión: el plan de pagos no coincide con el monto de la venta y la seña. " +
+  "Hasta conciliarla no se pueden registrar pagos ni recargos, corregir el monto ni reemplazar el plan. No se hicieron cambios.";
+
+const esRevision = (msg) => MENSAJES_BACKEND_REVISION.includes(msg);
+
 /** Mensajes 409 del servicio de registro de pago → texto claro para el usuario */
 function mapRegistrarPagoConflictMessage(raw) {
   const msg = String(raw || "").trim();
+  if (esRevision(msg)) return MENSAJE_FINANCIACION_REVISION_UI;
   const table = {
     "La venta está eliminada": "La venta no está disponible para registrar pagos.",
     "La venta no tiene un plan de pago vigente": "No hay plan de pago vigente. Verificá la venta o actualizá la página.",
@@ -87,6 +102,7 @@ export function mapRegistrarPagoError(error) {
 /** Mensajes 409 del servicio de recargo manual */
 function mapAplicarRecargoConflictMessage(raw) {
   const msg = String(raw || "").trim();
+  if (esRevision(msg)) return MENSAJE_FINANCIACION_REVISION_UI;
   const table = {
     "La venta está eliminada": "La venta no está disponible para aplicar recargos.",
     "La venta no tiene un plan de pago vigente": "No hay plan de pago vigente. Verificá la venta o actualizá la página.",
@@ -134,12 +150,18 @@ const HINT_REEMPLAZO = " Cerrá el formulario o actualizá la página y volvé a
 /** Mensajes 409 / dominio al reemplazar plan → texto claro */
 function mapReemplazarPlanConflictMessage(raw) {
   const msg = String(raw || "").trim();
+  if (esRevision(msg)) return MENSAJE_FINANCIACION_REVISION_UI;
   const table = {
     "La venta está eliminada": "La venta no está disponible para reemplazar el plan.",
     "La venta no tiene un plan vigente para reemplazar":
       "No hay plan vigente para reemplazar. Verificá la venta o actualizá la página.",
+    // #400 / R-14: el backend actual corrige un plan sin pagos con una nueva versión. Este texto solo
+    // lo devuelve una versión anterior del backend; no se promete la edición que esa versión anunciaba.
     "El reemplazo de plan solo aplica cuando ya existen pagos registrados sobre el plan vigente; hasta entonces puede editarse el plan directamente":
-      "El reemplazo aplica solo cuando ya hay pagos registrados en este plan. Si aún no hay pagos, podés ajustar el plan de otra forma.",
+      "Esta versión del servidor todavía no permite corregir un plan sin pagos registrados. No se hicieron cambios.",
+    // AI-062: con pagos registrados la versión nueva solo puede ser una refinanciación.
+    'La venta tiene pagos registrados: la nueva versión del plan es una refinanciación del saldo, no una corrección. Elegí "Refinanciación" e indicá el motivo. No se hicieron cambios.':
+      'La venta ya tiene pagos registrados: la nueva versión es una refinanciación. Elegí "Refinanciación" e indicá el motivo. No se hicieron cambios.',
     "No se permite cambiar la moneda al reemplazar el plan":
       "No se puede cambiar la moneda al reemplazar el plan. La moneda debe ser la del plan actual.",
     "El plan no puede reemplazarse porque no existe saldo pendiente":
@@ -185,5 +207,38 @@ export function mapReemplazarPlanPagoError(error) {
     return { fieldErrors: {}, generalMessage: mapReemplazarPlanConflictMessage(rawMsg) };
   }
 
+  return base;
+}
+
+/** Mensajes de la corrección de monto (AI-062) → texto para el operador. Sin reintentos automáticos. */
+function mapCorregirMontoConflictMessage(raw) {
+  const msg = String(raw || "").trim();
+  if (esRevision(msg)) return MENSAJE_FINANCIACION_REVISION_UI;
+  const table = {
+    "La venta está eliminada": "La venta no está disponible para corregir su monto.",
+    "El monto de la venta o su plan vigente cambiaron mientras se preparaba la corrección. Actualizá la página y revisá los datos antes de volver a intentarlo. No se hicieron cambios.":
+      "Otra operación cambió el monto de la venta o su plan vigente mientras preparabas la corrección. No se hicieron cambios." +
+      HINT_REEMPLAZO,
+  };
+  if (table[msg]) return table[msg];
+  if (msg.toLowerCase().includes("no coincide con el monto esperado") || msg.toLowerCase().includes("suma de las cuotas")) {
+    return "La suma del cronograma no coincide con el capital corregido (monto nuevo − seña). Revisá las cuotas. No se hicieron cambios.";
+  }
+  // El resto de los rechazos del servidor (estado, pagos, recargos, documentos, sin plan) ya explican
+  // la causa y que no hubo cambios: se muestran tal cual.
+  return msg + (msg.endsWith(".") ? "" : ".");
+}
+
+/**
+ * Errores de la corrección de monto: Zod (400, por campo) + reglas del servidor (400/409).
+ * @param {Error & { statusCode?: number; response?: object }} error
+ */
+export function mapCorregirMontoError(error) {
+  const base = mapPagoBackendError(error, { defaultMessage: "Error al corregir el monto de la venta" });
+  if (Object.keys(base.fieldErrors).length > 0) return base;
+  const rawMsg = error?.message || error?.response?.message || "";
+  if ((error?.statusCode === 409 || error?.statusCode === 400) && rawMsg) {
+    return { fieldErrors: {}, generalMessage: mapCorregirMontoConflictMessage(rawMsg) };
+  }
   return base;
 }

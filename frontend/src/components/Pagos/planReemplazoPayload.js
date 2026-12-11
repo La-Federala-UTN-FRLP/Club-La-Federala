@@ -1,4 +1,4 @@
-// Cuerpo de POST /ventas/:ventaId/pagos/plan/reemplazar.
+// Cuerpos de POST /ventas/:ventaId/pagos/plan/reemplazar y /plan/corregir-monto.
 // planVigenteEsperadoId (#399): id del plan vigente que el operador estaba viendo al abrir el
 // formulario. Si otra operación lo reemplazó mientras tanto, el backend responde 409 en lugar de
 // reemplazar un plan distinto. No se envía montoTotalPlanificado: el servidor usa el saldo real.
@@ -8,10 +8,13 @@
  * @param {object[]} cuotas - cronograma ya normalizado para la API
  * @param {number} planVigenteEsperadoId - id del plan vigente mostrado al abrir el formulario
  * @param {(fecha: string) => string} aIso - convierte la fecha del input a ISO
+ * @param {{ origen: "CORRECCION" | "REFINANCIACION", motivo: string }} trazabilidad - AI-062
  */
-export function construirPayloadReemplazo(data, cuotas, planVigenteEsperadoId, aIso) {
+export function construirPayloadReemplazo(data, cuotas, planVigenteEsperadoId, aIso, trazabilidad) {
   const payload = {
     planVigenteEsperadoId: Number(planVigenteEsperadoId),
+    origen: trazabilidad?.origen,
+    motivo: String(trazabilidad?.motivo ?? "").trim(),
     nombre: String(data.nombre).trim(),
     tipoFinanciacion: data.tipoFinanciacion,
     cantidadCuotas: Number(data.cantidadCuotas),
@@ -28,4 +31,25 @@ export function construirPayloadReemplazo(data, cuotas, planVigenteEsperadoId, a
     payload.descripcion = data.descripcion.trim();
   }
   return payload;
+}
+
+/**
+ * Corrección de monto (AI-062). `montoEsperado` y `planVigenteEsperadoId` son los que el operador
+ * estaba viendo al abrir el formulario (se fijan al abrirlo); el servidor calcula el capital.
+ * @param {object} data - valores del formulario
+ * @param {object[]} cuotas - cronograma ya normalizado para la API
+ * @param {{ montoEsperado: number, planVigenteEsperadoId: number, montoNuevo: number|string, motivo: string }} correccion
+ * @param {(fecha: string) => string} aIso
+ */
+export function construirPayloadCorreccionMonto(data, cuotas, correccion, aIso) {
+  const { planVigenteEsperadoId, ...cuerpo } = construirPayloadReemplazo(
+    data, cuotas, correccion.planVigenteEsperadoId, aIso, { motivo: correccion.motivo },
+  );
+  delete cuerpo.origen;
+  return {
+    montoEsperado: Number(correccion.montoEsperado),
+    montoNuevo: Number(correccion.montoNuevo),
+    planVigenteEsperadoId,
+    ...cuerpo,
+  };
 }
