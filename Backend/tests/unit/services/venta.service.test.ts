@@ -531,9 +531,10 @@ describe('createVenta', () => {
 
         await createVenta(baseVentaRequest());
 
-        // #394: consumo condicionado al estado validado y a que la reserva siga sin venta.
+        // #394: consumo condicionado al estado validado, a que la reserva siga sin venta y al cliente
+        // validado por VEN-06 (AI-062).
         expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({
-            where: { id: 50, estado: 'ACTIVA', ventaId: null },
+            where: { id: 50, estado: 'ACTIVA', ventaId: null, clienteId: 100 },
             data: expect.objectContaining({ estado: 'ACEPTADA' }),
         });
         expect(mockTx.reserva.updateMany).toHaveBeenCalledWith(
@@ -550,7 +551,7 @@ describe('createVenta', () => {
         await createVenta(baseVentaRequest());
 
         expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({
-            where: { id: 51, estado: 'ACEPTADA', ventaId: null },
+            where: { id: 51, estado: 'ACEPTADA', ventaId: null, clienteId: 100 },
             data: { ventaId: 1 },
         });
     });
@@ -653,7 +654,7 @@ describe('createVenta', () => {
         await expect(
             createVenta(baseVentaRequest({ compradorId: undefined, compradores: [{ personaId: 100 }, { personaId: 999 }] } as any))
         ).resolves.toBeDefined();
-        expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({ where: { id: 56, estado: 'ACEPTADA', ventaId: null }, data: { ventaId: 1 } });
+        expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({ where: { id: 56, estado: 'ACEPTADA', ventaId: null, clienteId: 999 }, data: { ventaId: 1 } });
     });
 
     test('finaliza prioridad activa del lote dentro de la transacción (escritura condicionada a ACTIVA)', async () => {

@@ -106,6 +106,79 @@ async function restoreLoteAfterReservaEnd(
 }
 
 /** Otra transición confirmó antes sobre la misma reserva (o una venta la consumió). */
+/**
+ * R-02 / AI-062: una reserva consumida por una venta conserva las condiciones sobre las que se armó
+ * esa venta. Seña, cliente, fechas, estado y vínculos (lote, inmobiliaria, venta) no se modifican;
+ * el número de reserva sí, porque es un identificador interno que no interviene en importes,
+ * cliente ni venta. Las ofertas ya se rechazan en `createOfertaReserva`.
+ */
+const CAMPOS_PROTEGIDOS_RESERVA_CONSUMIDA = {
+  sena: 'seña',
+  clienteId: 'cliente',
+  fechaReserva: 'fecha de reserva',
+  fechaFinReserva: 'plazo de la reserva',
+  // El estado ya se rechaza antes con 400 (D2.2); acá queda como defensa si la reserva se consumió
+  // entre la validación y el lock.
+  estado: 'estado',
+} as const;
+
+type CampoProtegidoReserva = keyof typeof CAMPOS_PROTEGIDOS_RESERVA_CONSUMIDA;
+
+export const MENSAJE_RESERVA_CONSUMIDA_PROTEGIDA =
+  'La reserva ya fue consumida por una venta: su seña, cliente, fechas y estado forman parte de esa venta y no se pueden modificar. No se hicieron cambios.';
+
+type ValoresProtegidosReserva = {
+  sena: Prisma.Decimal | null;
+  clienteId: number;
+  fechaReserva: Date;
+  fechaFinReserva: Date;
+  estado: EstadoReserva;
+};
+
+function mismoValorProtegido(campo: CampoProtegidoReserva, actual: ValoresProtegidosReserva, nuevo: unknown): boolean {
+  switch (campo) {
+    case 'sena':
+      if (nuevo == null || actual.sena == null) return nuevo == null && actual.sena == null;
+      return new Prisma.Decimal(actual.sena).eq(new Prisma.Decimal(nuevo as number));
+    case 'fechaReserva':
+    case 'fechaFinReserva':
+      return nuevo instanceof Date && nuevo.getTime() === actual[campo].getTime();
+    default:
+      return nuevo === actual[campo];
+  }
+}
+
+/**
+ * Si la reserva está consumida, rechaza con 409 todo cambio efectivo de un campo protegido y quita
+ * del update los que se reenvían con el mismo valor (no son cambios). Distingue campo omitido
+ * (ausente de `data`), reenviado sin cambios (se quita) y cambio efectivo (rechazo completo).
+ */
+function protegerReservaConsumida(
+  actual: ValoresProtegidosReserva & { ventaId: number | null },
+  data: Record<string, unknown>
+): void {
+  if (actual.ventaId == null) return;
+  const campos = Object.keys(CAMPOS_PROTEGIDOS_RESERVA_CONSUMIDA) as CampoProtegidoReserva[];
+  const presentes = campos.filter((campo) => data[campo] !== undefined);
+  const modificados = presentes.filter((campo) => !mismoValorProtegido(campo, actual, data[campo]));
+  if (modificados.length > 0) {
+    const err: any = new Error(MENSAJE_RESERVA_CONSUMIDA_PROTEGIDA);
+    err.status = 409;
+    err.campos = modificados;
+    throw err;
+  }
+  for (const campo of presentes) delete data[campo];
+}
+
+const SELECT_PROTECCION_RESERVA = {
+  ventaId: true,
+  sena: true,
+  clienteId: true,
+  fechaReserva: true,
+  fechaFinReserva: true,
+  estado: true,
+} as const;
+
 function reservaCambioError(): Error {
   const err: any = new Error('La reserva cambió mientras se procesaba la operación: otra operación la modificó. Volvé a intentarlo.');
   err.status = 409;
@@ -486,7 +559,7 @@ export async function updateReserva(
     // Obtener reserva actual para validaciones
     const reservaActual = await prisma.reserva.findUnique({
       where: { id },
-      select: { estado: true, inmobiliariaId: true, loteId: true, loteEstadoAlCrear: true, ventaId: true }
+      select: { inmobiliariaId: true, loteId: true, loteEstadoAlCrear: true, ...SELECT_PROTECCION_RESERVA }
     });
 
     if (!reservaActual) {
@@ -495,11 +568,17 @@ export async function updateReserva(
       throw err;
     }
 
-    // BLOQUEO CRÍTICO: Si la reserva está consumida por una venta, no se puede modificar el estado
+    // BLOQUEO CRÍTICO (D2.2): una reserva consumida por una venta no cambia de estado (400). Reenviar
+    // el estado vigente no es un cambio y se ignora (AI-062). Seña, cliente y fechas se deciden abajo,
+    // con el lote bloqueado.
     if (reservaActual.ventaId != null && body.estado !== undefined) {
-      const err: any = new Error('Esta reserva ya fue consumida por una venta y no se puede modificar su estado');
-      err.status = 400;
-      throw err;
+      if (body.estado !== reservaActual.estado) {
+        const err: any = new Error('Esta reserva ya fue consumida por una venta y no se puede modificar su estado');
+        err.status = 400;
+        throw err;
+      }
+      const { estado: _estadoSinCambio, ...resto } = body;
+      body = resto;
     }
 
     // VALIDACIÓN DE TRANSICIONES DE ESTADO
@@ -726,10 +805,26 @@ export async function updateReserva(
         return tx.reserva.findUniqueOrThrow({ where: { id }, include: reservaInclude });
       });
     } else {
-      row = await prisma.reserva.update({
-        where: { id },
-        data: dataToUpdate,
-        include: reservaInclude,
+      // Sin transición que sincronice el lote, la edición igual toma el lock del lote (mismo orden que
+      // `createVenta`, que lo bloquea antes de consumir la reserva) y decide sobre la reserva vigente:
+      // - si la venta la consumió antes, los campos protegidos se comparan contra lo confirmado y un
+      //   cambio efectivo responde 409 sin escribir nada;
+      // - si la edición confirma antes, la venta encuentra la reserva cambiada (ver `createVenta`).
+      row = await prisma.$transaction(async (tx) => {
+        await bloquearLote(tx, reservaActual.loteId);
+        const vigente = await tx.reserva.findUniqueOrThrow({
+          where: { id },
+          select: SELECT_PROTECCION_RESERVA,
+        });
+        protegerReservaConsumida(vigente, dataToUpdate);
+        if (Object.keys(dataToUpdate).length === 0) {
+          return tx.reserva.findUniqueOrThrow({ where: { id }, include: reservaInclude });
+        }
+        return tx.reserva.update({
+          where: { id },
+          data: dataToUpdate,
+          include: reservaInclude,
+        });
       });
     }
 
