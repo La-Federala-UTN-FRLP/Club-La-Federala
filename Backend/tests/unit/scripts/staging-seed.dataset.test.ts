@@ -198,6 +198,11 @@ describe('staging-seed: lotes y asignación', () => {
         expect(porSlot.get('V20')!.estado).toBe('RESERVADO'); // venta cancelada y luego reservado
         expect(porSlot.get('V01')!.propietario).toBe('C01'); // escriturado: el comprador es propietario
         expect(porSlot.get('V06')!.propietario).toBe('DEV');
+        // #427: escriturado con dos compradores → principal + copropietario; los demás sin copropietarios.
+        expect(porSlot.get('V04')!).toMatchObject({ propietario: 'B01', copropietarios: ['B02'] });
+        expect(porSlot.get('V09')!.copropietarios).toEqual([]); // con boleto: sigue siendo del desarrollador
+        expect(fin.filter((f) => f.copropietarios.length > 0).map((f) => f.slot)).toEqual(['V04']);
+        for (const f of fin) expect(f.copropietarios).not.toContain(f.propietario);
         for (const r of ds.reservas) for (const o of r.ofertas) expect(porSlot.get(r.slot)!.precio).toBeGreaterThanOrEqual(o.monto);
         for (const p of ds.promociones) expect(porSlot.get(p.slot)!.precio).toBeGreaterThan(p.precioPromocional);
     });

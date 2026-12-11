@@ -192,6 +192,13 @@ export async function applyPlan(ctx: Ctx, plan: Plan, opts: { publicKeyB64?: str
     }));
     const creados = await prisma.lote.createMany({ data, skipDuplicates: true });
     for (const l of await prisma.lote.findMany({ where: { mapId: { in: ctx.finales.map((f) => f.mapId) } }, select: { id: true, mapId: true } })) ids.lotes.set(l.mapId!, l.id);
+    // Copropietarios (#427): createMany no admite relaciones M:N. connect es idempotente (re-ejecución).
+    for (const f of ctx.finales.filter((x) => x.copropietarios.length > 0)) {
+        await prisma.lote.update({
+            where: { id: ids.lotes.get(f.mapId)! },
+            data: { copropietarios: { connect: f.copropietarios.map((c) => ({ id: ids.personas.get(c)! })) } },
+        });
+    }
     log('fase', { fase: 'lotes', nuevos: creados.count });
     const loteId = (slot: string) => ids.lotes.get(ctx.finalPorSlot.get(slot)!.mapId)!;
 

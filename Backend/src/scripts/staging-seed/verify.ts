@@ -19,7 +19,7 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
     const demoNum = { startsWith: DEMO_NUMERO_PREFIX };
 
     // ---- Lotes: estado final esperado ----
-    const lotes = await prisma.lote.findMany({ where: { descripcion: { startsWith: DEMO_LOTE_PREFIX } }, include: { propietario: { select: { identificadorValor: true } } } });
+    const lotes = await prisma.lote.findMany({ where: { descripcion: { startsWith: DEMO_LOTE_PREFIX } }, include: { propietario: { select: { identificadorValor: true } }, copropietarios: { select: { identificadorValor: true } } } });
     const porMapId = new Map(lotes.map((l) => [l.mapId!, l]));
     for (const f of ctx.finales) {
         const l = porMapId.get(f.mapId);
@@ -27,6 +27,11 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
         if (l.estado !== f.estado) falla(`lote ${f.mapId}: estado ${l.estado}, esperado ${f.estado}`);
         if (l.subestado !== f.subestado) falla(`lote ${f.mapId}: subestado ${l.subestado}, esperado ${f.subestado}`);
         if (!l.propietario.identificadorValor.endsWith(f.propietario)) falla(`lote ${f.mapId}: propietario inesperado`);
+        const copro = l.copropietarios.map((c) => c.identificadorValor);
+        if (copro.length !== f.copropietarios.length || !f.copropietarios.every((k) => copro.some((v) => v.endsWith(k)))) {
+            falla(`lote ${f.mapId}: copropietarios inesperados`);
+        }
+        if (copro.includes(l.propietario.identificadorValor)) falla(`lote ${f.mapId}: el principal figura como copropietario`);
     }
     if (lotes.some((l) => ctx.ocupados.has(l.mapId!))) falla('un lote demo ocupa un mapId preexistente');
 
