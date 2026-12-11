@@ -59,7 +59,7 @@ export const MENSAJE_TITULAR_CON_MIEMBROS =
   'No se puede eliminar definitivamente porque es titular de un grupo familiar con miembros';
 
 /**
- * Borra una persona solo si no tiene asociaciones comerciales (lotes propios o alquilados,
+ * Borra una persona solo si no tiene asociaciones comerciales (lotes propios, en copropiedad o alquilados,
  * alquileres, reservas, ventas como comprador principal o como co-comprador) ni miembros familiares.
  *
  * Carreras: el chequeo y el DELETE corren en una transacción que primero bloquea la fila de la persona
@@ -80,6 +80,9 @@ async function borrarPersonaSinAsociaciones(id: number): Promise<void> {
         _count: {
           select: {
             lotesPropios: true,
+            // Copropietario de un lote (#427): misma regla que el propietario principal. Su FK es CASCADE:
+            // borrar la persona la quitaría del lote en silencio.
+            lotesCopropiedad: true,
             lotesAlquilados: true,
             alquileres: true,
             Reserva: true,
@@ -132,11 +135,12 @@ export interface UpdatePersonaDto {
 
 // Tipo local para incluir relaciones y conteos
 type PersonaWithRelations = PrismaPersona & {
-  _count?: { lotesPropios?: number; lotesAlquilados?: number; alquileres?: number; Reserva?: number; Venta?: number };
+  _count?: { lotesPropios?: number; lotesCopropiedad?: number; lotesAlquilados?: number; alquileres?: number; Reserva?: number; Venta?: number };
   jefeDeFamilia?: Pick<PrismaPersona, 'id' | 'nombre' | 'apellido' | 'identificadorValor'> | null;
   miembrosFamilia?: Array<Pick<PrismaPersona, 'id' | 'nombre' | 'apellido' | 'identificadorValor'>>;
   inmobiliaria?: { id: number; nombre: string } | null;
   lotesPropios?: Array<{ id: number; numero: number | null; mapId: string | null; fraccion: { numero: number } }>;
+  lotesCopropiedad?: Array<{ id: number; numero: number | null; mapId: string | null; fraccion: { numero: number } }>;
   lotesAlquilados?: Array<{ id: number; numero: number | null; mapId: string | null; estado: EstadoLote; fraccion: { numero: number } }>;
   Reserva?: Array<{ id: number; numero: string; createdAt: Date; loteId: number }>;
   Venta?: Array<{ id: number; numero: string }>;
@@ -211,7 +215,8 @@ const toPersona = (p: PersonaWithRelations, telefonoOverride?: number, emailOver
   const email = emailOverride || p.email || parseEmail(contacto);
   const telefono = telefonoOverride || parseTelefono(contacto);
 
-  const esPropietario = (p._count?.lotesPropios ?? 0) > 0;
+  // #427: un copropietario también es propietario (vistas, grupo familiar, ficha).
+  const esPropietario = (p._count?.lotesPropios ?? 0) > 0 || (p._count?.lotesCopropiedad ?? 0) > 0;
   // Cambiar lógica: esInquilino se determina por alquileres ACTIVOS
   // Los alquileres ya vienen filtrados por estado='ACTIVO' en el include, así que contar directamente
   const alquileresActivosCount = ((p as any).alquileres || []).length;
@@ -257,16 +262,23 @@ const toPersona = (p: PersonaWithRelations, telefonoOverride?: number, emailOver
     esJefeDeFamilia,
     _count: p._count ? {
       lotesPropios: p._count.lotesPropios ?? 0,
+      lotesCopropiedad: p._count.lotesCopropiedad ?? 0,
       lotesAlquilados: p._count.lotesAlquilados ?? 0,
       alquileres: ((p as any).alquileres || []).length,
       Reserva: p._count.Reserva ?? 0,
       Venta: p._count.Venta ?? 0,
-    } : { lotesPropios: 0, lotesAlquilados: 0, alquileres: 0, Reserva: 0, Venta: 0 },
+    } : { lotesPropios: 0, lotesCopropiedad: 0, lotesAlquilados: 0, alquileres: 0, Reserva: 0, Venta: 0 },
     // Arrays mínimos para mini detalles (campos adicionales al tipo Persona)
     lotesPropios: (p.lotesPropios || []).map(l => ({
       id: l.id,
       numero: l.numero,
       mapId: (l as any).mapId ?? null,
+      fraccionNumero: l.fraccion?.numero ?? 0,
+    })),
+    lotesCopropiedad: (p.lotesCopropiedad || []).map(l => ({
+      id: l.id,
+      numero: l.numero,
+      mapId: l.mapId ?? null,
       fraccionNumero: l.fraccion?.numero ?? 0,
     })),
     lotesAlquilados: (p.lotesAlquilados || []).map(l => ({
@@ -320,7 +332,8 @@ function buildWhereClause(
   // Filtro por view
   switch (view) {
     case 'PROPIETARIOS':
-      where.lotesPropios = { some: {} };
+      // #427: propietario principal o copropietario. AND para no chocar con el OR del buscador q.
+      where.AND = [{ OR: [{ lotesPropios: { some: {} } }, { lotesCopropiedad: { some: {} } }] }];
       break;
 
     case 'INQUILINOS':
@@ -333,6 +346,7 @@ function buildWhereClause(
 
     case 'CLIENTES':
       where.lotesPropios = { none: {} };
+      where.lotesCopropiedad = { none: {} };
       where.alquileres = {
         none: {
           estado: 'ACTIVO',
@@ -343,6 +357,7 @@ function buildWhereClause(
     case 'MIS_CLIENTES':
       // CLIENTES + filtro por inmobiliariaId
       where.lotesPropios = { none: {} };
+      where.lotesCopropiedad = { none: {} };
       where.alquileres = {
         none: {
           estado: 'ACTIVO',
@@ -426,6 +441,7 @@ export async function getAllPersonas(
         _count: {
           select: {
             lotesPropios: true,
+            lotesCopropiedad: true,
             lotesAlquilados: true,
             alquileres: true,
             Reserva: deSuInmobiliaria,
@@ -475,6 +491,7 @@ export async function getAllPersonas(
       _count: { 
         select: { 
           lotesPropios: true, 
+          lotesCopropiedad: true,
           lotesAlquilados: true,
           alquileres: true,
           Reserva: true, 
@@ -522,6 +539,7 @@ export async function getPersonaById(
       _count: { 
         select: { 
           lotesPropios: true, 
+          lotesCopropiedad: true,
           lotesAlquilados: true, 
           Reserva: true, 
           Venta: true,
@@ -552,6 +570,11 @@ export async function getPersonaById(
       lotesPropios: {
         select: { id: true, numero: true, mapId: true, fraccion: { select: { numero: true } } },
         take: 10, // Límite razonable para el mini detalle
+      },
+      // #427: lotes donde es copropietaria (la ficha los muestra con su rol)
+      lotesCopropiedad: {
+        select: { id: true, numero: true, mapId: true, fraccion: { select: { numero: true } } },
+        take: 10,
       },
       lotesAlquilados: {
         select: { id: true, numero: true, mapId: true, estado: true, fraccion: { select: { numero: true } } },
@@ -695,6 +718,7 @@ export async function createPersona(
       _count: { 
         select: { 
           lotesPropios: true, 
+          lotesCopropiedad: true,
           alquileres: true 
         } 
       },
@@ -1176,6 +1200,7 @@ export async function getGrupoFamiliar(titularId: number) {
       _count: { 
         select: { 
           lotesPropios: true, 
+          lotesCopropiedad: true,
           alquileres: true 
         } 
       },
@@ -1215,7 +1240,7 @@ export async function getGrupoFamiliar(titularId: number) {
     };
   }
 
-  const esPropietario = (persona._count?.lotesPropios ?? 0) > 0;
+  const esPropietario = (persona._count?.lotesPropios ?? 0) > 0 || (persona._count?.lotesCopropiedad ?? 0) > 0;
   const esInquilino = ((persona as any).alquileres || []).length > 0;
   
   if (!esPropietario && !esInquilino) {
@@ -1258,6 +1283,7 @@ export async function crearMiembroFamiliar(
       _count: { 
         select: { 
           lotesPropios: true, 
+          lotesCopropiedad: true,
           alquileres: true 
         } 
       },
@@ -1278,7 +1304,7 @@ export async function crearMiembroFamiliar(
   }
 
   // Validar que el titular sea aplicable
-  const esPropietario = (titular._count?.lotesPropios ?? 0) > 0;
+  const esPropietario = (titular._count?.lotesPropios ?? 0) > 0 || (titular._count?.lotesCopropiedad ?? 0) > 0;
   const alquileresActivosCount = ((titular as any).alquileres || []).length;
   const esInquilino = alquileresActivosCount > 0;
   
