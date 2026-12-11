@@ -465,7 +465,8 @@ describe('updatedLote', () => {
     });
 
     test('lote existente actualiza campos simples y mappings DTO', async () => {
-        stubLoteActual();
+        // Cambiar el principal informa la titularidad que vio el formulario (PR #433).
+        stubLoteActual('DISPONIBLE', { propietarioId: 7, copropietarios: [] });
         prismaMock.lote.update.mockResolvedValue(buildPrismaLote({ descripcion: 'Actualizado' }));
 
         const result = await updatedLote(1, {
@@ -476,6 +477,8 @@ describe('updatedLote', () => {
             subestado: 'Construido',
             tipo: 'Lote Venta',
             propietarioId: 9,
+            propietarioEsperadoId: 7,
+            copropietarioIdsEsperados: [],
         });
         const data = prismaMock.lote.update.mock.calls[0][0].data;
 

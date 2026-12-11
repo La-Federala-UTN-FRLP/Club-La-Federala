@@ -27,6 +27,11 @@ async function principalDe(loteId: number) {
     return (await prisma.lote.findUnique({ where: { id: loteId }, select: { propietarioId: true } }))?.propietarioId;
 }
 
+/** Titularidad vigente, como la vería un formulario recién abierto (PR #433: obligatoria al cambiarla). */
+async function vista(loteId: number) {
+    return { propietarioEsperadoId: (await principalDe(loteId)) as number, copropietarioIdsEsperados: await copropietariosDe(loteId) };
+}
+
 beforeEach(async () => {
     await resetDb();
 });
@@ -72,16 +77,16 @@ describe('edición', () => {
         const [p, a, b, c] = [await crearPersona(), await crearPersona(), await crearPersona(), await crearPersona()];
         const lote = await nuevoLote(p.id, [a.id]);
 
-        const agregado: any = await updatedLote(lote.id, { copropietarioIds: [a.id, b.id, c.id] }, 'GESTOR');
+        const agregado: any = await updatedLote(lote.id, { copropietarioIds: [a.id, b.id, c.id], ...(await vista(lote.id)) }, 'GESTOR');
         expect(agregado.copropietarios.map((x: any) => x.id)).toEqual([a.id, b.id, c.id]);
 
         const descriptivo: any = await updatedLote(lote.id, { descripcion: 'solo descripción' }, 'ADMINISTRADOR');
         expect(descriptivo.copropietarios.map((x: any) => x.id)).toEqual([a.id, b.id, c.id]);
 
-        await updatedLote(lote.id, { copropietarioIds: [c.id] }, 'ADMINISTRADOR');
+        await updatedLote(lote.id, { copropietarioIds: [c.id], ...(await vista(lote.id)) }, 'ADMINISTRADOR');
         expect(await copropietariosDe(lote.id)).toEqual([c.id]);
 
-        await updatedLote(lote.id, { copropietarioIds: [] }, 'ADMINISTRADOR');
+        await updatedLote(lote.id, { copropietarioIds: [], ...(await vista(lote.id)) }, 'ADMINISTRADOR');
         expect(await copropietariosDe(lote.id)).toEqual([]);
         // Las personas no se tocan.
         expect(await prisma.persona.count({ where: { id: { in: [a.id, b.id, c.id] } } })).toBe(3);
@@ -90,7 +95,7 @@ describe('edición', () => {
     test('copropietarioIds con el principal vigente → 400 sin escribir nada', async () => {
         const [p, a] = [await crearPersona(), await crearPersona()];
         const lote = await nuevoLote(p.id, [a.id]);
-        const r = await resultado(updatedLote(lote.id, { copropietarioIds: [p.id], descripcion: 'no' }, 'ADMINISTRADOR'));
+        const r = await resultado(updatedLote(lote.id, { copropietarioIds: [p.id], descripcion: 'no', ...(await vista(lote.id)) }, 'ADMINISTRADOR'));
         expect((r as any).error).toMatchObject({ statusCode: 400, message: MENSAJE_PRINCIPAL_ES_COPROPIETARIO });
         expect(await copropietariosDe(lote.id)).toEqual([a.id]);
         expect((await prisma.lote.findUnique({ where: { id: lote.id } }))?.descripcion).toBeNull();
@@ -99,7 +104,7 @@ describe('edición', () => {
     test('nuevo principal que era copropietario sin informar los copropietarios → 400 sin cambios', async () => {
         const [p, a, b] = [await crearPersona(), await crearPersona(), await crearPersona()];
         const lote = await nuevoLote(p.id, [a.id, b.id]);
-        const r = await resultado(updatedLote(lote.id, { propietarioId: a.id }, 'ADMINISTRADOR'));
+        const r = await resultado(updatedLote(lote.id, { propietarioId: a.id, ...(await vista(lote.id)) }, 'ADMINISTRADOR'));
         expect((r as any).error).toMatchObject({ statusCode: 400, message: MENSAJE_PRINCIPAL_ES_COPROPIETARIO });
         expect(await principalDe(lote.id)).toBe(p.id);
         expect(await copropietariosDe(lote.id)).toEqual([a.id, b.id]);
@@ -108,7 +113,7 @@ describe('edición', () => {
     test('promover un copropietario enviando el conjunto nuevo: principal y copropietarios cambian juntos', async () => {
         const [p, a, b] = [await crearPersona(), await crearPersona(), await crearPersona()];
         const lote = await nuevoLote(p.id, [a.id, b.id]);
-        await updatedLote(lote.id, { propietarioId: a.id, copropietarioIds: [p.id, b.id] }, 'ADMINISTRADOR');
+        await updatedLote(lote.id, { propietarioId: a.id, copropietarioIds: [p.id, b.id], ...(await vista(lote.id)) }, 'ADMINISTRADOR');
         expect(await principalDe(lote.id)).toBe(a.id);
         expect(await copropietariosDe(lote.id)).toEqual([p.id, b.id]);
     });
@@ -116,7 +121,7 @@ describe('edición', () => {
     test('persona inexistente → 404 y la edición completa no se aplica', async () => {
         const [p, a] = [await crearPersona(), await crearPersona()];
         const lote = await nuevoLote(p.id, [a.id]);
-        const r = await resultado(updatedLote(lote.id, { copropietarioIds: [999999], descripcion: 'no' }, 'ADMINISTRADOR'));
+        const r = await resultado(updatedLote(lote.id, { copropietarioIds: [999999], descripcion: 'no', ...(await vista(lote.id)) }, 'ADMINISTRADOR'));
         expect((r as any).error).toMatchObject({ statusCode: 404 });
         expect(await copropietariosDe(lote.id)).toEqual([a.id]);
         expect((await prisma.lote.findUnique({ where: { id: lote.id } }))?.descripcion).toBeNull();
@@ -212,7 +217,8 @@ describe('borrado de una persona copropietaria', () => {
         );
         await borrado.tomado;
 
-        const edicion = resultado(updatedLote(lote.id, { copropietarioIds: [x.id], descripcion: 'no' }, 'ADMINISTRADOR'));
+        const visto = await vista(lote.id);
+        const edicion = resultado(updatedLote(lote.id, { copropietarioIds: [x.id], descripcion: 'no', ...visto }, 'ADMINISTRADOR'));
         await esperarBloqueados(1); // FOR KEY SHARE de la edición espera el FOR UPDATE del borrado
         borrado.liberar();
         await borrado.terminado;

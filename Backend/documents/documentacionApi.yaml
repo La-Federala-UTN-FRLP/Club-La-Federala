@@ -279,14 +279,19 @@ paths:
         heredado responde 409 a cualquier cambio de ocupación hasta conciliarlo.
 
         Valores esperados (obligatorios con el cambio que acompañan): `estadoEsperado` con `estado`,
-        `precioEsperado` con `precio`, `alquilerActivoEsperadoId` con `ocupacion`. Son los valores que
-        vio el formulario al abrirse (null: sin precio o sin alquiler activo) y no se escriben.
-        Omitirlos responde 400; si no coinciden con los vigentes porque otra operación cambió el lote,
-        409 sin escribir nada. Todo se decide con el lote bloqueado, incluida la persona inquilina
+        `precioEsperado` con `precio`, `alquilerActivoEsperadoId` con `ocupacion`, y
+        `propietarioEsperadoId` y `copropietarioIdsEsperados` (los dos) con `propietarioId` o
+        `copropietarioIds`. Son los valores que vio el formulario al abrirse (null: sin precio o sin
+        alquiler activo; `[]`: sin copropietarios) y no se escriben. Omitirlos responde 400; si no
+        coinciden con los vigentes porque otra operación cambió el lote, 409 sin escribir nada. Todo se decide con el lote bloqueado, incluida la persona inquilina
         (existente, 404, y operativa, 400), que se revalida dentro de la transacción.
 
         Copropietarios (#427): `copropietarioIds` reemplaza el conjunto completo (`[]` los quita a
-        todos); si no se envía, los existentes no se tocan. Se valida con el lote bloqueado y sobre el
+        todos); si no se envía, los existentes no se tocan. La titularidad es el propietario principal
+        y el conjunto de copropietarios juntos: con el lote bloqueado y antes de escribir, la que vio el
+        formulario (`propietarioEsperadoId`, `copropietarioIdsEsperados`; el orden no importa) tiene
+        que ser la vigente o responde 409, para que una edición basada en datos viejos no borre en
+        silencio una copropiedad agregada (o quitada) por otra operación. Después se valida sobre el
         resultado: el propietario principal final no puede figurar entre los copropietarios finales
         (400). Si el nuevo `propietarioId` era copropietario, hay que enviar en la misma edición los
         copropietarios sin él; el servidor no los reescribe por su cuenta. Una persona inexistente
@@ -308,11 +313,37 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LoteMutacionResponse' }
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400':
+          description: >-
+            Datos inválidos (`VALIDATION_ERROR`, p. ej. `copropietarioIdsEsperados` con IDs inválidos o
+            repetidos) o regla de la operación (`BAD_REQUEST`): falta un valor esperado del cambio
+            enviado, el principal figura entre los copropietarios, transición o alquiler no permitidos.
+            No se escribe nada.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ValidationErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+              example:
+                success: false
+                code: BAD_REQUEST
+                message: Para cambiar el estado, el precio, la ocupación o la titularidad del lote indicá el valor que tenía al abrir el formulario (propietarioEsperadoId, copropietarioIdsEsperados).
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
+        '409':
+          description: >-
+            El lote cambió desde que se abrió el formulario (estado, precio, alquiler activo o
+            titularidad esperados distintos de los vigentes), la transición manual no está permitida o
+            el lote tiene alquileres activos heredados. No se escribe nada de la edición.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConflictResponse' }
+              example:
+                success: false
+                code: CONFLICT
+                message: El lote cambió desde que abriste el formulario (otra operación modificó el propietario principal o los copropietarios). Revisá los datos y volvé a intentarlo.
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '500': { $ref: '#/components/responses/InternalError' }
     delete:
@@ -3153,6 +3184,18 @@ components:
           allOf: [{ $ref: '#/components/schemas/IdEntrada' }]
           nullable: true
           description: Alquiler activo que vio el formulario (null si ninguno); obligatorio con `ocupacion`. Si no es el vigente, 409.
+        propietarioEsperadoId:
+          allOf: [{ $ref: '#/components/schemas/IdEntrada' }]
+          description: >-
+            Propietario principal que vio el formulario (PR #433); obligatorio, junto con
+            `copropietarioIdsEsperados`, con `propietarioId` o `copropietarioIds`. Si no es el vigente, 409.
+        copropietarioIdsEsperados:
+          type: array
+          items: { $ref: '#/components/schemas/IdEntrada' }
+          description: >-
+            Copropietarios que vio el formulario (PR #433; `[]`: ninguno). Sin repetidos (400); el orden
+            no importa. Obligatorio, junto con `propietarioEsperadoId`, con `propietarioId` o
+            `copropietarioIds`. Si no es el conjunto vigente, 409.
     Lote:
       type: object
       description: >-

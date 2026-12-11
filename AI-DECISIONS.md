@@ -4516,6 +4516,31 @@ Para D7 de CCLF-MIG-001: cargar los cotitulares como Personas y enviarlos en `co
   - seed de staging sobre la base local: apply, verify, re-plan idempotente y cleanup-plan sin bloqueos;
   - frontend: 20 archivos y 126/126, build OK, ESLint sin errores nuevos (111 de 112 en la línea base), `test:lint-baseline` y `test:preparation` OK.
 
+#### Corrección en revisión: titularidad frente a formularios desactualizados (PR #433)
+
+**Problema.** `prepararCopropietarios` releía principal y copropietarios con el lote bloqueado, pero `copropietarioIds` reemplazaba el conjunto (`set`) sin comprobar que la titularidad vigente fuera la que vio el operador. El bloqueo serializa, no detecta datos viejos: con Ana principal y Bruno copropietario, A agrega a Carlos y B, desde el formulario anterior, agrega a Daniela; quedaba Ana; Bruno, Daniela y Carlos desaparecía en silencio. Lo mismo al quitar copropietarios (un formulario viejo reincorporaba a quien otro había quitado, o borraba a quien otro había agregado) y al cambiar el principal entre la consulta y el guardado.
+
+**Decisión.** Extender los valores esperados de D2.3 (#396, AI-060) a la titularidad, sin columna de versión ni ETag:
+- `propietarioEsperadoId` (ID, no nullable) y `copropietarioIdsEsperados` (lista de IDs sin repetidos; `[]` = sin copropietarios; el orden no importa). No se escriben.
+- Obligatorios los dos con `propietarioId` o `copropietarioIds`: la titularidad es el principal y el conjunto juntos. Omitidos → 400 (mismo control que los demás esperados, antes de abrir la transacción).
+- Con el lote bloqueado y antes de cualquier escritura, si no coinciden con los vigentes → 409 (`loteCambioError`), sin aplicar nada de la edición (descripción, estado, precio, alquiler). Si coinciden, siguen las validaciones existentes (principal entre los copropietarios → 400, persona inexistente → 404) y el protocolo de locks no cambia: lote → personas (`FOR KEY SHARE`).
+- Sin reintentos automáticos ni reglas nuevas de transferencia: el backend no agrega ni quita al principal anterior.
+- Frontend: `lotePayload.js` envía los esperados solo con un cambio de titularidad, tomados de la referencia de la sesión (#426), no de una prop más nueva; si el lote no informó sus copropietarios, no envía titularidad y el editor deshabilita principal y copropietarios. `LoteEditarCard` advierte que el principal anterior deja de ser titular salvo que se lo agregue, y ante un 409 muestra el mensaje, no informa éxito, no reintenta y recarga el detalle para que «Restablecer» muestre los datos vigentes. `updateLote` informa el `statusCode`.
+
+**Evidencia.**
+- Backend: `src/services/lote.service.ts` (`assertTitularidadSinCambios`, `prepararCopropietarios`, faltantes de `updatedLote`), `src/validations/lote.validation.ts`, `documents/documentacionApi.yaml` (`LoteActualizar`, 400 y 409 de `PUT /lotes/{id}`).
+- Tests backend: `tests/integration/lotes.titularidad.int.test.ts` (nuevo: solicitudes desactualizadas y ediciones concurrentes coordinadas con `retenerLock` + `esperarBloqueados`, sin sleeps); actualizados `lotes.copropietarios.int.test.ts`, `lotes.alquileres.integridad.int.test.ts`, `lote.copropietarios.test.ts`, `lote.service.test.ts`, `lote.validation.test.ts`, `body.ids.adoption.test.ts`, `lotes.update.routes.test.ts`, `openapi.contract.test.ts`.
+- Frontend: `lotePayload.js`, `LoteEditarCard.jsx`, `lib/api/lotes.js`; tests `LoteEditarCard.titularidad.test.jsx` (nuevo), `LoteEditarCard.copropietarios.test.jsx`, `lotePayload.test.js`, `lotes.update.test.js`; `LoteEditarCard.referencia.test.jsx` sin cambios.
+- RN-009 actualizada (titularidad vista y principal anterior).
+- Validación local (Node 22.23.4): backend typecheck y build OK, unitarios 125 suites y 4454/4454 (rutas y OpenAPI: 32 suites y 1704/1704); frontend 21 archivos y 140/140, build OK, ESLint sin errores nuevos (111 de 112 en la línea base), `test:lint-baseline` y `test:preparation` OK; `git diff --check` OK. Reproducción previa sobre el `lote.service.ts` de a58e5f3 (PostgreSQL 17 descartable, contrato anterior): las cinco ediciones desactualizadas o concurrentes se aceptaban (Carlos perdido, una de dos altas concurrentes perdida, Bruno reincorporado, todos quitados, principal pisado). Con la corrección, integración sobre PostgreSQL 17.12 descartable: 13 suites y 267/267 (`lotes.titularidad.int.test.ts`: 25 casos); los archivos de lotes, copropietarios y borrado de personas, 121/121 en tres corridas consecutivas.
+
+**Consumidor heredado `Layout.jsx` / `ModalGestionLote` (revisado, sin cambios; pendiente D5).** `guardarLote` envía el lote completo (`updateLote(lote.id, lote)`), pero ninguna interacción de la UI abre ese modal en modo edición:
+- `LotInfo` («Editar lote») solo se muestra con `handleViewDetail` de Layout, y esa función solo se pasa como `onViewDetail` a `SidePanel.jsx`, que no se importa en ningún lado, y como `onOpenDocument` a `LoteVerCard`, que nunca lo invoca.
+- `?editLotId=` solo lo genera `SidePanel.jsx`. Un `/map?editLotId=N` escrito a mano sí abriría el modal.
+- Del contexto del `Outlet` (`abrirModalEditar`, `handleStatusChange`, `handleSubStatusChange`), `Map.jsx` solo usa `allLots`.
+
+Aun por ese camino manual, nuestro contrato no introduce una regresión: el payload es la fila de `getAllLotes` adaptada por `fromApi`, y `updateLoteSchema` ya la rechazaba con 400 antes de llegar al service, por `estado`, `tipo` y `subestado` con valores Prisma, `descripcion` null e IDs null. Esos campos existían antes de #433. Tampoco puede cambiar la titularidad: no envía `copropietarioIds`, y «owner» es un texto de presentación que Zod descarta. Quedan para D5: eliminar o reescribir `ModalGestionLote`, `LotInfo` y `SidePanel.jsx`. También queda, como pendiente independiente, `handleStatusChange` y `handleSubStatusChange`, que envían `status` y `subStatus` (claves que Zod descarta: 400 por update vacío) y no tienen consumidores.
+
 
 ## Plantilla para entradas nuevas
 

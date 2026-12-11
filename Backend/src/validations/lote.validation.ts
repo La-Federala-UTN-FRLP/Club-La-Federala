@@ -6,6 +6,7 @@ import { idDelBody, numeroDelBody, INT4_MAX, tieneAlgunCampo, ACTUALIZAR_SIN_CAM
 // **Schemas de validacion para Lote**
 
 export const MENSAJE_COPROPIETARIOS_DUPLICADOS = 'La lista de copropietarios no puede repetir personas';
+export const MENSAJE_COPROPIETARIOS_ESPERADOS_DUPLICADOS = 'La lista de copropietarios esperados no puede repetir personas';
 export const MENSAJE_PRINCIPAL_COMO_COPROPIETARIO =
   'El propietario principal no puede figurar también como copropietario';
 
@@ -14,6 +15,12 @@ export const MENSAJE_PRINCIPAL_COMO_COPROPIETARIO =
 const copropietarioIdsSchema = z
   .array(idDelBody('del copropietario'), { message: 'copropietarioIds debe ser una lista de IDs de personas' })
   .refine((ids) => new Set(ids).size === ids.length, { message: MENSAJE_COPROPIETARIOS_DUPLICADOS });
+
+// Copropietarios que vio el formulario al abrirse (PR #433): misma política de IDs y sin repetidos.
+// [] significa "sin copropietarios"; el orden no importa. No se escriben.
+const copropietarioIdsEsperadosSchema = z
+  .array(idDelBody('del copropietario esperado'), { message: 'copropietarioIdsEsperados debe ser una lista de IDs de personas' })
+  .refine((ids) => new Set(ids).size === ids.length, { message: MENSAJE_COPROPIETARIOS_ESPERADOS_DUPLICADOS });
 
 /** Con principal y copropietarios en el mismo body, el principal no puede estar en la lista. */
 const principalFueraDeCopropietarios = (data: { propietarioId?: number; copropietarioIds?: number[] }) =>
@@ -75,6 +82,10 @@ export const updateLoteSchema = baseLoteSchema.partial().extend({
   estadoEsperado: z.enum(['Disponible', 'Reservado', 'Vendido', 'No Disponible', 'En Promoción', 'Con Prioridad']).optional(),
   precioEsperado: numeroDelBody('El precio esperado debe ser un número').pipe(z.number().min(0, 'El precio esperado no puede ser negativo')).nullable().optional(),
   alquilerActivoEsperadoId: idDelBody('del alquiler activo esperado').nullable().optional(),
+  // Titularidad que vio el formulario (PR #433): obligatorios los dos con propietarioId o copropietarioIds
+  // (400 si faltan, lo decide el service como los demás esperados); si no es la vigente, 409.
+  propietarioEsperadoId: idDelBody('del propietario esperado').optional(),
+  copropietarioIdsEsperados: copropietarioIdsEsperadosSchema.optional(),
 }).refine(tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS)
   // Si el body trae solo uno de los dos, el service lo compara contra el valor vigente del lote.
   .refine(principalFueraDeCopropietarios, PRINCIPAL_EN_COPROPIETARIOS);

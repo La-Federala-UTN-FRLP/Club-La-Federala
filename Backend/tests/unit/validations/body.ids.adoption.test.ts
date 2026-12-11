@@ -82,6 +82,15 @@ const CAMPOS: CampoId[] = [
         leer: (data) => data.copropietarioIds?.[0],
         path: ['copropietarioIds', 0],
     },
+    // PR #433: titularidad que vio el formulario (no nullable: el lote siempre tiene principal).
+    campo('lote.update propietarioEsperadoId', updateLoteSchema, {}, 'propietarioEsperadoId'),
+    {
+        nombre: 'lote.update copropietarioIdsEsperados[]',
+        schema: updateLoteSchema,
+        build: (valor) => ({ copropietarioIdsEsperados: [valor] }),
+        leer: (data) => data.copropietarioIdsEsperados?.[0],
+        path: ['copropietarioIdsEsperados', 0],
+    },
     // Reserva: inmobiliariaId es nullable (la vendió el club de campo, sin inmobiliaria).
     campo('reserva.create loteId', createReservaSchema, reservaBase, 'loteId'),
     campo('reserva.create clienteId', createReservaSchema, reservaBase, 'clienteId'),

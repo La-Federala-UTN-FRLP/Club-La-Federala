@@ -25,4 +25,10 @@ describe("updateLote", () => {
 
     await expect(updateLote(7, { estado: "No Disponible", estadoEsperado: "Disponible" })).rejects.toThrow(message);
   });
+
+  it("el error informa el status para que el editor distinga un conflicto (PR #433)", async () => {
+    http.mockResolvedValue(respuesta(409, { success: false, message: "El lote cambió desde que abriste el formulario." }));
+    await expect(updateLote(7, { copropietarioIds: [], propietarioEsperadoId: 1, copropietarioIdsEsperados: [2] }))
+      .rejects.toMatchObject({ statusCode: 409 });
+  });
 });

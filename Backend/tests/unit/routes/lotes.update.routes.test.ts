@@ -31,6 +31,24 @@ describe('PUT /api/lotes/:id', () => {
         expect(updatedLoteMock).not.toHaveBeenCalled();
     });
 
+    test('PR #433: la titularidad esperada llega al service normalizada', async () => {
+        const res = await request(app).put('/api/lotes/1').set(authHeader('ADMINISTRADOR'))
+            .send({ copropietarioIds: [9, '8'], propietarioEsperadoId: '7', copropietarioIdsEsperados: [] });
+        expect(res.status).toBe(200);
+        expect(updatedLoteMock).toHaveBeenCalledWith(
+            1, { copropietarioIds: [9, 8], propietarioEsperadoId: 7, copropietarioIdsEsperados: [] }, 'ADMINISTRADOR',
+        );
+    });
+
+    test('PR #433: una lista esperada con IDs inválidos o repetidos responde 400 sin llamar al service', async () => {
+        for (const copropietarioIdsEsperados of [[0], [2, 2], ['x'], 'todos']) {
+            const res = await request(app).put('/api/lotes/1').set(authHeader('ADMINISTRADOR'))
+                .send({ copropietarioIds: [3], propietarioEsperadoId: 1, copropietarioIdsEsperados });
+            expect(res.status).toBe(400);
+        }
+        expect(updatedLoteMock).not.toHaveBeenCalled();
+    });
+
     test('deuda boolean llega intacta', async () => {
         await request(app).put('/api/lotes/1').set(authHeader('GESTOR')).send({ deuda: false });
         expect(updatedLoteMock).toHaveBeenCalledWith(1, { deuda: false }, 'GESTOR');

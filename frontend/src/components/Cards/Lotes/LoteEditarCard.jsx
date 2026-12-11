@@ -399,6 +399,20 @@ export default function LoteEditarCard({
       ?? { id });
   const personasCopropietarias = personas.filter((p) => String(p.id) !== String(form.propietarioId));
 
+  // PR #433: cambiar el principal no conserva al anterior como copropietario. Si el usuario cambió
+  // el principal y el anterior no quedó en la lista, se aclara qué personas seguirán como titulares.
+  const propietarioAnteriorId = referencia.inicial.propietarioId;
+  const propietarioAnteriorQuitado = copropietariosConocidos
+    && Boolean(form.propietarioId)
+    && String(form.propietarioId) !== String(propietarioAnteriorId ?? "")
+    && Boolean(propietarioAnteriorId)
+    && !form.copropietarioIds.some((c) => String(c) === String(propietarioAnteriorId));
+  const propietarioAnterior = personas.find((p) => String(p.id) === String(propietarioAnteriorId))
+    ?? referencia.lote?.propietario;
+  const nombrePropietarioAnterior = propietarioAnterior
+    ? [propietarioAnterior.nombre, propietarioAnterior.apellido].filter(Boolean).join(" ") || propietarioAnterior.razonSocial || "El propietario anterior"
+    : "El propietario anterior";
+
   // Elegir como principal a un copropietario lo quita de los copropietarios (el backend rechaza que
   // el principal figure en los dos lugares): la edición envía ambos cambios juntos.
   const elegirPropietario = (id) => {
@@ -576,8 +590,23 @@ export default function LoteEditarCard({
       }, 1500);
     } catch (err) {
       console.error("Error guardando lote:", err);
-      setError(err?.message || "No se pudo guardar el lote. Intenta nuevamente.");
       setSaving(false);
+      if (err?.statusCode === 409) {
+        // El lote cambió desde que se abrió el formulario (#396, PR #433). No se reintenta ni se
+        // pisa lo cargado: se trae el detalle vigente para que «Restablecer» lo muestre. Mientras el
+        // formulario tenga cambios, la referencia de la sesión sigue siendo la que se editó.
+        setError(`${err.message || "El lote cambió desde que abriste el formulario."} Usá «Restablecer» para cargar los datos vigentes.`);
+        const id = detalle.id;
+        try {
+          const resp = await getLoteById(id);
+          const fresco = resp?.data ?? resp ?? null;
+          if (fresco && sesionRef.current === String(id)) setDetalle(fresco);
+        } catch (refreshErr) {
+          console.error("Error recargando el lote tras el conflicto:", refreshErr);
+        }
+        return;
+      }
+      setError(err?.message || "No se pudo guardar el lote. Intenta nuevamente.");
     }
   };
 
@@ -660,9 +689,21 @@ export default function LoteEditarCard({
                 personas={personas}
                 loading={loadingPersonas}
                 placeholder="Buscar por nombre, apellido o DNI"
-                tooltipText="Si no aparece en la lista, primero registrá a la persona en el módulo Personas."
-                disabled={!puedeEditarComercial}
+                tooltipText={
+                  copropietariosConocidos
+                    ? "Si no aparece en la lista, primero registrá a la persona en el módulo Personas."
+                    : "No se pudieron cargar los copropietarios del lote; reabrí el editor para cambiar la titularidad."
+                }
+                disabled={!puedeEditarComercial || !copropietariosConocidos}
               />
+              {propietarioAnteriorQuitado && (
+                <div className="field-row">
+                  <div className="field-label" />
+                  <div className="field-value" role="note" style={{ fontSize: 12.5, color: "#92400E" }}>
+                    {nombrePropietarioAnterior} dejará de ser titular del lote. Para conservarlo, agregalo como copropietario.
+                  </div>
+                </div>
+              )}
 
               <CompradoresMultiSelect
                 label="Copropietarios"

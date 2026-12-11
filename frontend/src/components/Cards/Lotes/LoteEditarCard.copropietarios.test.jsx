@@ -54,6 +54,8 @@ const payloadEnviado = async () => {
   await waitFor(() => expect(updateLote).toHaveBeenCalledTimes(1));
   return updateLote.mock.calls[0][1];
 };
+/** Titularidad que vio el formulario al abrirse (PR #433): Pedro principal, Ana y Beto copropietarios. */
+const VIO = { propietarioEsperadoId: 5, copropietarioIdsEsperados: [7, 8] };
 const bloqueCopropietarios = () => screen.getByText("Copropietarios").closest(".buyersBlock");
 /** Espera a que la lista de personas esté cargada (el principal se muestra por nombre). */
 const personasCargadas = () => screen.findByDisplayValue("Pedro Principal");
@@ -88,7 +90,7 @@ describe("LoteEditarCard — copropietarios (#427)", () => {
     const [quitarAna] = within(bloqueCopropietarios()).getAllByTitle("Quitar copropietario");
     await u.click(quitarAna);
     await guardar(u);
-    expect(await payloadEnviado()).toEqual({ copropietarioIds: [8] });
+    expect(await payloadEnviado()).toEqual({ copropietarioIds: [8], ...VIO });
   });
 
   it("agregar un copropietario: el principal no se ofrece y se envía el conjunto completo", async () => {
@@ -104,7 +106,7 @@ describe("LoteEditarCard — copropietarios (#427)", () => {
     await u.type(buscador, "Ceci");
     await u.click(within(bloqueCopropietarios()).getByRole("button", { name: /Ceci Nueva/ }));
     await guardar(u);
-    expect(await payloadEnviado()).toEqual({ copropietarioIds: [7, 8, 9] });
+    expect(await payloadEnviado()).toEqual({ copropietarioIds: [7, 8, 9], ...VIO });
   });
 
   it("elegir como principal a un copropietario lo quita de la lista y envía ambos cambios", async () => {
@@ -117,7 +119,7 @@ describe("LoteEditarCard — copropietarios (#427)", () => {
 
     expect(within(bloqueCopropietarios()).queryByText("Ana Copro")).not.toBeInTheDocument();
     await guardar(u);
-    expect(await payloadEnviado()).toEqual({ propietarioId: 7, copropietarioIds: [8] });
+    expect(await payloadEnviado()).toEqual({ propietarioId: 7, copropietarioIds: [8], ...VIO });
   });
 
   it("si el lote no informa sus copropietarios, el selector queda deshabilitado y no se envían", async () => {

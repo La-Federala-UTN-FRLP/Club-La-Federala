@@ -247,9 +247,39 @@ async function bloquearCopropietarios(tx: Prisma.TransactionClient, ids: number[
   }
 }
 
+/** Titularidad que vio el formulario al abrirse (PR #433). No se escribe. */
+type TitularidadEsperada = { propietarioEsperadoId?: number; copropietarioIdsEsperados?: number[] };
+
+/** Mismo conjunto de personas, sin importar el orden (los IDs ya vienen sin repetidos). */
+const mismoConjunto = (a: number[], b: number[]) => {
+  const ordenar = (ids: number[]) => [...ids].sort((x, y) => x - y).join(',');
+  return ordenar(a) === ordenar(b);
+};
+
 /**
- * Copropietarios de una edición (#427), con el lote ya bloqueado: todas las escrituras de copropietarios
- * pasan por updatedLote, así que dos ediciones del mismo lote se serializan acá.
+ * Control optimista de la titularidad (PR #433), mismo patrón que estadoEsperado/precioEsperado
+ * (#396): el principal y los copropietarios que vio el formulario deben ser los vigentes, leídos con
+ * el lote bloqueado. Si no, otra operación cambió la titularidad mientras tanto: 409 antes de escribir.
+ * Sin esto, `set` reemplazaba el conjunto vigente por uno armado sobre datos viejos y una
+ * copropiedad agregada por otro operador desaparecía en silencio.
+ */
+function assertTitularidadSinCambios(
+  vigente: { propietarioId: number | undefined; copropietarioIds: number[] },
+  esperado: TitularidadEsperada,
+): void {
+  const cambioPrincipal = esperado.propietarioEsperadoId !== undefined && esperado.propietarioEsperadoId !== vigente.propietarioId;
+  const cambioCopropietarios = esperado.copropietarioIdsEsperados !== undefined
+    && !mismoConjunto(esperado.copropietarioIdsEsperados, vigente.copropietarioIds);
+  if (cambioPrincipal || cambioCopropietarios) {
+    throw loteCambioError('otra operación modificó el propietario principal o los copropietarios');
+  }
+}
+
+/**
+ * Titularidad de una edición (#427, PR #433), con el lote ya bloqueado: todas las escrituras de
+ * copropietarios pasan por updatedLote, así que dos ediciones del mismo lote se serializan acá.
+ * - Primero, los valores esperados (si vienen; con un cambio de titularidad son obligatorios y eso
+ *   ya se validó): si no coinciden con la titularidad vigente, 409 sin escribir nada.
  * - `copropietarioIds` ausente: no se tocan los existentes. Presente: reemplaza el conjunto completo
  *   (`set`, [] los quita a todos).
  * - El invariante se evalúa sobre el resultado: el principal final (el nuevo o el vigente) no puede
@@ -262,15 +292,20 @@ async function prepararCopropietarios(
   loteId: number,
   propietarioId: number | undefined,
   copropietarioIds: number[] | undefined,
+  esperado: TitularidadEsperada,
 ): Promise<Prisma.LoteUpdateInput['copropietarios'] | undefined> {
-  if (copropietarioIds === undefined && propietarioId === undefined) return undefined;
+  const hayEsperados = esperado.propietarioEsperadoId !== undefined || esperado.copropietarioIdsEsperados !== undefined;
+  if (copropietarioIds === undefined && propietarioId === undefined && !hayEsperados) return undefined;
 
   const vigente = await tx.lote.findUnique({
     where: { id: loteId },
     select: { propietarioId: true, copropietarios: { select: { id: true } } },
   });
+  const copropietariosVigentes = (vigente?.copropietarios ?? []).map((c) => c.id);
+  assertTitularidadSinCambios({ propietarioId: vigente?.propietarioId, copropietarioIds: copropietariosVigentes }, esperado);
+
   const principalFinal = propietarioId ?? vigente?.propietarioId;
-  const copropietariosFinales = copropietarioIds ?? (vigente?.copropietarios ?? []).map((c) => c.id);
+  const copropietariosFinales = copropietarioIds ?? copropietariosVigentes;
   if (principalFinal !== undefined && copropietariosFinales.includes(principalFinal)) {
     throw principalEsCopropietarioError();
   }
@@ -685,25 +720,31 @@ export async function updatedLote(id: number, data: any, role?: string) {
 
   // La autorización para TECNICO ya fue manejada por el middleware y la lógica en getLoteById.
   // Aquí solo transformamos el DTO para la actualización.
-  // estadoEsperado, precioEsperado y alquilerActivoEsperadoId (#396) no se escriben: son los valores
-  // que vio el formulario al abrirse, para detectar que otra operación cambió el lote mientras tanto.
+  // estadoEsperado, precioEsperado y alquilerActivoEsperadoId (#396), propietarioEsperadoId y
+  // copropietarioIdsEsperados (PR #433) no se escriben: son los valores que vio el formulario al
+  // abrirse, para detectar que otra operación cambió el lote mientras tanto.
   const {
     estado, subestado, tipo, propietarioId, copropietarioIds, inquilinoId, ocupacion, ubicacionId, superficie, calle, numeroCalle,
-    estadoEsperado, precioEsperado, alquilerActivoEsperadoId, ...rest
+    estadoEsperado, precioEsperado, alquilerActivoEsperadoId, propietarioEsperadoId, copropietarioIdsEsperados, ...rest
   } = payload;
   const dataToUpdate: Prisma.LoteUpdateInput = {};
 
   // #396/#398: un cambio comercial (estado, precio u ocupación) informa el valor que vio el
   // formulario. Omitirlo no equivale a "no había nada": sin él no se puede saber si otra operación
   // cambió el lote mientras tanto. null sí es un valor (sin precio, sin alquiler activo).
+  // PR #433: la titularidad es el principal y los copropietarios juntos; cambiar cualquiera de los dos
+  // exige informar ambos como los vio el formulario ([] = sin copropietarios).
+  const cambiaTitularidad = propietarioId !== undefined || copropietarioIds !== undefined;
   const faltantes = [
     estado !== undefined && estadoEsperado === undefined ? 'estadoEsperado' : null,
     rest.precio !== undefined && precioEsperado === undefined ? 'precioEsperado' : null,
     ocupacion !== undefined && alquilerActivoEsperadoId === undefined ? 'alquilerActivoEsperadoId' : null,
+    cambiaTitularidad && propietarioEsperadoId === undefined ? 'propietarioEsperadoId' : null,
+    cambiaTitularidad && copropietarioIdsEsperados === undefined ? 'copropietarioIdsEsperados' : null,
   ].filter(Boolean);
   if (faltantes.length > 0) {
     const error: any = new Error(
-      `Para cambiar el estado, el precio o la ocupación del lote indicá el valor que tenía al abrir el formulario (${faltantes.join(', ')}).`,
+      `Para cambiar el estado, el precio, la ocupación o la titularidad del lote indicá el valor que tenía al abrir el formulario (${faltantes.join(', ')}).`,
     );
     error.statusCode = 400;
     throw error;
@@ -789,9 +830,13 @@ export async function updatedLote(id: number, data: any, role?: string) {
 
       assertSinCambiosDesdeElFormulario(bloqueado, { estadoEsperado, precioEsperado });
 
-      // #427: principal y copropietarios se validan contra el resultado, con el lote bloqueado y antes
-      // de cualquier escritura; el reemplazo del conjunto va en el mismo UPDATE del lote.
-      const copropietarios = await prepararCopropietarios(tx, id, propietarioId, copropietarioIds);
+      // #427 / PR #433: la titularidad esperada se compara con la vigente y principal y copropietarios
+      // se validan contra el resultado, con el lote bloqueado y antes de cualquier escritura; el
+      // reemplazo del conjunto va en el mismo UPDATE del lote.
+      const copropietarios = await prepararCopropietarios(tx, id, propietarioId, copropietarioIds, {
+        propietarioEsperadoId,
+        copropietarioIdsEsperados,
+      });
       if (copropietarios) dataToUpdate.copropietarios = copropietarios;
 
       if (estadoNuevo && estadoNuevo !== bloqueado.estado) {

@@ -135,3 +135,38 @@ describe('copropietarioIds (#427)', () => {
         expect(updateLoteSchema.safeParse({ copropietarioIds: [2] }).success).toBe(true);
     });
 });
+
+describe('titularidad esperada (PR #433)', () => {
+    const issues = (r: { success: boolean; error?: { issues: { path: PropertyKey[]; message: string }[] } }) =>
+        r.error?.issues.map((i) => `${i.path.join('.')}: ${i.message}`) ?? [];
+
+    test('llega al service con números; [] es un valor (sin copropietarios)', () => {
+        expect(updateLoteSchema.parse({ copropietarioIds: [3], propietarioEsperadoId: '2', copropietarioIdsEsperados: [] }))
+            .toEqual({ copropietarioIds: [3], propietarioEsperadoId: 2, copropietarioIdsEsperados: [] });
+        expect(updateLoteSchema.parse({ propietarioId: 4, propietarioEsperadoId: 2, copropietarioIdsEsperados: ['5', 3] }))
+            .toEqual({ propietarioId: 4, propietarioEsperadoId: 2, copropietarioIdsEsperados: [5, 3] });
+    });
+
+    test('es opcional en el schema: la obligatoriedad con un cambio de titularidad la decide el service (400)', () => {
+        expect(updateLoteSchema.parse({ copropietarioIds: [3] })).toEqual({ copropietarioIds: [3] });
+    });
+
+    test.each([
+        ['IDs no positivos', [0]],
+        ['decimales', [1.5]],
+        ['coerciones', [true]],
+        ['no es lista', 5],
+        ['null', null],
+    ])('copropietarioIdsEsperados rechaza %s', (_caso, valor) => {
+        expect(updateLoteSchema.safeParse({ copropietarioIds: [], propietarioEsperadoId: 1, copropietarioIdsEsperados: valor }).success).toBe(false);
+    });
+
+    test('copropietarioIdsEsperados rechaza repetidos', () => {
+        const r = updateLoteSchema.safeParse({ copropietarioIds: [], propietarioEsperadoId: 1, copropietarioIdsEsperados: [2, '2'] });
+        expect(issues(r)).toContain('copropietarioIdsEsperados: La lista de copropietarios esperados no puede repetir personas');
+    });
+
+    test('propietarioEsperadoId no admite null: el lote siempre tiene propietario principal', () => {
+        expect(updateLoteSchema.safeParse({ propietarioId: 2, propietarioEsperadoId: null, copropietarioIdsEsperados: [] }).success).toBe(false);
+    });
+});

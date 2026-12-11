@@ -146,7 +146,12 @@ async function apiCreate(payload) {
 async function apiUpdate(id, payload) {
   const res  = await http(`${PRIMARY}/${id}`, { method: "PUT", body: payload });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(mensajeErrorApi(json, "Error al actualizar lote"));
+  if (!res.ok) {
+    // El status permite al editor distinguir un conflicto (409: el lote cambió desde que se abrió).
+    const error = new Error(mensajeErrorApi(json, "Error al actualizar lote"));
+    error.statusCode = res.status;
+    throw error;
+  }
   const row = json?.data ?? json;
   return ok(fromApi(row));
 }
