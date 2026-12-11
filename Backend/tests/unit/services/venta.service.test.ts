@@ -8,6 +8,7 @@ import {
     updateVenta,
 } from '../../../src/services/venta.service';
 import prisma from '../../../src/config/prisma';
+import { Prisma } from '../../../src/generated/prisma';
 import type { PostVentaRequest } from '../../../src/types/interfacesCCLF';
 import { cerrarPromocionesActivasDelLote, liberarLoteDeVentaCancelada } from '../../../src/services/promocion.service';
 
@@ -26,8 +27,10 @@ const mockTx = {
     prioridad: { updateMany: jest.fn() },
     // createVenta consume la reserva con una escritura condicionada (#394) y revisa contraofertas (R-04)
     reserva: { update: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
-    // Cambios de estado: lote (en la cancelación) y venta bloqueados (SELECT … FOR NO KEY UPDATE).
+    // Cambios de estado y de monto: lote (en la cancelación) y venta bloqueados (SELECT … FOR NO KEY UPDATE).
     $queryRaw: jest.fn(),
+    // #399: el cambio de monto consulta el plan vigente con la venta bloqueada.
+    planPago: { findFirst: jest.fn() },
 };
 
 beforeEach(() => {
@@ -685,7 +688,7 @@ describe('updateVenta — allowlist de campos escribibles', () => {
 
     test('campos internos o relaciones fuera del contrato no llegan a prisma.venta.update', async () => {
         await updateVenta(1, {
-            monto: 10,
+            tipoPago: 'CONTADO',
             id: 999,
             estadoOperativo: 'ELIMINADO',
             fechaBaja: new Date('2026-01-01'),
@@ -701,7 +704,7 @@ describe('updateVenta — allowlist de campos escribibles', () => {
         expect(prisma.venta.update).toHaveBeenCalledTimes(1);
         const { where, data } = (prisma.venta.update as jest.Mock).mock.calls[0][0];
         expect(where).toEqual({ id: 1 });
-        expect(data).toEqual({ monto: 10 });
+        expect(data).toEqual({ tipoPago: 'CONTADO' });
     });
 
     test('ESCRITURADO usa la fechaEscrituraReal persistida si el payload no la trae', async () => {
@@ -831,6 +834,57 @@ describe('updateVenta — allowlist de campos escribibles', () => {
     });
 });
 
+describe('updateVenta — monto con plan de pagos vigente (#399)', () => {
+    const ventaActual = {
+        estado: 'INICIADA', estadoCobro: 'EN_CURSO', loteId: 10, estadoOperativo: 'OPERATIVO',
+        inmobiliariaId: null, fechaEscrituraReal: null, fechaCancelacion: null, motivoCancelacion: null,
+    };
+    const MENSAJE = 'No se puede modificar el monto de una venta que tiene un plan de pagos vigente: el plan se armó sobre ese monto.';
+
+    beforeEach(() => {
+        (prisma.venta.findUnique as jest.Mock).mockResolvedValue(ventaActual);
+        (prisma.venta.update as jest.Mock).mockResolvedValue({ id: 1 });
+        mockTx.venta.update.mockResolvedValue({ id: 1 });
+        mockTx.$queryRaw.mockResolvedValue([{ estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: new Prisma.Decimal('9000.00') }]);
+        mockTx.planPago.findFirst.mockResolvedValue(null);
+    });
+
+    test('sin plan vigente: el cambio de monto se aplica con la venta bloqueada', async () => {
+        await updateVenta(1, { monto: 9500 } as any);
+
+        expect((mockTx.$queryRaw.mock.calls[0][0] as TemplateStringsArray).join('?')).toMatch(/"Venta".*FOR NO KEY UPDATE/);
+        expect(mockTx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(mockTx.planPago.findFirst.mock.invocationCallOrder[0]);
+        expect(mockTx.planPago.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { ventaId: 1, esVigente: true } }));
+        expect(mockTx.venta.update.mock.calls[0][0].data).toEqual({ monto: 9500 });
+        expect(prisma.venta.update).not.toHaveBeenCalled();
+    });
+
+    test('con plan vigente: cambiar el monto → 409 sin escribir', async () => {
+        mockTx.planPago.findFirst.mockResolvedValue({ id: 7 });
+
+        await expect(updateVenta(1, { monto: 9500, tipoPago: 'CONTADO' } as any)).rejects.toMatchObject({ statusCode: 409, message: MENSAJE });
+        expect(mockTx.venta.update).not.toHaveBeenCalled();
+        expect(prisma.venta.update).not.toHaveBeenCalled();
+    });
+
+    test('con plan vigente: reenviar el mismo monto no es un cambio y no bloquea los demás campos', async () => {
+        mockTx.planPago.findFirst.mockResolvedValue({ id: 7 });
+
+        await updateVenta(1, { monto: 9000, estadoCobro: 'PAGO_COMPLETO', tipoPago: 'CONTADO' } as any);
+
+        expect(mockTx.planPago.findFirst).not.toHaveBeenCalled();
+        expect(mockTx.venta.update.mock.calls[0][0].data).toEqual({ estadoCobro: 'PAGO_COMPLETO', tipoPago: 'CONTADO' });
+    });
+
+    test('la edición manual del estado de cobro no pasa por el control del monto', async () => {
+        await updateVenta(1, { estadoCobro: 'PAGO_COMPLETO' } as any);
+
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        expect(mockTx.planPago.findFirst).not.toHaveBeenCalled();
+        expect(prisma.venta.update).toHaveBeenCalledWith(expect.objectContaining({ data: { estadoCobro: 'PAGO_COMPLETO' } }));
+    });
+});
+
 describe('D1 — inmobiliaria ELIMINADO en ventas', () => {
     const MENSAJE = 'La inmobiliaria seleccionada no está disponible para operar.';
     const BAJA = 7;
@@ -893,13 +947,13 @@ describe('D1 — inmobiliaria ELIMINADO en ventas', () => {
         });
 
         test('update que no toca la inmobiliaria → se aplica', async () => {
-            await updateVenta(1, { monto: 10 } as any);
+            await updateVenta(1, { tipoPago: 'CONTADO' } as any);
 
-            expect(prisma.venta.update).toHaveBeenCalledWith(expect.objectContaining({ data: { monto: 10 } }));
+            expect(prisma.venta.update).toHaveBeenCalledWith(expect.objectContaining({ data: { tipoPago: 'CONTADO' } }));
         });
 
         test('reenviar la misma inmobiliaria (ELIMINADO) → se aplica', async () => {
-            await updateVenta(1, { monto: 10, inmobiliariaId: BAJA } as any);
+            await updateVenta(1, { tipoPago: 'CONTADO', inmobiliariaId: BAJA } as any);
 
             expect(prisma.venta.update).toHaveBeenCalledTimes(1);
         });

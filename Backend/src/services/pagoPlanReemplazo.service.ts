@@ -5,9 +5,28 @@ import { z } from 'zod';
 import prisma from '../config/prisma';
 import { calcularMontoFinanciado, determinarEstadoCobro, estaCuotaVencida } from '../domain/pagoState/pagoState.rules';
 import { createPlanPagoSchema, reemplazarPlanPagoSchema } from '../validations/pago.validation';
-import { PLAN_INCLUDE, toNum, roundMoney2, type PagoUserContext } from './pago.shared';
+import {
+  PLAN_INCLUDE,
+  toNum,
+  roundMoney2,
+  type PagoUserContext,
+  assertVentaAdmitePlanes,
+  conConflictoDeUnicidad,
+} from './pago.shared';
+import { bloquearVenta } from './ventaLock';
 
 export type ReemplazarPlanPayload = z.infer<typeof reemplazarPlanPagoSchema>;
+
+export const MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO =
+  'El plan de pagos ya no es el que se estaba reemplazando: otra operación lo modificó. Actualizá la página y revisá el plan vigente antes de volver a intentarlo.';
+export const MENSAJE_SALDO_REEMPLAZO_CAMBIO =
+  'El saldo pendiente del plan cambió mientras se preparaba el reemplazo (se registró un pago o un recargo). Actualizá la página y revisá el saldo antes de volver a intentarlo.';
+
+function conflicto(mensaje: string): Error & { statusCode?: number } {
+  const error = new Error(mensaje) as Error & { statusCode?: number };
+  error.statusCode = 409;
+  return error;
+}
 
 async function calcularSaldoPendienteRealPlan(
   planPagoId: number,
@@ -46,6 +65,16 @@ function normalizarCuotasPlanResponse(cuotas: any[], ahora: Date) {
 /**
  * Reemplaza el plan vigente cuando ya hay pagos: cierra el plan actual (REEMPLAZADO), crea versión+1 con el mismo cronograma
  * validado contra el saldo pendiente real (Σ exigible − Σ pagos del plan).
+ *
+ * #399: el reemplazo identifica el plan que el operador estaba viendo (`planVigenteEsperadoId`) y se
+ * decide con la venta bloqueada (ver ventaLock.ts), igual que pagos, recargos y alta de plan. Bajo el
+ * lock se relee el plan vigente y se recalcula el saldo real:
+ * - si el plan ya no es el esperado (otro reemplazo confirmó antes) → 409, sin escrituras;
+ * - si el saldo cambió desde la lectura previa (un pago o un recargo confirmó antes) → 409: el
+ *   cronograma recibido se armó sobre un saldo que ya no existe;
+ * - un pago que llega después espera al reemplazo y, al encontrar su cuota fuera del plan vigente,
+ *   responde 409 (pago.service.ts).
+ * El plan anterior, sus cuotas y sus pagos quedan como historial, sin modificar importes.
  */
 export async function reemplazarPlanPagoVigente(
   ventaId: number,
@@ -54,7 +83,7 @@ export async function reemplazarPlanPagoVigente(
 ) {
   const venta = await prisma.venta.findUnique({
     where: { id: ventaId },
-    select: { id: true, estadoOperativo: true },
+    select: { id: true, estado: true, estadoOperativo: true },
   });
 
   if (!venta) {
@@ -68,6 +97,7 @@ export async function reemplazarPlanPagoVigente(
     error.statusCode = 409;
     throw error;
   }
+  assertVentaAdmitePlanes(venta);
 
   const planVigente = await prisma.planPago.findFirst({
     where: { ventaId, esVigente: true },
@@ -86,6 +116,12 @@ export async function reemplazarPlanPagoVigente(
     };
     error.statusCode = 409;
     throw error;
+  }
+
+  // Solicitud preparada sobre otro plan (formulario abierto antes de un reemplazo confirmado por otra
+  // operación): no reemplaza silenciosamente un plan distinto del que el operador estaba viendo.
+  if (payload.planVigenteEsperadoId !== planVigente.id) {
+    throw conflicto(MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO);
   }
 
   const countPagos = await prisma.pagoRegistrado.count({
@@ -147,14 +183,31 @@ export async function reemplazarPlanPagoVigente(
     estadoPlan: 'REEMPLAZADO' as const,
   };
 
-  const txResult = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-    const saldoTxn = await calcularSaldoPendienteRealPlan(planAnteriorId, tx);
-    if (saldoTxn <= 0) {
-      const err = new Error('El plan no puede reemplazarse porque no existe saldo pendiente') as Error & {
-        statusCode?: number;
-      };
-      err.statusCode = 409;
+  const txResult = await conConflictoDeUnicidad(MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO, () => prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    // Venta bloqueada: ningún pago, recargo u otro reemplazo de esta venta confirma hasta que termine.
+    const ventaBloqueada = await bloquearVenta(tx, ventaId);
+    if (!ventaBloqueada) {
+      const err = new Error('Venta no encontrada') as Error & { statusCode?: number };
+      err.statusCode = 404;
       throw err;
+    }
+    if (ventaBloqueada.estadoOperativo === 'ELIMINADO') {
+      throw conflicto('La venta está eliminada');
+    }
+    // Una cancelación confirmada mientras se esperaba el lock también impide el reemplazo.
+    assertVentaAdmitePlanes(ventaBloqueada);
+
+    const vigenteBloqueado = await tx.planPago.findFirst({
+      where: { ventaId, esVigente: true },
+      select: { id: true },
+    });
+    if (vigenteBloqueado?.id !== planAnteriorId) {
+      throw conflicto(MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO);
+    }
+
+    const saldoTxn = await calcularSaldoPendienteRealPlan(planAnteriorId, tx);
+    if (saldoTxn !== saldoPendienteReal) {
+      throw conflicto(MENSAJE_SALDO_REEMPLAZO_CAMBIO);
     }
 
     const zodTxn = createPlanPagoSchema.safeParse({
@@ -172,14 +225,18 @@ export async function reemplazarPlanPagoVigente(
     }
     const v = zodTxn.data;
 
-    await tx.planPago.update({
-      where: { id: planAnteriorId },
+    // Escritura condicionada a que siga vigente (defensa: el lock de la venta ya lo garantiza).
+    const { count: reemplazado } = await tx.planPago.updateMany({
+      where: { id: planAnteriorId, esVigente: true },
       data: {
         estadoPlan: 'REEMPLAZADO',
         esVigente: false,
         updateAt: ahora,
       },
     });
+    if (reemplazado !== 1) {
+      throw conflicto(MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO);
+    }
 
     const nuevo = await tx.planPago.create({
       data: {
@@ -244,7 +301,7 @@ export async function reemplazarPlanPagoVigente(
     });
 
     return { planNuevo, cuotasNuevas, saldoUsado: saldoTxn };
-  });
+  }));
 
   const { planNuevo, cuotasNuevas, saldoUsado } = txResult;
   if (!planNuevo) {

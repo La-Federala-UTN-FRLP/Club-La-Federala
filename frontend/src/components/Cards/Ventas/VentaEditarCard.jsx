@@ -16,7 +16,9 @@ import {
   OPCIONES_ESTADO_COBRO,
   puedeEditarEstadoCobro,
   esVentaEditable,
-  isVentaFinalizada
+  isVentaFinalizada,
+  tienePlanVigente,
+  MENSAJE_MONTO_BLOQUEADO_POR_PLAN
 } from "../../../utils/ventaState";
 import { toDateInputValue, fromDateInputToISO } from "../../../utils/ventaDateUtils";
 import { mapVentaBackendError } from "../../../utils/ventaErrorMapper";
@@ -26,6 +28,7 @@ import { mapVentaBackendError } from "../../../utils/ventaErrorMapper";
 // Objeto de errores inicial (reutilizable)
 const INITIAL_ERRORS = {
   numero: null,
+  monto: null,
   estado: null,
   fechaVenta: null,
   fechaEscrituraReal: null,
@@ -298,7 +301,8 @@ export default function VentaEditarCard({
       patch.estadoCobro = estadoCobro;
     }
 
-    if (monto !== (detalle?.monto != null ? String(detalle.monto) : "")) {
+    // Con plan vigente el monto no viaja: el backend lo rechazaría con 409 (#399, RN-008).
+    if (!tienePlanVigente(detalle) && monto !== (detalle?.monto != null ? String(detalle.monto) : "")) {
       const n = Number(monto);
       if (!(monto === "" || (Number.isFinite(n) && n >= 0))) {
         throw new Error("El monto debe ser un número ≥ 0.");
@@ -529,7 +533,9 @@ export default function VentaEditarCard({
   // Etapa 2: Validaciones de edición por estado
   const esEditable = esVentaEditable(detalle?.estado);
   const puedeEditarCobro = puedeEditarEstadoCobro(detalle?.estado);
-  
+  // #399: con plan de pagos vigente el monto queda bloqueado (dato ya incluido en la venta)
+  const montoBloqueadoPorPlan = tienePlanVigente(detalle);
+
   // FINALIZADA solo se muestra si está guardada en BD (no en cambios locales pendientes)
   const esFinalizada = isVentaFinalizada(detalle);
 
@@ -562,6 +568,7 @@ export default function VentaEditarCard({
 
   const estaEliminada = isEliminado(detalle);
   const puedeEditar = canEditByEstadoOperativo(detalle);
+  const montoEditable = !estaEliminada && esEditable && !montoBloqueadoPorPlan;
 
   return (
     <>
@@ -607,25 +614,33 @@ export default function VentaEditarCard({
                 <div className="field-value is-readonly">{detalle?.lote?.mapId ?? detalle?.lotMapId ?? detalle?.loteId ?? NA}</div>
               </div>
 
-              <div className="field-row">
-                <div className="field-label">MONTO</div>
-                <div className="field-value p0 venta-monto-wrapper">
-                  <input
-                    className={`field-input ${(estaEliminada || !esEditable) ? "is-readonly" : ""}`}
-                    type="number"
-                    inputMode="decimal"
-                    min="0"
-                    value={monto}
-                    onChange={(e) => !estaEliminada && esEditable && setMonto(e.target.value)}
-                    style={{ paddingRight: "50px" }}
-                    disabled={estaEliminada || !esEditable}
-                    readOnly={estaEliminada || !esEditable}
-                  />
-                  {/* Mostrar USD como símbolo al final */}
-                  <span className="venta-monto-currency">
-                    {monto && Number(monto) > 0 ? "USD" : ""}
-                  </span>
+              <div className={`fieldRow ${errors.monto ? "hasError" : ""}`}>
+                <div className="field-row">
+                  <div className="field-label">MONTO</div>
+                  <div className="field-value p0 venta-monto-wrapper">
+                    <input
+                      className={`field-input ${!montoEditable ? "is-readonly" : ""}`}
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      aria-label="Monto"
+                      aria-describedby={montoBloqueadoPorPlan ? "venta-monto-bloqueado" : undefined}
+                      value={monto}
+                      onChange={(e) => montoEditable && setMonto(e.target.value)}
+                      style={{ paddingRight: "50px" }}
+                      disabled={!montoEditable}
+                      readOnly={!montoEditable}
+                    />
+                    {/* Mostrar USD como símbolo al final */}
+                    <span className="venta-monto-currency">
+                      {monto && Number(monto) > 0 ? "USD" : ""}
+                    </span>
+                  </div>
                 </div>
+                {montoBloqueadoPorPlan && !estaEliminada && esEditable && (
+                  <div className="fieldHint" id="venta-monto-bloqueado">{MENSAJE_MONTO_BLOQUEADO_POR_PLAN}</div>
+                )}
+                {errors.monto && <div className="fieldError">{errors.monto}</div>}
               </div>
 
               <div className={`fieldRow ${errors.estado ? "hasError" : ""}`}>

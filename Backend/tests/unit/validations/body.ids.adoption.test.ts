@@ -5,7 +5,7 @@
 import { createLoteSchema, updateLoteSchema } from '../../../src/validations/lote.validation';
 import { createReservaSchema, updateReservaSchema } from '../../../src/validations/reserva.validation';
 import { createPrioridadSchema, updatePrioridadSchema } from '../../../src/validations/prioridad.validation';
-import { registrarPagoSchema, aplicarRecargoSchema } from '../../../src/validations/pago.validation';
+import { registrarPagoSchema, aplicarRecargoSchema, reemplazarPlanPagoSchema } from '../../../src/validations/pago.validation';
 import { createInmobiliariaSchema, updateInmobiliariaSchema } from '../../../src/validations/inmobiliaria.validation';
 import { createPersonaSchema, updatePersonaSchema } from '../../../src/validations/persona.validation';
 import { createVentaSchema, updateVentaSchema } from '../../../src/validations/venta.validation';
@@ -45,6 +45,13 @@ const reservaBase = {
     ofertaInicial: 1000,
     fechaFinReserva: '2030-02-01T00:00:00.000Z',
 };
+const planReemplazoBase = {
+    nombre: 'Plan',
+    tipoFinanciacion: 'CUOTAS_FIJAS',
+    cantidadCuotas: 1,
+    fechaInicio: '2030-01-01T00:00:00.000Z',
+    cuotas: [{ numeroCuota: 1, tipoCuota: 'CUOTA', fechaVencimiento: '2030-02-01T00:00:00.000Z', montoOriginal: 100 }],
+};
 const prioridadBase = { numero: 'P-1', loteId: 1, fechaInicio: '2030-01-01T00:00:00.000Z', fechaFin: '2030-02-01T00:00:00.000Z' };
 const pagoBase = { cuotaId: 1, fechaPago: '2026-01-01T00:00:00.000Z', monto: 100, medioPago: 'EFECTIVO' };
 const inmobBase = { nombre: 'Inmo', razonSocial: 'Inmo SA' };
@@ -75,6 +82,8 @@ const CAMPOS: CampoId[] = [
     // Pagos: cuotaId es una PK (numeroCuota y cantidadCuotas son contadores y se prueban aparte).
     campo('pago.registrar cuotaId', registrarPagoSchema, pagoBase, 'cuotaId'),
     campo('pago.recargo cuotaId', aplicarRecargoSchema, { montoRecargo: 10 }, 'cuotaId'),
+    // #399: plan que el operador estaba viendo al preparar el reemplazo (obligatorio, no nullable).
+    campo('pago.reemplazar planVigenteEsperadoId', reemplazarPlanPagoSchema, planReemplazoBase, 'planVigenteEsperadoId'),
     // Inmobiliaria: userId no es nullable.
     campo('inmobiliaria.create userId', createInmobiliariaSchema, inmobBase, 'userId'),
     campo('inmobiliaria.update userId', updateInmobiliariaSchema, { nombre: 'Inmo' }, 'userId'),

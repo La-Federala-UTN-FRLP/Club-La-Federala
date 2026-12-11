@@ -166,6 +166,22 @@ export function isVentaFinalizada(venta) {
   return estado === ESTADO_VENTA.ESCRITURADO && estadoCobro === ESTADO_COBRO.PAGO_COMPLETO;
 }
 
+/** Explicación que acompaña al campo monto cuando está bloqueado por un plan vigente (#399). */
+export const MENSAJE_MONTO_BLOQUEADO_POR_PLAN =
+  'El monto no se puede modificar porque la venta tiene un plan de pagos vigente armado sobre ese monto.';
+
+/**
+ * Indica si la venta tiene un plan de pagos vigente según los datos ya cargados.
+ * El backend incluye en listado y detalle `planPagos` filtrado por `esVigente: true`, así que
+ * no hace falta otra consulta. Si el dato no vino, devuelve false y el backend sigue
+ * rechazando el cambio de monto con 409 (la regla vive allí, RN-008).
+ * @param {{ planPagos?: unknown[] } | null | undefined} venta
+ * @returns {boolean}
+ */
+export function tienePlanVigente(venta) {
+  return Array.isArray(venta?.planPagos) && venta.planPagos.length > 0;
+}
+
 /**
  * Verifica si el estadoCobro es editable según el estado de la venta
  * @param {string} estado - Estado actual de la venta

@@ -25,6 +25,8 @@ const MSG_RECARGO_APLICADO = "¡Recargo aplicado exitosamente!";
 const MSG_PLAN_REEMPLAZADO = "¡Plan de pago reemplazado exitosamente!";
 const MSG_REFRESH_FALLIDO =
   "La operación se completó pero no se pudo actualizar la vista. Actualizá la página para ver los datos al día.";
+const MSG_REFRESH_AL_CERRAR_FALLIDO =
+  "No se pudo actualizar la vista. Actualizá la página para ver los datos al día.";
 
 // Comprador: nombre + apellido o razón social
 const getCompradorLabel = (comprador) => {
@@ -149,6 +151,15 @@ export default function VentaPagosPage() {
     }, SUCCESS_ANIM_MS);
     const { ok } = await fetchContext({ showLoading: false });
     if (!ok) setContextRefreshWarning(MSG_REFRESH_FALLIDO);
+  }, [fetchContext]);
+
+  // #399: un formulario puede cerrarse después de un rechazo por concurrencia (otro operador
+  // registró un pago o reemplazó el plan). Al cerrarlo se vuelve a leer el contexto, para no seguir
+  // mostrando un plan, una cuota o un saldo que ya cambiaron. No reintenta la operación.
+  const cerrarYActualizar = useCallback(async (cerrar) => {
+    cerrar();
+    const { ok } = await fetchContext({ showLoading: false });
+    if (!ok) setContextRefreshWarning(MSG_REFRESH_AL_CERRAR_FALLIDO);
   }, [fetchContext]);
 
   const handlePlanCreado = useCallback(() => {
@@ -705,7 +716,7 @@ export default function VentaPagosPage() {
           montoSenaReserva={data?.planificacion?.montoSenaReserva}
           monedaResumen={moneda}
           onSuccess={handlePlanCreado}
-          onCancel={() => setShowFormPlan(false)}
+          onCancel={() => cerrarYActualizar(() => setShowFormPlan(false))}
         />
       )}
 
@@ -717,7 +728,7 @@ export default function VentaPagosPage() {
           cuotaHabilitada={cuotaHabilitada}
           moneda={moneda}
           onSuccess={handlePagoRegistrado}
-          onCancel={() => setShowFormPago(false)}
+          onCancel={() => cerrarYActualizar(() => setShowFormPago(false))}
         />
       )}
 
@@ -729,10 +740,12 @@ export default function VentaPagosPage() {
           cuota={cuotaRecargoSeleccionada}
           moneda={moneda}
           onSuccess={handleRecargoAplicado}
-          onCancel={() => {
-            setShowRecargoModal(false);
-            setCuotaRecargoSeleccionada(null);
-          }}
+          onCancel={() =>
+            cerrarYActualizar(() => {
+              setShowRecargoModal(false);
+              setCuotaRecargoSeleccionada(null);
+            })
+          }
         />
       )}
 
@@ -742,6 +755,7 @@ export default function VentaPagosPage() {
           ventaId={parseInt(ventaId, 10)}
           mode="reemplazo"
           reemplazoContext={{
+            planId: planVigente.id,
             nombrePlanActual: planVigente.nombre,
             version: planVigente.version,
             tipoFinanciacion: planVigente.tipoFinanciacion,
@@ -749,7 +763,7 @@ export default function VentaPagosPage() {
             saldoPendienteReal: Number(resumenCoherente.saldoPendienteTotal),
           }}
           onSuccess={handlePlanReemplazado}
-          onCancel={() => setShowReemplazoModal(false)}
+          onCancel={() => cerrarYActualizar(() => setShowReemplazoModal(false))}
         />
       )}
     </div>

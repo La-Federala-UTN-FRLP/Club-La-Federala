@@ -55,6 +55,13 @@ export function mapVentaBackendError(error, options = {}) {
     return { fieldErrors, generalMessage };
   }
 
+  // Caso 2b: monto bloqueado por plan de pagos vigente (409, #399) → error en el campo monto
+  if (/monto/i.test(errorMsg) && /plan de pagos vigente/i.test(errorMsg)) {
+    fieldErrors.monto =
+      "No se puede cambiar el monto: la venta tiene un plan de pagos vigente armado sobre ese monto. No se guardaron cambios.";
+    return { fieldErrors, generalMessage: null };
+  }
+
   // Caso 3: Error de unicidad de número (común)
   if (/n[uú]mero.*existe|unique.*numero/i.test(errorMsg)) {
     fieldErrors.numero = "Ya existe una venta con este número";

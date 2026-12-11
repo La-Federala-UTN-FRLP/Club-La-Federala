@@ -1,12 +1,16 @@
 // registrarPagoEnVenta y aplicarRecargoManualEnVenta (service real, Prisma mockeado).
-// - Bug QA 22: dos pagos (o un pago y un recargo) sobre la misma cuota se serializan con un lock de la
-//   fila (SELECT … FOR UPDATE) al inicio de la transacción, y los montos se calculan sobre la cuota
-//   releída con el lock tomado, no sobre la lectura previa.
+// - Bug QA 22 y #399: la transacción bloquea primero la venta (SELECT … FOR NO KEY UPDATE, punto de
+//   serialización financiero) y relee con el lock tomado el plan vigente y la cuota. Los montos se
+//   calculan sobre esa relectura, no sobre la lectura previa.
 // - PAG-28: una venta CANCELADA no admite pagos ni recargos (409). El estado de la venta se relee
 //   con lock dentro de la transacción, para cubrir una cancelación que confirma en el medio.
+// - #399: si el plan se reemplazó después de la validación previa, la cuota ya no pertenece al plan
+//   vigente: 409 sin registrar el pago ni el recargo. La concurrencia real se prueba sobre
+//   PostgreSQL en tests/integration/pagos.concurrencia.int.test.ts.
 const mockTx = {
     $queryRaw: jest.fn(),
-    cuotaPlanPago: { findUnique: jest.fn(), update: jest.fn(), findMany: jest.fn() },
+    planPago: { findFirst: jest.fn() },
+    cuotaPlanPago: { update: jest.fn(), findMany: jest.fn() },
     pagoRegistrado: { create: jest.fn() },
     venta: { update: jest.fn() },
 };
@@ -22,7 +26,12 @@ jest.mock('../../../src/config/prisma', () => ({
 }));
 
 import prismaReal from '../../../src/config/prisma';
-import { aplicarRecargoManualEnVenta, registrarPagoEnVenta } from '../../../src/services/pago.service';
+import {
+    aplicarRecargoManualEnVenta,
+    MENSAJE_PLAN_REEMPLAZADO_PAGO,
+    MENSAJE_PLAN_REEMPLAZADO_RECARGO,
+    registrarPagoEnVenta,
+} from '../../../src/services/pago.service';
 
 type Mock = jest.Mock;
 const prisma = prismaReal as unknown as {
@@ -54,10 +63,12 @@ function buildCuota(overrides: CuotaRow = {}): CuotaRow {
     };
 }
 
-/** Estado de la venta que devuelve el SELECT … FOR UPDATE dentro de la transacción. */
+/** Estado de la venta que devuelve el SELECT … FOR NO KEY UPDATE dentro de la transacción. */
 let ventaBloqueada: { estado: string; estadoOperativo: string };
 /** Cuota releída dentro de la transacción (con el lock tomado). */
 let cuotaBloqueada: CuotaRow;
+/** Plan vigente releído dentro de la transacción; null = el de la cuota releída (id 7). */
+let planEnTransaccion: { id: number; cuotas: CuotaRow[] } | null;
 
 function stubCuota(previa: CuotaRow, enTransaccion: CuotaRow = previa) {
     prisma.cuotaPlanPago.findUnique.mockResolvedValue(previa);
@@ -69,11 +80,10 @@ beforeEach(() => {
     jest.clearAllMocks();
     prisma.venta.findUnique.mockResolvedValue({ id: 1, estado: 'INICIADA', estadoOperativo: 'OPERATIVO' });
     ventaBloqueada = { estado: 'INICIADA', estadoOperativo: 'OPERATIVO' };
+    planEnTransaccion = null;
     stubCuota(buildCuota());
-    mockTx.$queryRaw.mockImplementation(async (strings: TemplateStringsArray) =>
-        strings.join('?').includes('"Venta"') ? [ventaBloqueada] : [{ id: 70 }],
-    );
-    mockTx.cuotaPlanPago.findUnique.mockImplementation(async () => cuotaBloqueada);
+    mockTx.$queryRaw.mockImplementation(async () => [ventaBloqueada]);
+    mockTx.planPago.findFirst.mockImplementation(async () => planEnTransaccion ?? { id: 7, cuotas: [cuotaBloqueada] });
     // El update persiste en la "fila": el findMany posterior (resumen) ve la cuota actualizada.
     mockTx.cuotaPlanPago.update.mockImplementation(async ({ data }: { data: CuotaRow }) => {
         cuotaBloqueada = { ...cuotaBloqueada, ...data };
@@ -92,19 +102,40 @@ const recargar = (montoRecargo: number) => aplicarRecargoManualEnVenta(1, { cuot
 /** SQL de cada llamada a $queryRaw (tagged template). */
 const sqlDeLocks = () => mockTx.$queryRaw.mock.calls.map(([strings]) => (strings as TemplateStringsArray).join('?'));
 
-describe('registrarPagoEnVenta — concurrencia (bug QA 22)', () => {
-    test('bloquea cuota y venta (FOR UPDATE, en ese orden) antes de registrar el pago', async () => {
+describe('registrarPagoEnVenta — concurrencia (bug QA 22, #399)', () => {
+    test('bloquea primero la venta (FOR NO KEY UPDATE) y relee el plan vigente antes de registrar el pago', async () => {
         await pagar(3000);
 
         const sql = sqlDeLocks();
-        expect(sql).toHaveLength(2);
-        expect(sql[0]).toMatch(/FROM "public"\."CuotaPlanPago" WHERE "id" = \? FOR UPDATE/);
-        expect(sql[1]).toMatch(/FROM "public"\."Venta" WHERE "id" = \? FOR UPDATE/);
-        expect(mockTx.$queryRaw.mock.calls[0][1]).toBe(70);
-        expect(mockTx.$queryRaw.mock.calls[1][1]).toBe(1);
-        expect(mockTx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(
+        expect(sql).toHaveLength(1);
+        expect(sql[0]).toMatch(/FROM "Venta" WHERE "id" = \? FOR NO KEY UPDATE/);
+        expect(mockTx.$queryRaw.mock.calls[0][1]).toBe(1);
+        expect(mockTx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+            mockTx.planPago.findFirst.mock.invocationCallOrder[0],
+        );
+        expect(mockTx.planPago.findFirst.mock.invocationCallOrder[0]).toBeLessThan(
             mockTx.pagoRegistrado.create.mock.invocationCallOrder[0],
         );
+        expect(mockTx.planPago.findFirst).toHaveBeenCalledWith(
+            expect.objectContaining({ where: { ventaId: 1, esVigente: true } }),
+        );
+    });
+
+    test('el pago se imputa al plan vigente releído con el lock', async () => {
+        await pagar(3000);
+
+        expect(mockTx.pagoRegistrado.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({ ventaId: 1, planPagoId: 7, cuotaId: 70, monto: 3000 }),
+        });
+    });
+
+    test('si el plan se reemplazó después de la validación previa → 409 sin registrar el pago ni tocar cuotas', async () => {
+        planEnTransaccion = { id: 8, cuotas: [buildCuota({ id: 80, planPagoId: 8, montoPagado: 0, saldoPendiente: 6500 })] };
+
+        await expect(pagar(3000)).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_PLAN_REEMPLAZADO_PAGO });
+        expect(mockTx.pagoRegistrado.create).not.toHaveBeenCalled();
+        expect(mockTx.cuotaPlanPago.update).not.toHaveBeenCalled();
+        expect(mockTx.venta.update).not.toHaveBeenCalled();
     });
 
     test('pago válido: montoPagado, saldo, estado de la cuota y estadoCobro se actualizan', async () => {
@@ -178,20 +209,31 @@ describe('registrarPagoEnVenta — venta cancelada o eliminada (PAG-28)', () => 
     });
 });
 
-describe('aplicarRecargoManualEnVenta — concurrencia (bug QA 22) y venta cancelada (PAG-28)', () => {
+describe('aplicarRecargoManualEnVenta — concurrencia (bug QA 22, #399) y venta cancelada (PAG-28)', () => {
     beforeEach(() => {
         stubCuota(buildCuota({ fechaVencimiento: VENCIDA }));
     });
 
-    test('bloquea cuota y venta antes de aplicar el recargo', async () => {
+    test('bloquea primero la venta y relee el plan vigente antes de aplicar el recargo', async () => {
         await recargar(500);
 
         const sql = sqlDeLocks();
-        expect(sql[0]).toMatch(/"CuotaPlanPago".*FOR UPDATE/);
-        expect(sql[1]).toMatch(/"Venta".*FOR UPDATE/);
-        expect(mockTx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(
+        expect(sql).toHaveLength(1);
+        expect(sql[0]).toMatch(/"Venta".*FOR NO KEY UPDATE/);
+        expect(mockTx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+            mockTx.planPago.findFirst.mock.invocationCallOrder[0],
+        );
+        expect(mockTx.planPago.findFirst.mock.invocationCallOrder[0]).toBeLessThan(
             mockTx.cuotaPlanPago.update.mock.invocationCallOrder[0],
         );
+    });
+
+    test('si el plan se reemplazó después de la validación previa → 409 sin aplicar el recargo', async () => {
+        planEnTransaccion = { id: 8, cuotas: [buildCuota({ id: 80, planPagoId: 8, fechaVencimiento: VENCIDA })] };
+
+        await expect(recargar(500)).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_PLAN_REEMPLAZADO_RECARGO });
+        expect(mockTx.cuotaPlanPago.update).not.toHaveBeenCalled();
+        expect(mockTx.venta.update).not.toHaveBeenCalled();
     });
 
     test('calcula sobre la cuota releída: no pisa un pago confirmado en el medio', async () => {

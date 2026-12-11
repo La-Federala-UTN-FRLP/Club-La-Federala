@@ -119,7 +119,7 @@ const CAMPOS: CampoNumerico[] = [
         validos: [[1, 1], ['1', 1]],
         dominio: [0, '0', -1, 1.5, '1.5', 2147483648],
     }),
-    campo('pago.reemplazar cantidadCuotas', reemplazarPlanPagoSchema, planBase, 'cantidadCuotas', {
+    campo('pago.reemplazar cantidadCuotas', reemplazarPlanPagoSchema, { ...planBase, planVigenteEsperadoId: 1 }, 'cantidadCuotas', {
         validos: [[1, 1], ['1', 1]],
         dominio: [0, '0', -1, 1.5],
     }),
