@@ -4,6 +4,7 @@ import EditarBase from "../Base/EditarBase.jsx";
 import SuccessAnimation from "../Base/SuccessAnimation.jsx";
 import NiceSelect from "../../Base/NiceSelect.jsx";
 import { updateLote, getLoteById } from "../../../lib/api/lotes.js";
+import { construirPayloadLote, controlesOcupacion, validarOcupacionAntesDeGuardar } from "./lotePayload.js";
 import { getVentaAsociadaByLoteId } from "../../../lib/api/ventas.js";
 import { getAllPersonas } from "../../../lib/api/personas.js";
 import { uploadArchivo, getArchivosByLote, deleteArchivo, getFileSignedUrl } from "../../../lib/api/archivos.js";
@@ -91,12 +92,6 @@ const toFriendly = (value) => {
   return FROM_PRISMA_MAP[value] || value;
 };
 
-const toNumberOrNull = (val) => {
-  if (val === "" || val === null || val === undefined) return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-};
-
 const buildInitialForm = (lot) => {
   if (!lot) {
     return {
@@ -156,6 +151,20 @@ const buildInitialForm = (lot) => {
   };
 };
 
+/**
+ * Referencia de la sesión de edición (#396, PR #426): el lote que inicializó el formulario y los
+ * valores con que lo inicializó. El payload se arma contra ella (campos modificados, valores
+ * esperados, alquiler activo y ubicación), nunca contra un `detalle` más nuevo que el formulario no
+ * muestra: si no, un dato fresco se leería como un cambio que el usuario no hizo.
+ */
+const crearReferencia = (lot) => ({ lote: lot, inicial: buildInitialForm(lot) });
+
+/** El usuario no modificó ningún campo (las imágenes se cargan aparte y no cuentan). */
+const formularioSinCambios = (form, inicial) =>
+  [...new Set([...Object.keys(form), ...Object.keys(inicial)])]
+    .filter((k) => k !== "images")
+    .every((k) => String(form[k] ?? "") === String(inicial[k] ?? ""));
+
 export default function LoteEditarCard({
   open,
   onCancel,
@@ -173,6 +182,9 @@ export default function LoteEditarCard({
   const [detalle, setDetalle] = useState(lote || null);
   const [loadingDetalle, setLoadingDetalle] = useState(false);
   const [form, setForm] = useState(buildInitialForm(lote));
+  const [referencia, setReferencia] = useState(() => crearReferencia(lote || null));
+  // Id del lote de la sesión abierta (null con el editor cerrado).
+  const sesionRef = useRef(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [fracciones, setFracciones] = useState([]);
@@ -237,11 +249,13 @@ export default function LoteEditarCard({
     return "Este estado se gestiona desde su módulo correspondiente.";
   };
 
-  // Validar si se puede cambiar ocupación a ALQUILADO
-  const puedeAlquilar = useMemo(() => {
-    const estadoUpper = String(form.estado || "").toUpperCase();
-    return estadoUpper !== "NO_DISPONIBLE" && estadoUpper !== "NO DISPONIBLE";
-  }, [form.estado]);
+  // Ocupación: en un lote No Disponible no se alquila ni se cambia de inquilino, pero el alquiler
+  // que ya tenía se conserva y se puede finalizar.
+  const { puedeAlquilar, ocupacionEditable, inquilinoEditable } = controlesOcupacion({
+    puedeEditarComercial,
+    estado: form.estado,
+    alquiladoAlAbrir: referencia.inicial.ocupacion === "ALQUILADO",
+  });
 
   // Formatear ID del lote
   const loteDisplayId = useMemo(() => {
@@ -280,16 +294,37 @@ export default function LoteEditarCard({
     }
   }, [open, detalle, loteId, loadingDetalle]);
 
+  // Sesión de edición (PR #426). Al abrir o al cambiar de lote, formulario y referencia se inicializan
+  // juntos desde el mismo `detalle`. El Dashboard abre el editor con la fila del listado y después
+  // fusiona el detalle fresco (misma id, objeto nuevo): mientras el usuario no modificó nada, el
+  // formulario y la referencia adoptan juntos ese dato fresco. Si ya modificó algo, se conservan su
+  // formulario y la referencia sobre la que editó; un cambio comercial hecho sobre datos viejos lo
+  // rechaza el backend (409) con los valores esperados de esa referencia. Nunca se actualiza la
+  // referencia sola. `form` y `referencia` se leen sin ser dependencias: el efecto reacciona a la
+  // llegada de un detalle nuevo, no a cada tecla.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      sesionRef.current = null;
+      return;
+    }
     if (!detalle) return;
 
-    setForm(buildInitialForm(detalle));
-    setArchivosParaBorrar([]);
-    setError(null);
-    setErrors({}); // Limpiar errores de validación al abrir
-    setShowSuccess(false);
-  }, [detalle?.id, open]);
+    const nuevaSesion = sesionRef.current !== String(detalle.id);
+    if (!nuevaSesion && (referencia.lote === detalle || !formularioSinCambios(form, referencia.inicial))) return;
+
+    sesionRef.current = String(detalle.id);
+    const nueva = crearReferencia(detalle);
+    setReferencia(nueva);
+    if (nuevaSesion) {
+      setForm(nueva.inicial);
+      setArchivosParaBorrar([]);
+      setError(null);
+      setErrors({}); // Limpiar errores de validación al abrir
+      setShowSuccess(false);
+    } else {
+      setForm((prev) => ({ ...nueva.inicial, images: prev.images }));
+    }
+  }, [detalle, open]);
 
   useEffect(() => {
     if (!open || !detalle?.id) return;
@@ -347,8 +382,15 @@ export default function LoteEditarCard({
     setForm(prev => ({ ...prev, ...patch }));
   };
 
+  // Restablecer descarta lo cargado y toma el detalle vigente como nueva referencia (los dos juntos).
+  const reiniciarDesdeDetalle = () => {
+    const nueva = crearReferencia(detalle);
+    setReferencia(nueva);
+    setForm(nueva.inicial);
+  };
+
   const handleReset = () => {
-    setForm(buildInitialForm(detalle));
+    reiniciarDesdeDetalle();
     setError(null);
     setErrors({}); // Limpiar errores de validación al resetear
     setArchivosParaBorrar([]);
@@ -364,114 +406,26 @@ export default function LoteEditarCard({
     setArchivosParaBorrar(deletedIds);
   };
 
-  const buildPayload = () => {
-    try {
-      const payload = {};
-
-      // TECNICO: solo subestado y superficie (el backend descarta el resto sin avisar).
-      if (!puedeEditarComercial) {
-        if (form.subestado) payload.subestado = form.subestado;
-        const superficieTecnico = toNumberOrNull(form.superficie);
-        if (superficieTecnico != null && superficieTecnico >= 0) payload.superficie = superficieTecnico;
-        return payload;
-      }
-
-      if (form.tipo) payload.tipo = form.tipo;
-      
-      // Solo enviar estado si no es derivado (y si el usuario lo cambió a uno editable)
-      if (form.estado && !estadoEsDerivado) {
-        payload.estado = form.estado;
-      }
-      
-      if (form.subestado) payload.subestado = form.subestado;
-
-      const numPartido = toNumberOrNull(form.numPartido);
-      if (numPartido != null) payload.numPartido = numPartido;
-
-      const superficie = toNumberOrNull(form.superficie);
-      if (superficie != null && superficie >= 0) payload.superficie = superficie;
-
-      const precio = toNumberOrNull(form.precio);
-      if (precio != null) payload.precio = precio;
-
-      if (form.descripcion != null) payload.descripcion = form.descripcion;
-      if (puedeVerDeuda) payload.deuda = Boolean(form.deuda);
-
-      const propietarioId = toNumberOrNull(form.propietarioId);
-      if (propietarioId) payload.propietarioId = propietarioId;
-
-      // Manejar ocupación (nueva lógica)
-      if (form.ocupacion) {
-        payload.ocupacion = form.ocupacion;
-
-        // Si ocupación = ALQUILADO, enviar inquilinoId (obligatorio)
-        if (form.ocupacion === "ALQUILADO") {
-          const inquilinoId = toNumberOrNull(form.inquilinoId);
-          if (inquilinoId) {
-            payload.inquilinoId = inquilinoId;
-          }
-        }
-        // Si ocupación = NO_ALQUILADO, no enviar inquilinoId (el backend finalizará el alquiler activo)
-      }
-
-      // Ubicación: enviar solo si hay cambios
-      const ubicacionOriginal = detalle?.ubicacion;
-      const calleOriginal = ubicacionOriginal?.calle;
-      const numeroOriginal = ubicacionOriginal?.numero;
-      
-      const calleForm = form.ubicacionCalle?.trim() || null;
-      const numeroForm = toNumberOrNull(form.ubicacionNumero);
-      
-      // Determinar si hay cambios
-      const calleCambio = calleForm && calleForm !== calleOriginal;
-      const numeroCambio = numeroForm != null && numeroForm > 0 && numeroForm !== numeroOriginal;
-      
-      if (calleCambio || numeroCambio) {
-        // Si hay ubicación existente, enviar ambos valores (el que cambió + el original del otro)
-        if (form.ubicacionId && calleOriginal) {
-          payload.calle = calleForm || calleOriginal;
-          const numeroAEnviar = numeroCambio ? numeroForm : (numeroOriginal || null);
-          if (numeroAEnviar != null && numeroAEnviar > 0) {
-            payload.numeroCalle = numeroAEnviar;
-          }
-        } else if (calleForm) {
-          // Crear nueva ubicación solo si hay calle
-          payload.calle = calleForm;
-          if (numeroForm != null && numeroForm > 0) {
-            payload.numeroCalle = numeroForm;
-          }
-        }
-      }
-
-      if (form.tipo === "Espacio Comun") {
-        if (form.nombreEspacioComun != null && form.nombreEspacioComun.trim()) {
-          payload.nombreEspacioComun = form.nombreEspacioComun.trim();
-        }
-        const capacidad = toNumberOrNull(form.capacidad);
-        if (capacidad != null && capacidad >= 0) payload.capacidad = capacidad;
-      }
-
-      return payload;
-    } catch (err) {
-      console.error("Error en buildPayload:", err);
-      return {};
-    }
-  };
+  // #396: solo los campos modificados respecto de la referencia de la sesión, con los valores
+  // esperados de los cambios comerciales (ver lotePayload.js).
+  const buildPayload = () => construirPayloadLote({
+    form,
+    inicial: referencia.inicial,
+    detalle: referencia.lote,
+    puedeEditarComercial,
+    puedeVerDeuda,
+    estadoEsDerivado,
+  });
 
   const handleSave = async () => {
     if (!detalle?.id) return;
     
-    // Validación: si ocupación=ALQUILADO, inquilinoId es requerido
-    if (puedeEditarComercial && form.ocupacion === "ALQUILADO" && !form.inquilinoId) {
-      setErrors({ inquilinoId: "Debes seleccionar un inquilino si la ocupación es Alquilado." });
-      setSaving(false);
-      return;
-    }
-
-    // Validación: NO_DISPONIBLE no permite ocupación ALQUILADO
-    const estadoUpper = String(form.estado || "").toUpperCase();
-    if (puedeEditarComercial && form.ocupacion === "ALQUILADO" && (estadoUpper === "NO_DISPONIBLE" || estadoUpper === "NO DISPONIBLE")) {
-      setError("No se puede alquilar un lote en estado NO DISPONIBLE.");
+    // Validación de la ocupación sobre lo que se va a enviar: un alquiler que ya existía no impide
+    // guardar ni pasar el lote a No Disponible; solo pedir uno nuevo en un lote No Disponible.
+    const errorOcupacion = puedeEditarComercial ? validarOcupacionAntesDeGuardar(buildPayload(), form) : null;
+    if (errorOcupacion) {
+      if (errorOcupacion.campo) setErrors({ [errorOcupacion.campo]: errorOcupacion.mensaje });
+      else setError(errorOcupacion.mensaje);
       setSaving(false);
       return;
     }
@@ -482,11 +436,10 @@ export default function LoteEditarCard({
     setError(null);
     try {
       const payload = buildPayload();
-      const nuevoEstado = payload.estado || form.estado;
-      const estadoUpperPayload = String(nuevoEstado || "").toUpperCase();
 
-      // Validación de VENDIDO: solo permitir si hay una venta válida (no CANCELADA)
-      if (puedeEditarComercial && estadoUpperPayload === "VENDIDO") {
+      // Validación de VENDIDO: solo al elegirlo, y si hay una venta válida (no CANCELADA).
+      // El backend aplica la misma regla con el lote bloqueado.
+      if (puedeEditarComercial && String(payload.estado || "").toUpperCase() === "VENDIDO") {
         if (!ventaAsociada) {
           setError("No se puede establecer el estado VENDIDO sin una venta registrada para este lote.");
           setSaving(false);
@@ -494,7 +447,8 @@ export default function LoteEditarCard({
         }
       }
 
-      const resp = await updateLote(detalle.id, payload);
+      // Sin campos modificados no se llama al backend (puede haber solo cambios de imágenes).
+      const resp = Object.keys(payload).length > 0 ? await updateLote(detalle.id, payload) : { data: detalle };
       const updated = resp?.data ?? resp ?? {};
 
       // Subir nuevos archivos
@@ -557,19 +511,30 @@ export default function LoteEditarCard({
         setForm(prev => ({ ...prev, images: imagenesActualizadas }));
       }
 
-      // Usar los datos actualizados del backend que ya incluyen todas las relaciones y la ocupación correcta
+      // Datos del backend tras la transacción. PR #426: el PUT informa el alquiler activo resultante
+      // (alquilerActivo + ocupacion). Si una respuesta no lo trae, la ausencia no se toma como "sin
+      // alquiler": se conserva lo último conocido y la próxima apertura vuelve a pedir el detalle.
+      // Convertirla en null hacía que, al reabrir sin recargar, finalizar el alquiler diera 409.
+      const informaOcupacion = Object.prototype.hasOwnProperty.call(updated || {}, "alquilerActivo");
+      const ocupacionResultante = informaOcupacion
+        ? {
+            alquilerActivo: updated.alquilerActivo,
+            ocupacion: updated.ocupacion ?? (updated.alquilerActivo ? "ALQUILADO" : "NO_ALQUILADO"),
+            inquilino: updated.alquilerActivo?.inquilino || updated.inquilino || null,
+            inquilinoId: updated.alquilerActivo?.inquilino?.id || updated.inquilinoId || null,
+          }
+        : {
+            alquilerActivo: detalle?.alquilerActivo ?? null,
+            ocupacion: detalle?.ocupacion,
+            inquilino: detalle?.inquilino ?? null,
+            inquilinoId: detalle?.inquilinoId ?? null,
+          };
       const enriched = {
         ...(updated || {}),
         images: imagenesActualizadas,
         // Asegurar que el estado viene del backend
         estado: updated?.estado ?? detalle?.estado,
-        // Asegurar que ocupación viene del backend
-        ocupacion: updated?.ocupacion ?? payload.ocupacion ?? detalle?.ocupacion,
-        // Asegurar que alquilerActivo viene del backend
-        alquilerActivo: updated?.alquilerActivo ?? null,
-        // Asegurar que inquilino viene del backend con la relación completa (preferir alquilerActivo)
-        inquilino: updated?.alquilerActivo?.inquilino || updated?.inquilino || null,
-        inquilinoId: updated?.alquilerActivo?.inquilinoId || updated?.inquilinoId || null,
+        ...ocupacionResultante,
       };
 
       setDetalle(enriched);
@@ -602,10 +567,8 @@ export default function LoteEditarCard({
           setSaving(false); 
           setShowSuccess(false);
           setErrors({}); // Limpiar errores al cancelar
-          // Resetear formulario al cancelar para que no persistan cambios no guardados
-          if (detalle) {
-            setForm(buildInitialForm(detalle));
-          }
+          // Resetear formulario y referencia al cancelar para que no persistan cambios no guardados
+          if (detalle) reiniciarDesdeDetalle();
           onCancel?.(); 
         }}
         saveButtonText={saving ? "Guardando..." : "Guardar cambios"}
@@ -700,7 +663,7 @@ export default function LoteEditarCard({
                         return newErrors;
                       });
                     }}
-                    disabled={!puedeEditarComercial || !puedeAlquilar}
+                    disabled={!ocupacionEditable}
                   />
                 </div>
               </div>
@@ -726,7 +689,7 @@ export default function LoteEditarCard({
                     placeholder="Buscar por nombre, apellido o DNI"
                     tooltipText="Para elegir un inquilino, la persona debe existir como cliente previamente."
                     error={errors.inquilinoId ? true : false}
-                    disabled={!puedeEditarComercial}
+                    disabled={!inquilinoEditable}
                   />
                   {errors.inquilinoId && (
                     <div className="fieldError">{errors.inquilinoId}</div>

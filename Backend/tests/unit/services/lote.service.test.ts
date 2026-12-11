@@ -13,7 +13,6 @@ import {
     getAllLotes,
     getLoteById,
     updatedLote,
-    updateLoteState,
 } from '../../../src/services/lote.service';
 import { cancelActivesOnNoDisponible } from '../../../src/domain/loteState/loteState.effects';
 import { Prisma } from '../../../src/generated/prisma';
@@ -112,6 +111,12 @@ function stubCreateLookups(fraccion: { numero: number } | null = { numero: 3 }, 
     prismaMock.lote.findFirst.mockResolvedValue(existing);
 }
 
+/** $queryRaw de la transacción: lock del lote o relectura de la persona inquilina (PR #426). */
+function stubRawEnTransaccion(loteBloqueado: Record<string, unknown>, persona: Record<string, unknown> | null) {
+    prismaMock.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) =>
+        sql.join('').includes('"Persona"') ? (persona ? [persona] : []) : [loteBloqueado]);
+}
+
 function stubLoteActual(estado = 'DISPONIBLE', extra: Record<string, unknown> = {}) {
     prismaMock.lote.findUnique.mockResolvedValue({
         id: 1,
@@ -119,8 +124,15 @@ function stubLoteActual(estado = 'DISPONIBLE', extra: Record<string, unknown> = 
         ubicacion: { id: 5, calle: 'MACA', numero: 10 },
         ...extra,
     });
-    // Mismo estado leído con el lote bloqueado dentro de la transacción del pase a No Disponible.
-    prismaMock.$queryRaw.mockResolvedValue([{ estado, precio: null }]);
+    // Mismo estado leído con el lote bloqueado dentro de la transacción de updatedLote; la persona
+    // inquilina releída con FOR SHARE (PR #426) sigue OPERATIVO salvo que el test diga otra cosa.
+    stubRawEnTransaccion({ estado, precio: null }, { estadoOperativo: 'OPERATIVO' });
+    // Sin operaciones vigentes ni alquileres activos, salvo que el test diga otra cosa.
+    prismaMock.venta.count.mockResolvedValue(0);
+    prismaMock.reserva.count.mockResolvedValue(0);
+    prismaMock.prioridad.count.mockResolvedValue(0);
+    prismaMock.promocion.count.mockResolvedValue(0);
+    prismaMock.alquiler.findMany.mockResolvedValue([]);
 }
 
 async function expectStatus(fn: () => Promise<unknown>, statusCode: number) {
@@ -299,6 +311,17 @@ describe('getLoteById', () => {
 });
 
 describe('createLote', () => {
+    test.each(['Reservado', 'Vendido', 'En Promoción', 'Con Prioridad'])(
+        'estado inicial %s: 400 antes de cualquier consulta o escritura (alta habitual: Disponible o No Disponible)',
+        async (estado) => {
+            await expect(createLote(buildCreatePayload({ estado }))).rejects.toMatchObject({
+                statusCode: 400, message: expect.stringMatching(/Disponible o No Disponible/),
+            });
+            expect(prismaMock.fraccion.findUnique).not.toHaveBeenCalled();
+            expect(prismaMock.lote.create).not.toHaveBeenCalled();
+        },
+    );
+
     test('Lote Venta sin precio lanza 400', async () => {
         await expect(createLote(buildCreatePayload({ precio: null }))).rejects.toThrow(
             /precio es obligatorio/i,
@@ -447,7 +470,8 @@ describe('updatedLote', () => {
         const result = await updatedLote(1, {
             descripcion: 'Actualizado',
             superficie: 500,
-            estado: 'Reservado',
+            estado: 'No Disponible',
+            estadoEsperado: 'Disponible',
             subestado: 'Construido',
             tipo: 'Lote Venta',
             propietarioId: 9,
@@ -456,19 +480,58 @@ describe('updatedLote', () => {
 
         expect(result.descripcion).toBe('Actualizado');
         expect(data.superficie).toBe(500);
-        expect(data.estado).toBe('RESERVADO');
+        expect(data.estado).toBe('NO_DISPONIBLE');
         expect(data.subestado).toBe('CONSTRUIDO');
         expect(data.tipo).toBe('LOTE_VENTA');
         expect(data.propietario).toEqual({ connect: { id: 9 } });
         expect(data.descripcion).toBe('Actualizado');
     });
 
+    test('#396 R-01: Reservado no se asigna desde el editor (400, sin escribir)', async () => {
+        stubLoteActual();
+        await expect(updatedLote(1, { estado: 'Reservado', estadoEsperado: 'Disponible' })).rejects.toMatchObject({
+            statusCode: 400,
+            message: expect.stringMatching(/creando una reserva/),
+        });
+        expect(prismaMock.lote.update).not.toHaveBeenCalled();
+    });
+
+    test('#396: estado esperado distinto del vigente → 409 sin escribir', async () => {
+        stubLoteActual('RESERVADO');
+        await expect(updatedLote(1, { estado: 'No Disponible', estadoEsperado: 'Disponible' })).rejects.toMatchObject({
+            statusCode: 409,
+            message: expect.stringMatching(/estado actual: Reservado/),
+        });
+        expect(prismaMock.lote.update).not.toHaveBeenCalled();
+    });
+
+    test('#396: los valores esperados no se escriben en el lote', async () => {
+        stubLoteActual();
+        prismaMock.$queryRaw.mockResolvedValue([{ estado: 'DISPONIBLE', precio: '1000.00' }]);
+        prismaMock.lote.update.mockResolvedValue(buildPrismaLote());
+
+        await updatedLote(1, { precio: 1200, precioEsperado: 1000, descripcion: 'x' });
+
+        const data = prismaMock.lote.update.mock.calls[0][0].data;
+        expect(data).toEqual({ precio: 1200, descripcion: 'x' });
+    });
+
+    test.each([
+        [{ estado: 'No Disponible' }, /estadoEsperado/],
+        [{ precio: 1200 }, /precioEsperado/],
+        [{ ocupacion: 'NO_ALQUILADO' }, /alquilerActivoEsperadoId/],
+    ])('cambio comercial sin su valor esperado (%o): 400 sin abrir la transacción', async (payload, campo) => {
+        stubLoteActual();
+        await expect(updatedLote(1, payload)).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(campo) });
+        expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+
     test('rechaza estado Alquilado con 400: ocupación está separada', async () => {
         stubLoteActual();
-        await expect(updatedLote(1, { estado: 'Alquilado' })).rejects.toThrow(
+        await expect(updatedLote(1, { estado: 'Alquilado', estadoEsperado: 'Disponible' })).rejects.toThrow(
             /ALQUILADO ya no es un estado válido/i,
         );
-        await expectStatus(() => updatedLote(1, { estado: 'Alquilado' }), 400);
+        await expectStatus(() => updatedLote(1, { estado: 'Alquilado', estadoEsperado: 'Disponible' }), 400);
         expect(prismaMock.lote.update).not.toHaveBeenCalled();
     });
 
@@ -543,7 +606,7 @@ describe('updatedLote — TECNICO', () => {
     test.each(['ADMINISTRADOR', 'GESTOR'])('%s: el payload mixto sigue aplicándose completo', async (rol) => {
         stubLoteActual();
         prismaMock.lote.update.mockResolvedValue(buildPrismaLote());
-        await updatedLote(1, { subestado: 'Construido', superficie: 520, precio: 200000, descripcion: 'sí' }, rol);
+        await updatedLote(1, { subestado: 'Construido', superficie: 520, precio: 200000, precioEsperado: null, descripcion: 'sí' }, rol);
         const data = prismaMock.lote.update.mock.calls[0][0].data;
         expect(data.subestado).toBe('CONSTRUIDO');
         expect(data.superficie).toBe(520);
@@ -562,10 +625,46 @@ describe('updatedLote — TECNICO', () => {
 });
 
 describe('updatedLote — ocupación / alquiler', () => {
+    test('PR #426: la persona dada de baja después de la validación previa se rechaza con el lote bloqueado (400)', async () => {
+        stubLoteActual();
+        prismaMock.persona.findUnique.mockResolvedValue({ estadoOperativo: 'OPERATIVO' }); // validación previa
+        stubRawEnTransaccion({ estado: 'DISPONIBLE', precio: null }, { estadoOperativo: 'ELIMINADO' });
+
+        await expect(updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20, alquilerActivoEsperadoId: null })).rejects.toMatchObject({
+            statusCode: 400, message: 'No se puede asignar un inquilino inactivo',
+        });
+        expect(prismaMock.alquiler.create).not.toHaveBeenCalled();
+        expect(prismaMock.lote.update).not.toHaveBeenCalled();
+    });
+
+    test('PR #426: la persona borrada después de la validación previa se rechaza con el lote bloqueado (404)', async () => {
+        stubLoteActual();
+        prismaMock.persona.findUnique.mockResolvedValue({ estadoOperativo: 'OPERATIVO' });
+        stubRawEnTransaccion({ estado: 'DISPONIBLE', precio: null }, null);
+
+        await expect(updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20, alquilerActivoEsperadoId: null })).rejects.toMatchObject({
+            statusCode: 404, message: 'Persona inquilino no encontrada',
+        });
+        expect(prismaMock.alquiler.create).not.toHaveBeenCalled();
+    });
+
+    test('PR #426: finalizar el alquiler no relee la persona (solo un alta o cambio de inquilino la asigna)', async () => {
+        stubLoteActual();
+        prismaMock.alquiler.findMany.mockResolvedValue([{ id: 7, inquilinoId: 20 }]);
+        prismaMock.lote.update.mockResolvedValue(buildPrismaLote());
+
+        await updatedLote(1, { ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: 7 });
+
+        const consultas = prismaMock.$queryRaw.mock.calls.map(([sql]) => (sql as TemplateStringsArray).join(''));
+        expect(consultas.some((q) => q.includes('"Persona"'))).toBe(false);
+    });
+
     test('ALQUILADO sobre lote NO_DISPONIBLE lanza 400', async () => {
         stubLoteActual('NO_DISPONIBLE');
+        // El estado se comprueba con el lote bloqueado, después de validar el inquilino.
+        prismaMock.persona.findUnique.mockResolvedValue({ estadoOperativo: 'OPERATIVO' });
         await expectStatus(
-            () => updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20 }),
+            () => updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20, alquilerActivoEsperadoId: null }),
             400,
         );
         expect(prismaMock.alquiler.create).not.toHaveBeenCalled();
@@ -573,15 +672,15 @@ describe('updatedLote — ocupación / alquiler', () => {
 
     test('ALQUILADO sin inquilinoId válido lanza 400', async () => {
         stubLoteActual();
-        await expectStatus(() => updatedLote(1, { ocupacion: 'ALQUILADO' }), 400);
-        await expectStatus(() => updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 0 }), 400);
+        await expectStatus(() => updatedLote(1, { ocupacion: 'ALQUILADO', alquilerActivoEsperadoId: null }), 400);
+        await expectStatus(() => updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 0, alquilerActivoEsperadoId: null }), 400);
     });
 
     test('ALQUILADO con persona inexistente lanza 404', async () => {
         stubLoteActual();
         prismaMock.persona.findUnique.mockResolvedValue(null);
         await expectStatus(
-            () => updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20 }),
+            () => updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20, alquilerActivoEsperadoId: null }),
             404,
         );
     });
@@ -589,11 +688,11 @@ describe('updatedLote — ocupación / alquiler', () => {
     test('ALQUILADO con persona no OPERATIVA lanza 400', async () => {
         stubLoteActual();
         prismaMock.persona.findUnique.mockResolvedValue({ estadoOperativo: 'ELIMINADO' });
-        await expect(updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20 })).rejects.toThrow(
+        await expect(updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20, alquilerActivoEsperadoId: null })).rejects.toThrow(
             /inquilino inactivo/i,
         );
         await expectStatus(
-            () => updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20 }),
+            () => updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20, alquilerActivoEsperadoId: null }),
             400,
         );
     });
@@ -601,27 +700,27 @@ describe('updatedLote — ocupación / alquiler', () => {
     test('ALQUILADO con el mismo inquilino no finaliza ni crea otro alquiler', async () => {
         stubLoteActual();
         prismaMock.persona.findUnique.mockResolvedValue({ estadoOperativo: 'OPERATIVO' });
-        prismaMock.alquiler.findFirst.mockResolvedValue(buildAlquilerActivo({ inquilinoId: 20 }));
+        prismaMock.alquiler.findMany.mockResolvedValue([buildAlquilerActivo({ inquilinoId: 20 })]);
         prismaMock.lote.update.mockResolvedValue(buildPrismaLote());
 
-        await updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20 });
+        await updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20, alquilerActivoEsperadoId: 50 });
 
-        expect(prismaMock.alquiler.update).not.toHaveBeenCalled();
+        expect(prismaMock.alquiler.updateMany).not.toHaveBeenCalled();
         expect(prismaMock.alquiler.create).not.toHaveBeenCalled();
     });
 
     test('ALQUILADO con otro inquilino finaliza el actual y crea uno ACTIVO', async () => {
         stubLoteActual();
         prismaMock.persona.findUnique.mockResolvedValue({ estadoOperativo: 'OPERATIVO' });
-        prismaMock.alquiler.findFirst.mockResolvedValue(buildAlquilerActivo({ inquilinoId: 20 }));
-        prismaMock.alquiler.update.mockResolvedValue({});
+        prismaMock.alquiler.findMany.mockResolvedValue([buildAlquilerActivo({ inquilinoId: 20 })]);
+        prismaMock.alquiler.updateMany.mockResolvedValue({ count: 1 });
         prismaMock.alquiler.create.mockResolvedValue({});
         prismaMock.lote.update.mockResolvedValue(buildPrismaLote());
 
-        await updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 30 });
+        await updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 30, alquilerActivoEsperadoId: 50 });
 
-        expect(prismaMock.alquiler.update).toHaveBeenCalledWith({
-            where: { id: 50 },
+        expect(prismaMock.alquiler.updateMany).toHaveBeenCalledWith({
+            where: { id: { in: [50] }, estado: 'ACTIVO' },
             data: { estado: 'FINALIZADO', fechaFin: expect.any(Date) },
         });
         expect(prismaMock.alquiler.create).toHaveBeenCalledWith({
@@ -637,13 +736,13 @@ describe('updatedLote — ocupación / alquiler', () => {
     test('ALQUILADO sin alquiler previo crea uno ACTIVO', async () => {
         stubLoteActual();
         prismaMock.persona.findUnique.mockResolvedValue({ estadoOperativo: 'OPERATIVO' });
-        prismaMock.alquiler.findFirst.mockResolvedValue(null);
+        prismaMock.alquiler.findMany.mockResolvedValue([]);
         prismaMock.alquiler.create.mockResolvedValue({});
         prismaMock.lote.update.mockResolvedValue(buildPrismaLote());
 
-        await updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20 });
+        await updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 20, alquilerActivoEsperadoId: null });
 
-        expect(prismaMock.alquiler.update).not.toHaveBeenCalled();
+        expect(prismaMock.alquiler.updateMany).not.toHaveBeenCalled();
         expect(prismaMock.alquiler.create).toHaveBeenCalledWith({
             data: expect.objectContaining({
                 loteId: 1,
@@ -656,27 +755,49 @@ describe('updatedLote — ocupación / alquiler', () => {
 
     test('NO_ALQUILADO finaliza el alquiler activo si existe', async () => {
         stubLoteActual();
-        prismaMock.alquiler.findFirst.mockResolvedValue(buildAlquilerActivo());
-        prismaMock.alquiler.update.mockResolvedValue({});
+        prismaMock.alquiler.findMany.mockResolvedValue([buildAlquilerActivo()]);
+        prismaMock.alquiler.updateMany.mockResolvedValue({ count: 1 });
         prismaMock.lote.update.mockResolvedValue(buildPrismaLote());
 
-        await updatedLote(1, { ocupacion: 'NO_ALQUILADO' });
+        await updatedLote(1, { ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: 50 });
 
-        expect(prismaMock.alquiler.update).toHaveBeenCalledWith({
-            where: { id: 50 },
+        expect(prismaMock.alquiler.updateMany).toHaveBeenCalledWith({
+            where: { id: { in: [50] }, estado: 'ACTIVO' },
             data: { estado: 'FINALIZADO', fechaFin: expect.any(Date) },
         });
         expect(prismaMock.alquiler.create).not.toHaveBeenCalled();
     });
 
+    test('datos heredados con dos alquileres activos: 409 sin finalizar ni crear nada (#315)', async () => {
+        stubLoteActual();
+        prismaMock.alquiler.findMany.mockResolvedValue([buildAlquilerActivo({ id: 50 }), buildAlquilerActivo({ id: 51, inquilinoId: 21 })]);
+
+        await expect(updatedLote(1, { ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: 50 })).rejects.toMatchObject({
+            statusCode: 409, message: expect.stringMatching(/más de un alquiler activo/),
+        });
+        expect(prismaMock.alquiler.updateMany).not.toHaveBeenCalled();
+        expect(prismaMock.alquiler.create).not.toHaveBeenCalled();
+        expect(prismaMock.lote.update).not.toHaveBeenCalled();
+    });
+
+    test('alquiler activo esperado null con uno vigente: 409 (no se reemplaza uno creado después)', async () => {
+        stubLoteActual();
+        prismaMock.persona.findUnique.mockResolvedValue({ estadoOperativo: 'OPERATIVO' });
+        prismaMock.alquiler.findMany.mockResolvedValue([buildAlquilerActivo()]);
+
+        await expect(updatedLote(1, { ocupacion: 'ALQUILADO', inquilinoId: 30, alquilerActivoEsperadoId: null }))
+            .rejects.toMatchObject({ statusCode: 409 });
+        expect(prismaMock.alquiler.create).not.toHaveBeenCalled();
+    });
+
     test('NO_ALQUILADO sin alquiler activo no crea ni falla', async () => {
         stubLoteActual();
-        prismaMock.alquiler.findFirst.mockResolvedValue(null);
+        prismaMock.alquiler.findMany.mockResolvedValue([]);
         prismaMock.lote.update.mockResolvedValue(buildPrismaLote());
 
-        await updatedLote(1, { ocupacion: 'NO_ALQUILADO' });
+        await updatedLote(1, { ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: null });
 
-        expect(prismaMock.alquiler.update).not.toHaveBeenCalled();
+        expect(prismaMock.alquiler.updateMany).not.toHaveBeenCalled();
         expect(prismaMock.alquiler.create).not.toHaveBeenCalled();
         expect(prismaMock.lote.update).toHaveBeenCalled();
     });
@@ -688,7 +809,7 @@ describe('updatedLote — NO_DISPONIBLE + effects', () => {
         cancelActives.mockResolvedValue(undefined);
         prismaMock.lote.update.mockResolvedValue(buildPrismaLote({ estado: 'NO_DISPONIBLE' }));
 
-        await updatedLote(1, { estado: 'No Disponible' });
+        await updatedLote(1, { estado: 'No Disponible', estadoEsperado: 'Disponible' });
 
         // #356: lock del lote, cancelaciones y cambio de estado en la misma transacción.
         expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
@@ -704,7 +825,7 @@ describe('updatedLote — NO_DISPONIBLE + effects', () => {
         // La validación previa no la ve; la relectura dentro de la transacción, sí.
         prismaMock.venta.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 12 });
 
-        await expect(updatedLote(1, { estado: 'No Disponible' })).rejects.toMatchObject({ statusCode: 409 });
+        await expect(updatedLote(1, { estado: 'No Disponible', estadoEsperado: 'Vendido' })).rejects.toMatchObject({ statusCode: 409 });
 
         expect(cancelActives).not.toHaveBeenCalled();
         expect(prismaMock.lote.update).not.toHaveBeenCalled();
@@ -714,7 +835,7 @@ describe('updatedLote — NO_DISPONIBLE + effects', () => {
         stubLoteActual('NO_DISPONIBLE');
         prismaMock.lote.update.mockResolvedValue(buildPrismaLote({ estado: 'NO_DISPONIBLE' }));
 
-        await updatedLote(1, { estado: 'No Disponible' });
+        await updatedLote(1, { estado: 'No Disponible', estadoEsperado: 'No Disponible' });
 
         expect(cancelActives).not.toHaveBeenCalled();
         expect(prismaMock.venta.findFirst).not.toHaveBeenCalled();
@@ -726,7 +847,7 @@ describe('updatedLote — NO_DISPONIBLE + effects', () => {
         prismaMock.venta.findFirst.mockResolvedValue({ id: 12 });
 
         await expect(
-            updatedLote(1, { estado: 'No Disponible', ocupacion: 'NO_ALQUILADO' }),
+            updatedLote(1, { estado: 'No Disponible', estadoEsperado: 'Vendido', ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: null }),
         ).rejects.toMatchObject({
             statusCode: 409,
             message: 'El lote tiene una venta en curso; para retirarlo, cancelá primero la venta desde Ventas',
@@ -747,7 +868,7 @@ describe('updatedLote — NO_DISPONIBLE + effects', () => {
         prismaMock.venta.findFirst.mockResolvedValue(null);
         prismaMock.lote.update.mockResolvedValue(buildPrismaLote({ estado: 'NO_DISPONIBLE' }));
 
-        await updatedLote(1, { estado: 'No Disponible' });
+        await updatedLote(1, { estado: 'No Disponible', estadoEsperado: 'Vendido' });
 
         expect(cancelActives).toHaveBeenCalledWith(1, prismaMock);
         expect(prismaMock.lote.update.mock.calls[0][0].data.estado).toBe('NO_DISPONIBLE');
@@ -757,7 +878,7 @@ describe('updatedLote — NO_DISPONIBLE + effects', () => {
         stubLoteActual('VENDIDO');
         prismaMock.lote.update.mockResolvedValue(buildPrismaLote({ estado: 'DISPONIBLE' }));
 
-        await updatedLote(1, { estado: 'Disponible' });
+        await updatedLote(1, { estado: 'Disponible', estadoEsperado: 'Vendido' });
 
         expect(prismaMock.venta.findFirst).not.toHaveBeenCalled();
         expect(prismaMock.lote.update.mock.calls[0][0].data.estado).toBe('DISPONIBLE');
@@ -901,31 +1022,5 @@ describe('deleteLote', () => {
         prismaMock.lote.delete.mockRejectedValue(boom);
 
         await expect(deleteLote(1, 'ADMINISTRADOR')).rejects.toBe(boom);
-    });
-});
-
-describe('updateLoteState', () => {
-    test('mapea DTO español a enum Prisma sobre el id indicado', async () => {
-        prismaMock.lote.update.mockResolvedValue(buildPrismaLote({ estado: 'RESERVADO' }));
-
-        await updateLoteState(10, 'Reservado');
-
-        expect(prismaMock.lote.update).toHaveBeenCalledWith({
-            where: { id: 10 },
-            data: { estado: 'RESERVADO' },
-        });
-    });
-
-    test('con transaction client usa tx.lote.update y no el prisma global', async () => {
-        const tx = { lote: { update: jest.fn().mockResolvedValue(buildPrismaLote({ estado: 'DISPONIBLE' })) } };
-        prismaMock.lote.update.mockResolvedValue(buildPrismaLote({ estado: 'RESERVADO' }));
-
-        await updateLoteState(10, 'Disponible', tx as never);
-
-        expect(tx.lote.update).toHaveBeenCalledWith({
-            where: { id: 10 },
-            data: { estado: 'DISPONIBLE' },
-        });
-        expect(prismaMock.lote.update).not.toHaveBeenCalled();
     });
 });
