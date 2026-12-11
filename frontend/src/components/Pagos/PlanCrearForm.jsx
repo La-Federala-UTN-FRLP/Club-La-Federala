@@ -29,7 +29,7 @@ import "../Cards/Base/cards.css";
 import "../Table/TablaLotes/TablaLotes.css";
 import "../../styles/venta-pagos.css";
 
-/** Motivo de una versión nueva del plan (AI-062): mismo límite que el servidor. */
+/** Motivo de una versión nueva del plan (AI-063): mismo límite que el servidor. */
 export const MOTIVO_MAX = 500;
 
 export const TEXTO_CORRECCION_MONTO =
@@ -80,7 +80,7 @@ export default function PlanCrearForm({
   mode = "crear",
   reemplazoContext = null,
   /**
-   * Corrección de monto (AI-062). Lo fija la página al abrir el formulario: plan y monto esperados no
+   * Corrección de monto (AI-063). Lo fija la página al abrir el formulario: plan y monto esperados no
    * cambian mientras está abierto, aunque la vista se actualice.
    * { planId, nombrePlanActual, version, tipoFinanciacion, cantidadCuotas, moneda, montoActual, sena }
    */
@@ -93,9 +93,9 @@ export default function PlanCrearForm({
 }) {
   const isReemplazo = mode === "reemplazo";
   const isCorreccionMonto = mode === "correccionMonto" && Boolean(correccionMontoContext);
-  /** Reemplazo o corrección de monto: crean una versión nueva con origen y motivo (AI-062). */
+  /** Reemplazo o corrección de monto: crean una versión nueva con origen y motivo (AI-063). */
   const isVersionNueva = isReemplazo || isCorreccionMonto;
-  // R-14 (AI-062): sin pagos registrados en la venta, el reemplazo corrige un plan mal cargado. Con
+  // R-14 (AI-063): sin pagos registrados en la venta, el reemplazo corrige un plan mal cargado. Con
   // pagos (también en versiones anteriores) es una refinanciación y se sigue llamando reemplazo.
   const isCorreccion = isReemplazo && Boolean(reemplazoContext?.esCorreccion);
   const accionReemplazo = isCorreccion ? "Corregir plan" : "Reemplazar plan";

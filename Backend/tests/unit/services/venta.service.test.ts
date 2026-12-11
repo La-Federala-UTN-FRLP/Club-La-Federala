@@ -532,7 +532,7 @@ describe('createVenta', () => {
         await createVenta(baseVentaRequest());
 
         // #394: consumo condicionado al estado validado, a que la reserva siga sin venta y al cliente
-        // validado por VEN-06 (AI-062).
+        // validado por VEN-06 (AI-063).
         expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({
             where: { id: 50, estado: 'ACTIVA', ventaId: null, clienteId: 100 },
             data: expect.objectContaining({ estado: 'ACEPTADA' }),

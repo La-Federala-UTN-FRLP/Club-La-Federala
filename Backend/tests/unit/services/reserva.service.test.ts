@@ -797,7 +797,7 @@ describe('updateReserva', () => {
         expect(txMock.reserva.update).not.toHaveBeenCalled();
     });
 
-    // AI-062: la reserva consumida conserva seña, cliente, fechas y estado. Un cambio efectivo de
+    // AI-063: la reserva consumida conserva seña, cliente, fechas y estado. Un cambio efectivo de
     // cualquiera rechaza la solicitud completa; el mismo valor reenviado no es un cambio.
     test.each([
         ['seña', { sena: 1 }],

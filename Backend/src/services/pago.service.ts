@@ -143,7 +143,7 @@ export async function getPagosContextByVentaId(ventaId: number) {
     observaciones: ph.observaciones,
     createdAt: ph.createdAt,
     createdBy: ph.createdBy,
-    // AI-062: null en versiones anteriores a la trazabilidad (el frontend lo informa como histórico).
+    // AI-063: null en versiones anteriores a la trazabilidad (el frontend lo informa como histórico).
     origen: ph.origen,
     motivo: ph.motivo,
     // Un plan no vigente solo se modifica al cerrarlo (REEMPLAZADO/CANCELADO): es la fecha de ese cierre.
@@ -189,7 +189,7 @@ export async function getPagosContextByVentaId(ventaId: number) {
       Math.abs(planTotal + montoSena - montoVentaNum) <= MONTO_VENTA_RESERVA_TOLERANCIA;
     // Solo un plan inicial (versión 1) pudo armarse sobre el monto bruto: un reemplazo refinancia el
     // saldo real del plan anterior y nunca incluye la seña, aunque su total coincida con el monto de la
-    // venta (por ejemplo, por recargos). Ver AI-062.
+    // venta (por ejemplo, por recargos). Ver AI-063.
     const planLegacyBrutoConSeña =
       planVigente.version === 1 &&
       montoSena > 0 &&
@@ -281,7 +281,7 @@ export async function getPagosContextByVentaId(ventaId: number) {
   // Visión global de la venta: planificado = pagado (incl. seña) + saldo pendiente coherente.
   const montoTotalPlanificadoResumen = roundMoney2(montoTotalPagado + saldoPendienteTotal);
 
-  // Importe que refinanciaría un reemplazo, con la misma fórmula que valida el servidor (AI-062). En
+  // Importe que refinanciaría un reemplazo, con la misma fórmula que valida el servidor (AI-063). En
   // un plan heredado con la seña incluida puede diferir de `resumen.saldoPendienteTotal`: el frontend
   // no ofrece el reemplazo en ese caso, porque cuál de los dos es correcto depende de #315.
   const saldoReemplazo = planVigente ? await calcularSaldoPendienteRealPlan(planVigente.id, prisma) : null;
@@ -530,7 +530,7 @@ export async function createPlanPagoInicial(
         descripcion: payload.descripcion ?? null,
         observaciones: payload.observaciones ?? null,
         createdBy,
-        // AI-062: la alta inicial la marca el servidor; no lleva motivo.
+        // AI-063: la alta inicial la marca el servidor; no lleva motivo.
         origen: 'INICIAL',
       },
     });
@@ -610,7 +610,7 @@ async function releerCuotaDelPlanVigente(
     throw error;
   }
   assertVentaAdmitePagos(venta);
-  // M3 (AI-062): sin una base de financiación coherente no se registran pagos ni recargos.
+  // M3 (AI-063): sin una base de financiación coherente no se registran pagos ni recargos.
   await assertFinanciacionSinRevision(tx, ventaId, venta.monto);
 
   const plan = await tx.planPago.findFirst({

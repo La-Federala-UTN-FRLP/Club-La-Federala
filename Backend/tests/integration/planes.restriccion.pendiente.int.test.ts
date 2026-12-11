@@ -127,7 +127,7 @@ describe('restricción candidata: un plan vigente por venta (#399)', () => {
             planVigenteEsperadoId, origen, motivo: 'Prueba con el índice aplicado',
         } as any);
 
-        // R-14 (AI-062): corrección de un plan sin pagos.
+        // R-14 (AI-063): corrección de un plan sin pagos.
         const corregido = await reemplazo(plan.id, [500, 500], 'CORRECCION');
         expect(corregido.versionNueva).toBe(2);
         await registrarPagoEnVenta(ventaId, { cuotaId: corregido.cuotas[0].id, fechaPago: new Date().toISOString(), monto: 400, medioPago: 'EFECTIVO' });

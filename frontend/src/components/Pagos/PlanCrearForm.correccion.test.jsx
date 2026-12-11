@@ -1,4 +1,4 @@
-// R-14 (AI-062): el formulario de reemplazo se usa también para corregir un plan sin pagos. Se prueba
+// R-14 (AI-063): el formulario de reemplazo se usa también para corregir un plan sin pagos. Se prueba
 // el componente real: qué ve el operador y qué envía al backend.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
@@ -105,7 +105,7 @@ describe("PlanCrearForm — corrección de un plan sin pagos", () => {
   });
 });
 
-// AI-062 (M1): cada versión nueva registra su origen y un motivo.
+// AI-063 (M1): cada versión nueva registra su origen y un motivo.
 describe("PlanCrearForm — origen y motivo de la nueva versión", () => {
   it("sin motivo no envía nada y explica que es obligatorio", async () => {
     const user = userEvent.setup();

@@ -35,7 +35,7 @@ describe("construirPayloadReemplazo", () => {
   });
 });
 
-describe("construirPayloadCorreccionMonto (AI-062)", () => {
+describe("construirPayloadCorreccionMonto (AI-063)", () => {
   it("envía el monto y el plan que el operador veía, el monto nuevo y el motivo, sin origen ni capital", () => {
     const payload = construirPayloadCorreccionMonto(
       base,

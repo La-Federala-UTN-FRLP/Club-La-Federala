@@ -117,7 +117,7 @@ describe("VentaPagosPage — datos al día después de cerrar un formulario", ()
   });
 });
 
-// AI-062: el reemplazo se arma sobre el saldo que valida el servidor (planificacion.saldoReemplazo) y
+// AI-063: el reemplazo se arma sobre el saldo que valida el servidor (planificacion.saldoReemplazo) y
 // se bloquea cuando el servidor informa que la base de la financiación requiere revisión.
 describe("VentaPagosPage — corrección y reemplazo del plan", () => {
   /** Plan inicial cargado sobre el monto total (10.000) con una seña de 1.000 aparte y 2.000 pagados. */
@@ -225,7 +225,7 @@ describe("VentaPagosPage — corrección y reemplazo del plan", () => {
     expect(aviso).toHaveTextContent("Los saldos no están confirmados");
     expect(aviso).toHaveTextContent("La consulta y el historial siguen disponibles.");
     expect(screen.queryByRole("button", { name: /Reemplazar plan|Corregir plan|Corregir monto/ })).not.toBeInTheDocument();
-    // M3 (AI-062): el servidor rechaza pagos y recargos; la pantalla no los ofrece.
+    // M3 (AI-063): el servidor rechaza pagos y recargos; la pantalla no los ofrece.
     expect(screen.queryByRole("button", { name: "Registrar pago" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Aplicar recargo" })).not.toBeInTheDocument();
     expect(screen.getByText("Financiación en revisión: no se pueden registrar pagos ni recargos.")).toBeInTheDocument();
@@ -274,7 +274,7 @@ describe("VentaPagosPage — corrección y reemplazo del plan", () => {
   });
 });
 
-// AI-062 (M2): la corrección de monto se ofrece solo si el servidor la habilita y se abre con los datos
+// AI-063 (M2): la corrección de monto se ofrece solo si el servidor la habilita y se abre con los datos
 // que el operador estaba viendo.
 describe("VentaPagosPage — corrección del monto de la venta", () => {
   const habilitada = {
@@ -323,7 +323,7 @@ describe("VentaPagosPage — corrección del monto de la venta", () => {
   });
 });
 
-// AI-062: cada versión muestra su origen, motivo, importe y vigencia; las versiones previas a la
+// AI-063: cada versión muestra su origen, motivo, importe y vigencia; las versiones previas a la
 // trazabilidad lo dicen en lugar de inventar un motivo.
 describe("VentaPagosPage — historial de versiones del plan", () => {
   it("una versión creada por corrección de monto muestra origen, motivo y el detalle de la corrección", async () => {

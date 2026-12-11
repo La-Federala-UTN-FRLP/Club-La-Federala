@@ -580,7 +580,7 @@ paths:
         respetan las transiciones del lifecycle (400/409) y se confirman contra el estado vigente: si
         otra operación cambió la reserva mientras tanto (expiración, aceptación, una venta), responde
         409 sin tocar el lote. Una reserva consumida por una venta no cambia de estado (400) y no
-        cuenta como vigente. Tampoco cambia su seña, cliente, fecha de reserva ni plazo (AI-062): un
+        cuenta como vigente. Tampoco cambia su seña, cliente, fecha de reserva ni plazo (AI-063): un
         cambio efectivo de cualquiera responde 409 sin aplicar ningún campo del request; reenviar el
         mismo valor no es un cambio y el número de reserva sigue siendo editable. Se decide con el lote
         bloqueado, así que una venta que consume la reserva y una edición concurrente no se pisan (la
@@ -1095,12 +1095,12 @@ paths:
         plan, pero con un pago registrado después) se rechaza porque la suma de las cuotas ya no
         coincide con el saldo real recalculado por el servidor (409, sin escrituras). Esa comparación
         tolera hasta 0,01 por redondeo (#401). También corrige un plan vigente sin pagos (R-14,
-        AI-062): el saldo incluye los recargos aplicados, que no se pueden perdonar con la corrección.
+        AI-063): el saldo incluye los recargos aplicados, que no se pueden perdonar con la corrección.
         Si el plan inicial (versión 1) no cierra con monto de la venta − seña de la reserva consumida,
         el saldo a refinanciar no es determinable y responde 409 sin escrituras
         (`planificacion.requiereRevision`). El responsable (`createdBy`) es el usuario autenticado.
         El estado de cobro resultante considera todos los pagos de la venta y el saldo del plan nuevo.
-        Trazabilidad (AI-062): `origen` (CORRECCION o REFINANCIACION) y `motivo` son obligatorios; un
+        Trazabilidad (AI-063): `origen` (CORRECCION o REFINANCIACION) y `motivo` son obligatorios; un
         cliente que no los envía recibe 400 sin escrituras. Con pagos registrados en la venta (en
         cualquier versión) solo se admite REFINANCIACION (409). INICIAL y CORRECCION_MONTO no se
         aceptan: los asignan el alta y la corrección de monto. La etiqueta no cambia el importe.
@@ -1141,7 +1141,7 @@ paths:
       description: >-
         Solo para una venta INICIADA, operativa, con plan vigente, sin pagos registrados, sin recargos
         en ninguna versión del plan, sin boleto ni escritura cargados y con la financiación coherente
-        (AI-062, RN-008). En una transacción con la venta bloqueada: actualiza el monto, cierra el plan
+        (AI-063, RN-008). En una transacción con la venta bloqueada: actualiza el monto, cierra el plan
         vigente (REEMPLAZADO) y crea la versión siguiente (origen CORRECCION_MONTO) cuyo total es el
         capital nuevo (monto nuevo − seña de la reserva consumida), y registra la corrección
         (`CorreccionMontoVenta`). La moneda es la del plan vigente. `montoEsperado` y
@@ -3547,7 +3547,7 @@ components:
     OrigenPlanPago:
       type: string
       enum: [INICIAL, CORRECCION, REFINANCIACION, CORRECCION_MONTO]
-      description: Por qué existe la versión del plan (AI-062). null en versiones anteriores a la trazabilidad.
+      description: Por qué existe la versión del plan (AI-063). null en versiones anteriores a la trazabilidad.
     MotivoVersionPlan:
       type: string
       minLength: 1
@@ -3772,7 +3772,7 @@ components:
                 true si el plan inicial (versión 1) no coincide con monto de la venta − seña de la
                 reserva consumida, si una corrección de monto registrada no encadena con sus planes o
                 con el monto actual, o si una versión que no es corrección de monto no financia el
-                saldo de la anterior (Σ exigible − Σ pagos de esa versión) (#315, AI-062). Pago,
+                saldo de la anterior (Σ exigible − Σ pagos de esa versión) (#315, AI-063). Pago,
                 recargo, reemplazo y corrección de monto responden 409 sin escrituras; la consulta no
                 se restringe.
             causaRevision:

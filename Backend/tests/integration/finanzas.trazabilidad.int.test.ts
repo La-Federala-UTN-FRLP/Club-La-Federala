@@ -1,5 +1,5 @@
 // Trazabilidad de versiones del plan, corrección de monto y financiaciones que requieren revisión
-// (D3.2A, AI-062: M1, M2 y M3). PostgreSQL real, migraciones completas y services reales. Importes a
+// (D3.2A, AI-063: M1, M2 y M3). PostgreSQL real, migraciones completas y services reales. Importes a
 // escala 1:1000, como en finanzas.coherencia.int.test.ts.
 //
 // - Casos A–L: criterios de aceptación de la corrección de cuotas, la refinanciación y la corrección
@@ -510,7 +510,7 @@ describe('Base de la financiación con correcciones de monto (sección 9)', () =
 
         const senaEditada = await ventaConPlan();
         await corregirMontoVenta(senaEditada.ventaId, correccionMonto(10000, 11000, senaEditada.planId, ['10000.00']));
-        // Antes de AI-062 la seña de una reserva consumida se podía editar; hoy updateReserva lo rechaza.
+        // Antes de AI-063 la seña de una reserva consumida se podía editar; hoy updateReserva lo rechaza.
         await prisma.reserva.update({ where: { id: senaEditada.reservaId }, data: { sena: D(1500) } });
         expect(await base(senaEditada.ventaId)).toEqual({ coherente: false, causa: 'PLAN_INICIAL_NO_COINCIDE' });
     });
@@ -593,8 +593,8 @@ describe('Conservación del saldo entre versiones (cierre de D3.2A, punto 4)', (
     });
 });
 
-// Detección de solo lectura para #315 (AI-062), con las correcciones de monto como evidencia. Mismo
-// texto que AI-062 ("Limitaciones"). No concilia ni modifica nada.
+// Detección de solo lectura para #315 (AI-063), con las correcciones de monto como evidencia. Mismo
+// texto que AI-063 ("Limitaciones"). No concilia ni modifica nada.
 const DETECCION_PLAN_INICIAL_SIN_CIERRE = Prisma.sql`
     SELECT v."id" AS "ventaId", p."id" AS "planId"
     FROM "PlanPago" p
@@ -671,7 +671,7 @@ describe('#315 — detección con correcciones de monto', () => {
     });
 });
 
-describe('Barreras de la base (migración 20261211120000)', () => {
+describe('Barreras de la base (migración 20261211130000)', () => {
     const plan = (ventaId: number, version: number, extra: Record<string, unknown> = {}) => prisma.planPago.create({
         data: {
             ventaId, nombre: `v${version}`, estadoPlan: 'REEMPLAZADO', esVigente: false, tipoFinanciacion: 'CONTADO', moneda: 'ARS',

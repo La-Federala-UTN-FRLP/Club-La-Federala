@@ -1,4 +1,4 @@
-// AI-062 (M2, sección 12): la corrección de monto reutiliza el RBAC del reemplazo de plan
+// AI-063 (M2, sección 12): la corrección de monto reutiliza el RBAC del reemplazo de plan
 // (ADMINISTRADOR y GESTOR) y toma el responsable del token, nunca del cuerpo.
 jest.mock('../../../src/services/pago.service', () => ({
     corregirMontoVenta: jest.fn(),

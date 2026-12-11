@@ -8,7 +8,7 @@
  * @param {object[]} cuotas - cronograma ya normalizado para la API
  * @param {number} planVigenteEsperadoId - id del plan vigente mostrado al abrir el formulario
  * @param {(fecha: string) => string} aIso - convierte la fecha del input a ISO
- * @param {{ origen: "CORRECCION" | "REFINANCIACION", motivo: string }} trazabilidad - AI-062
+ * @param {{ origen: "CORRECCION" | "REFINANCIACION", motivo: string }} trazabilidad - AI-063
  */
 export function construirPayloadReemplazo(data, cuotas, planVigenteEsperadoId, aIso, trazabilidad) {
   const payload = {
@@ -34,7 +34,7 @@ export function construirPayloadReemplazo(data, cuotas, planVigenteEsperadoId, a
 }
 
 /**
- * Corrección de monto (AI-062). `montoEsperado` y `planVigenteEsperadoId` son los que el operador
+ * Corrección de monto (AI-063). `montoEsperado` y `planVigenteEsperadoId` son los que el operador
  * estaba viendo al abrir el formulario (se fijan al abrirlo); el servidor calcula el capital.
  * @param {object} data - valores del formulario
  * @param {object[]} cuotas - cronograma ya normalizado para la API

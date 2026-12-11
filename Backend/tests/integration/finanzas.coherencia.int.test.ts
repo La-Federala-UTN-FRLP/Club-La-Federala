@@ -1,7 +1,7 @@
 // Coherencia financiera (D3.2A: #400, R-14, R-08, #315). PostgreSQL real y services reales.
-// Los casos A–G de AI-062 usan importes a escala 1:1000 ($10.000.000 → 10000).
+// Los casos A–G de AI-063 usan importes a escala 1:1000 ($10.000.000 → 10000).
 //
-// Conceptos que se comparan (ver AI-062):
+// Conceptos que se comparan (ver AI-063):
 // - saldo del plan vigente: Σ saldoPendiente de sus cuotas (incluye recargos, descuenta los pagos imputados a él);
 // - saldo que refinancia un reemplazo: Σ exigible − Σ pagos del plan vigente (pagoPlanReemplazo.service);
 // - monto planificado del resumen: Σ pagos registrados + seña de la reserva consumida + saldo pendiente.
@@ -91,7 +91,7 @@ const pagar = (ventaId: number, cuotaId: number, monto: number) =>
     registrarPagoEnVenta(ventaId, { cuotaId, fechaPago: new Date().toISOString(), monto, medioPago: 'EFECTIVO' });
 
 /**
- * Pago registrado antes de M3 (AI-062) sobre una financiación que hoy requiere revisión: el service ya
+ * Pago registrado antes de M3 (AI-063) sobre una financiación que hoy requiere revisión: el service ya
  * no lo admite, así que se escribe como quedó en la base (pago + cuota actualizada).
  */
 async function pagoHistorico(ventaId: number, cuotaId: number, monto: number) {
@@ -398,7 +398,7 @@ describe('saldo mostrado y saldo que refinancia el reemplazo (R-08)', () => {
     });
 });
 
-// Detección de solo lectura para #315 (AI-062). No concilia ni modifica nada: lista los casos para
+// Detección de solo lectura para #315 (AI-063). No concilia ni modifica nada: lista los casos para
 // revisarlos uno por uno.
 const DETECCION_PLAN_INICIAL_CON_SENA = Prisma.sql`
     SELECT v."id" AS "ventaId", p."id" AS "planId"
@@ -434,7 +434,7 @@ describe('#315 — detección de planes iniciales que no cierran con venta − s
 
         const heredado = await ventaDesdeReserva('10000.00', 1000);
         const planHeredado = await planHeredadoConSena(heredado.ventaId, ['10000.00']);
-        // También si el plan heredado ya se reemplazó (antes de AI-062 el reemplazo no lo impedía).
+        // También si el plan heredado ya se reemplazó (antes de AI-063 el reemplazo no lo impedía).
         const reemplazado = await ventaDesdeReserva('10000.00', 1000);
         const planReemplazado = await planHeredadoConSena(reemplazado.ventaId, ['10000.00']);
         await prisma.planPago.update({ where: { id: planReemplazado.id }, data: { esVigente: false, estadoPlan: 'REEMPLAZADO' } });
@@ -446,7 +446,7 @@ describe('#315 — detección de planes iniciales que no cierran con venta − s
             },
         });
 
-        // Antes de AI-062 la seña de una reserva consumida se podía editar después del plan (R-08). Hoy
+        // Antes de AI-063 la seña de una reserva consumida se podía editar después del plan (R-08). Hoy
         // `updateReserva` lo rechaza: el dato heredado se construye directamente.
         const senaEditada = await ventaDesdeReserva('10000.00', 1000);
         const planSenaEditada = await createPlanPagoInicial(senaEditada.ventaId, planInicial(['9000.00']));
@@ -474,7 +474,7 @@ describe('#315 — detección de planes iniciales que no cierran con venta − s
     });
 });
 
-describe('Caso F — reserva consumida: condiciones protegidas (AI-062, R-02)', () => {
+describe('Caso F — reserva consumida: condiciones protegidas (AI-063, R-02)', () => {
     async function ventaConPlan() {
         const datos = await ventaDesdeReserva('10000.00', 1000);
         const plan = await createPlanPagoInicial(datos.ventaId, planInicial(['4500.00', '4500.00']));

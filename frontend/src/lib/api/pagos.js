@@ -52,7 +52,7 @@ export async function createPlanPagoInicial(ventaId, payload) {
 
 /**
  * Reemplaza el plan vigente por una versión nueva sobre el saldo pendiente real (corrección o
- * refinanciación, con motivo: AI-062).
+ * refinanciación, con motivo: AI-063).
  * @param {number} ventaId
  * @param {object} payload - Mismo cuerpo que creación salvo montoTotalPlanificado (el servidor usa el saldo real), más origen y motivo.
  */
@@ -76,7 +76,7 @@ export async function reemplazarPlanPago(ventaId, payload) {
 
 /**
  * Corrige el monto de una venta INICIADA sin pagos ni recargos y genera una nueva versión del plan
- * (AI-062). El servidor decide con la venta bloqueada; si el monto o el plan esperados cambiaron, 409.
+ * (AI-063). El servidor decide con la venta bloqueada; si el monto o el plan esperados cambiaron, 409.
  * @param {number} ventaId
  * @param {object} payload - { montoEsperado, montoNuevo, planVigenteEsperadoId, motivo, nombre, tipoFinanciacion, cantidadCuotas, fechaInicio, cuotas, montoAnticipo?, observaciones?, descripcion? }
  */

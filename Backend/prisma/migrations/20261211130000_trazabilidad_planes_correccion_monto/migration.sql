@@ -1,4 +1,4 @@
--- Trazabilidad de las versiones del plan de pagos y corrección del monto de venta (AI-062, RN-008).
+-- Trazabilidad de las versiones del plan de pagos y corrección del monto de venta (AI-063, RN-008).
 --
 -- Migración aditiva: un enum, dos columnas nullable en "PlanPago" y una tabla nueva. No modifica ni
 -- borra datos existentes, salvo marcar como INICIAL la versión 1 de cada venta (ver más abajo).

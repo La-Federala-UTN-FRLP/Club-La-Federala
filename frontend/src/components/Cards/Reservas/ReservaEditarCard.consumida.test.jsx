@@ -1,4 +1,4 @@
-// AI-062 / R-02: una reserva consumida por una venta conserva seña, cliente, fechas y estado. Se
+// AI-063 / R-02: una reserva consumida por una venta conserva seña, cliente, fechas y estado. Se
 // prueba el editor real: qué campos quedan en solo lectura y qué payload envía.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";

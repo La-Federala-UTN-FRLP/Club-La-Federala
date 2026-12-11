@@ -30,7 +30,7 @@ export type PagoUserContext = {
 };
 
 /**
- * Estado de cobro que calculan el pago, el recargo y el reemplazo (RN-008, AI-062). El saldo es el
+ * Estado de cobro que calculan el pago, el recargo y el reemplazo (RN-008, AI-063). El saldo es el
  * del plan vigente; el importe pagado es Σ de todos los pagos registrados de la venta, también los
  * imputados a planes reemplazados. Antes, pago y recargo contaban solo los pagos del plan vigente:
  * un recargo sobre un plan nuevo sin pagos dejaba en PENDIENTE una venta con pagos anteriores. Los
@@ -49,7 +49,7 @@ export async function calcularEstadoCobroVenta(
 export const MENSAJE_FINANCIACION_REQUIERE_REVISION =
   'La financiación de esta venta requiere revisión: sus planes de pago no coinciden con el monto de la venta menos la seña de la reserva, con sus correcciones de monto registradas o con el saldo refinanciado de la versión anterior, así que no se puede determinar con seguridad la deuda. No se hicieron cambios.';
 
-/** Por qué una financiación requiere revisión (#315, AI-062). */
+/** Por qué una financiación requiere revisión (#315, AI-063). */
 export type CausaRevisionFinanciacion =
   | 'PLAN_INICIAL_NO_COINCIDE'
   | 'CORRECCION_MONTO_INCONSISTENTE'
@@ -68,7 +68,7 @@ const igualMonto = (a: Decimal.Value, b: Decimal.Value) =>
   new Decimal(a).minus(new Decimal(b)).abs().lte(MONTO_VENTA_RESERVA_TOLERANCIA);
 
 /**
- * Coherencia de la base de la financiación (AI-062, #315). Regla única: la usan el contexto de pagos,
+ * Coherencia de la base de la financiación (AI-063, #315). Regla única: la usan el contexto de pagos,
  * el pago, el recargo, el reemplazo y la corrección de monto, siempre con el monto leído con la venta
  * bloqueada cuando decide una escritura.
  *
@@ -161,7 +161,7 @@ export async function evaluarBaseFinanciacion(
 }
 
 /**
- * M3 (AI-062): con la financiación en revisión no se registran pagos ni recargos, no se reemplaza el
+ * M3 (AI-063): con la financiación en revisión no se registran pagos ni recargos, no se reemplaza el
  * plan y no se corrige el monto. 409 sin escrituras; la consulta sigue disponible. No cancela la venta
  * ni cambia su estado de cobro. Se llama con la venta bloqueada y el monto leído bajo ese lock.
  */

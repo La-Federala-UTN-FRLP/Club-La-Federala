@@ -51,7 +51,7 @@ async function crearVenta(d: DatosVenta) {
                 montoFinanciado: d.monto,
                 fechaInicio: new Date(d.fechaVenta),
                 version,
-                // AI-062: toda versión nueva registra su origen (la versión 1 la marca la base).
+                // AI-063: toda versión nueva registra su origen (la versión 1 la marca la base).
                 ...(version > 1 ? { origen: 'REFINANCIACION' as const, motivo: 'Refinanciación (prueba)' } : {}),
             },
         });

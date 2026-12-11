@@ -89,7 +89,7 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
         if (r) {
             if (!v.compradores.some((c) => c.id === r.clienteId)) falla(`${v.numero}: el cliente de la reserva no es comprador`);
             if (r.inmobiliariaId !== v.inmobiliariaId) falla(`${v.numero}: inmobiliaria distinta de la reserva`);
-            // Una corrección de monto (AI-062) deja la oferta como antecedente: la primera parte de ella.
+            // Una corrección de monto (AI-063) deja la oferta como antecedente: la primera parte de ella.
             const montoOriginal = v.correccionesMonto.length ? n(v.correccionesMonto[0].montoAnterior) : n(v.monto);
             if (!casi(montoOriginal, montoVentaEsperadoDesdeReserva({ ...r, estado: 'ACEPTADA' }))) falla(`${v.numero}: monto ≠ oferta aceptada`);
             const ultima = v.correccionesMonto[v.correccionesMonto.length - 1];

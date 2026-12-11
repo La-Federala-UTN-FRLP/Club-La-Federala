@@ -76,7 +76,7 @@ export type DatosNuevaVersion = z.infer<typeof createPlanPagoSchema>;
 
 /**
  * Cierra el plan vigente (REEMPLAZADO) y crea la versión siguiente con sus cuotas, su origen y su
- * motivo (AI-062). Solo se llama dentro de una transacción con la venta bloqueada, después de validar
+ * motivo (AI-063). Solo se llama dentro de una transacción con la venta bloqueada, después de validar
  * el cronograma contra el importe que corresponda (saldo real o capital corregido). No toca pagos,
  * recargos ni cuotas del plan anterior: quedan como historial.
  */
@@ -185,13 +185,13 @@ export function respuestaPlanNuevo(planNuevo: any) {
  * Reemplaza el plan vigente: cierra el plan actual (REEMPLAZADO), crea versión+1 con el cronograma
  * validado contra el saldo pendiente real (Σ exigible − Σ pagos del plan, recargos incluidos).
  *
- * R-14 (aprobado, AI-062): también sin pagos en el plan vigente. Es la forma de corregir un plan mal
+ * R-14 (aprobado, AI-063): también sin pagos en el plan vigente. Es la forma de corregir un plan mal
  * cargado: el plan original queda como historial (REEMPLAZADO, con cuotas, vencimientos y recargos) y
  * el nuevo refinancia el mismo saldo; los recargos no se pierden porque forman parte del exigible.
  * No hay edición ni borrado de planes. Se rechaza si la base de la financiación no es coherente
  * (`evaluarBaseFinanciacion`): el saldo a refinanciar no puede determinarse con seguridad.
  *
- * Origen y motivo (AI-062): el operador elige CORRECCION o REFINANCIACION e indica el motivo. Con
+ * Origen y motivo (AI-063): el operador elige CORRECCION o REFINANCIACION e indica el motivo. Con
  * pagos registrados en la venta (en cualquier versión) solo REFINANCIACION; se decide bajo el lock.
  * La etiqueta no cambia el importe: ambas refinancian el mismo saldo real.
  *

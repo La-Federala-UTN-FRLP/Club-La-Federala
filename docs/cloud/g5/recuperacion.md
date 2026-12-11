@@ -183,7 +183,7 @@ git diff --name-only --diff-filter=A <commit-destino> <commit-desplegado> -- 'Ba
 
 - Si no hay migraciones nuevas, el rollback es compatible con el esquema.
 - Si las hay, revisar que sean aditivas y que el código anterior las tolere. El detector de `check-migrations.sh` ayuda, pero no demuestra compatibilidad.
-- `20261211120000_trazabilidad_planes_correccion_monto` (AI-063): una imagen anterior funciona sobre el esquema, pero no puede reemplazar planes (el trigger lo impide) ni aplica las reglas de D3.2A. No desactivar el trigger ni los CHECKs ni borrar columnas, tablas o correcciones para habilitarla. Estrategia y restricciones: AI-063, "Comprobaciones de cierre", punto 2.
+- `20261211130000_trazabilidad_planes_correccion_monto` (AI-063): una imagen anterior funciona sobre el esquema, pero no puede reemplazar planes (el trigger lo impide) ni aplica las reglas de D3.2A. No desactivar el trigger ni los CHECKs ni borrar columnas, tablas o correcciones para habilitarla. Estrategia y restricciones: AI-063, "Comprobaciones de cierre", punto 2.
 - Hoy no hay migraciones entre los commits de las imágenes anteriores (`6db0d42`, `b671914`, `a1f458e`) y `0228d6a`.
 
 ### 9. Recuperar la coherencia entre PostgreSQL, Cloud Storage y las referencias

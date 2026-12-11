@@ -77,7 +77,7 @@ export default function ReservaEditarCard({
   const [showSuccess, setShowSuccess] = useState(false);
   const [numeroBackendError, setNumeroBackendError] = useState(null);
   const [generalError, setGeneralError] = useState(null);
-  // R-02 / AI-062: una reserva consumida por una venta conserva seña, cliente, fechas y estado como
+  // R-02 / AI-063: una reserva consumida por una venta conserva seña, cliente, fechas y estado como
   // historial de esa venta. El backend rechaza cambiarlos (409); acá se muestran como solo lectura.
   const consumida = esReservaConsumida(detalle);
 

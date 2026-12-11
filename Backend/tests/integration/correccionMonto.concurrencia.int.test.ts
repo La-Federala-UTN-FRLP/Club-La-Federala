@@ -1,4 +1,4 @@
-// Concurrencia de la corrección de monto (AI-062, M2). PostgreSQL real y services reales, sin sleeps:
+// Concurrencia de la corrección de monto (AI-063, M2). PostgreSQL real y services reales, sin sleeps:
 // una transacción retiene el lock de la venta, las dos operaciones quedan esperando
 // (esperarBloqueados) y al liberarlo confirman en orden de llegada. Cada escenario se prueba en los
 // dos órdenes.
@@ -253,7 +253,7 @@ describe('corrección de monto concurrente (índice de plan vigente único aplic
     });
 });
 
-// Punto 3 de las comprobaciones de cierre (AI-062): el boleto o la escritura quedan operativos cuando se
+// Punto 3 de las comprobaciones de cierre (AI-063): el boleto o la escritura quedan operativos cuando se
 // registra la fila de `archivos` (alta o restauración), no cuando se sube el objeto al storage. Ese
 // registro toma el lock de la venta, así que la corrección de monto y el documento confirman en el
 // orden del lock: la corrección que llega después ve el documento y se rechaza, y un documento que

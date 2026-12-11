@@ -1,4 +1,4 @@
-// Concurrencia de las correcciones de D3.2A (AI-062). PostgreSQL real y services reales, sin sleeps:
+// Concurrencia de las correcciones de D3.2A (AI-063). PostgreSQL real y services reales, sin sleeps:
 // una transacción retiene el lock de la venta o del lote, las operaciones quedan esperando
 // (esperarBloqueados) y al liberarlo continúan en orden de llegada.
 //
@@ -129,7 +129,7 @@ describe('R-14 — corrección de un plan sin pagos, concurrente con otras opera
             expect(p.map((x) => [x.version, x.esVigente])).toEqual([[1, false], [2, true]]);
             expect(p[0].cuotas.every((c) => c.montoPagado.isZero())).toBe(true);
         } else {
-            // AI-062: la regla de origen se decide con el lock tomado, antes de comparar el saldo.
+            // AI-063: la regla de origen se decide con el lock tomado, antes de comparar el saldo.
             expect(r2).toMatchObject({ ok: false, error: { statusCode: 409, message: MENSAJE_CORRECCION_CON_PAGOS } });
             expect(pagos.map((x) => [x.planPagoId, x.monto.toFixed(2)])).toEqual([[planId, '500.00']]);
             expect(p.map((x) => [x.version, x.esVigente])).toEqual([[1, true]]);
@@ -203,7 +203,7 @@ describe('R-14 — corrección de un plan sin pagos, concurrente con otras opera
     });
 });
 
-describe('AI-062 — edición de una reserva concurrente con su consumo', () => {
+describe('AI-063 — edición de una reserva concurrente con su consumo', () => {
     async function reservaActiva() {
         const lote = await crearLote();
         await prisma.lote.update({ where: { id: lote.id }, data: { precio: D('10000') } });

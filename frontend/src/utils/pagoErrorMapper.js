@@ -33,7 +33,7 @@ export function mapPagoBackendError(error, options = {}) {
 
 const HINT_ACTUALIZAR = " Cerrá este formulario o actualizá la página y volvé a intentar.";
 
-// AI-062 (M3): con la base de la financiación en revisión el servidor rechaza pagos, recargos,
+// AI-063 (M3): con la base de la financiación en revisión el servidor rechaza pagos, recargos,
 // reemplazos y correcciones de monto sin escribir nada. Mensaje del backend actual y del anterior.
 const MENSAJES_BACKEND_REVISION = [
   "La financiación de esta venta requiere revisión: sus planes de pago no coinciden con el monto de la venta menos la seña de la reserva, con sus correcciones de monto registradas o con el saldo refinanciado de la versión anterior, así que no se puede determinar con seguridad la deuda. No se hicieron cambios.",
@@ -159,7 +159,7 @@ function mapReemplazarPlanConflictMessage(raw) {
     // lo devuelve una versión anterior del backend; no se promete la edición que esa versión anunciaba.
     "El reemplazo de plan solo aplica cuando ya existen pagos registrados sobre el plan vigente; hasta entonces puede editarse el plan directamente":
       "Esta versión del servidor todavía no permite corregir un plan sin pagos registrados. No se hicieron cambios.",
-    // AI-062: con pagos registrados la versión nueva solo puede ser una refinanciación.
+    // AI-063: con pagos registrados la versión nueva solo puede ser una refinanciación.
     'La venta tiene pagos registrados: la nueva versión del plan es una refinanciación del saldo, no una corrección. Elegí "Refinanciación" e indicá el motivo. No se hicieron cambios.':
       'La venta ya tiene pagos registrados: la nueva versión es una refinanciación. Elegí "Refinanciación" e indicá el motivo. No se hicieron cambios.',
     "No se permite cambiar la moneda al reemplazar el plan":
@@ -210,7 +210,7 @@ export function mapReemplazarPlanPagoError(error) {
   return base;
 }
 
-/** Mensajes de la corrección de monto (AI-062) → texto para el operador. Sin reintentos automáticos. */
+/** Mensajes de la corrección de monto (AI-063) → texto para el operador. Sin reintentos automáticos. */
 function mapCorregirMontoConflictMessage(raw) {
   const msg = String(raw || "").trim();
   if (esRevision(msg)) return MENSAJE_FINANCIACION_REVISION_UI;

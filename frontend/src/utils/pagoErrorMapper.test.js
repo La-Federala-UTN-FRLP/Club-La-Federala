@@ -75,7 +75,7 @@ describe("#400 / R-14 — corrección y reemplazo de planes", () => {
     expect(r.generalMessage).not.toMatch(/editar/i);
   });
 
-  it("financiación que requiere revisión (AI-062): explica que no hubo cambios y qué falta", () => {
+  it("financiación que requiere revisión (AI-063): explica que no hubo cambios y qué falta", () => {
     const r = mapReemplazarPlanPagoError(conflicto(
       "La financiación de esta venta requiere revisión: el plan inicial no coincide con el monto de la venta menos la seña de la reserva, así que no se puede determinar con seguridad el saldo a refinanciar. No se hicieron cambios."
     ));
@@ -85,8 +85,8 @@ describe("#400 / R-14 — corrección y reemplazo de planes", () => {
   });
 });
 
-// AI-062 (M3): el mismo rechazo del servidor se explica igual en las cuatro operaciones bloqueadas.
-describe("AI-062 — financiación en revisión, origen y corrección de monto", () => {
+// AI-063 (M3): el mismo rechazo del servidor se explica igual en las cuatro operaciones bloqueadas.
+describe("AI-063 — financiación en revisión, origen y corrección de monto", () => {
   const REVISION =
     "La financiación de esta venta requiere revisión: sus planes de pago no coinciden con el monto de la venta menos la seña de la reserva, con sus correcciones de monto registradas o con el saldo refinanciado de la versión anterior, así que no se puede determinar con seguridad la deuda. No se hicieron cambios.";
 

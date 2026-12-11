@@ -150,7 +150,7 @@ enum Moneda {
   USD
 }
 
-// Por qué existe cada versión del plan (AI-062). Nullable: las versiones anteriores a la trazabilidad
+// Por qué existe cada versión del plan (AI-063). Nullable: las versiones anteriores a la trazabilidad
 // no registraron origen; la migración solo marca como INICIAL la versión 1 (sin ambigüedad).
 enum OrigenPlanPago {
   INICIAL
@@ -423,7 +423,7 @@ model PlanPago {
   createdAt            DateTime          @default(now())
   updateAt             DateTime?
   createdBy            String?
-  // Trazabilidad (AI-062). `motivo` es obligatorio para CORRECCION, REFINANCIACION y CORRECCION_MONTO
+  // Trazabilidad (AI-063). `motivo` es obligatorio para CORRECCION, REFINANCIACION y CORRECCION_MONTO
   // (CHECK en la migración); null en el historial previo. Ningún endpoint los modifica después.
   origen               OrigenPlanPago?
   motivo               String?           @db.Text
@@ -439,7 +439,7 @@ model PlanPago {
   @@unique([ventaId, version])
 }
 
-// Corrección del monto de una venta INICIADA sin pagos ni recargos (AI-062, RN-008). Cada fila une el
+// Corrección del monto de una venta INICIADA sin pagos ni recargos (AI-063, RN-008). Cada fila une el
 // monto anterior y el nuevo con las dos versiones consecutivas del plan: la que se cerró y la que
 // financia el nuevo capital (monto nuevo − seña). Los planes se referencian por (ventaId, version),
 // así la base garantiza que pertenecen a la misma venta; el CHECK de la migración exige versiones

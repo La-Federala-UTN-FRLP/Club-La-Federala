@@ -106,7 +106,7 @@ router.post(
     validate(registrarPagoSchema),
     pagoController.registrarPago);
 
-// POST /api/ventas/:ventaId/pagos/plan/corregir-monto (AI-062): mismos roles que el reemplazo del
+// POST /api/ventas/:ventaId/pagos/plan/corregir-monto (AI-063): mismos roles que el reemplazo del
 // plan, que es la operación que extiende; PUT /ventas no cambia el monto de una venta con plan.
 router.post(
     '/:ventaId/pagos/plan/corregir-monto',

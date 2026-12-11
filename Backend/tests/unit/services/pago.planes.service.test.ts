@@ -130,7 +130,7 @@ describe('reemplazarPlanPagoVigente (#399)', () => {
         expect(r.saldoPendienteRealUsado).toBe(8000);
     });
 
-    // AI-062: con pagos en la venta (decidido con el lock tomado) la versión nueva solo puede ser una
+    // AI-063: con pagos en la venta (decidido con el lock tomado) la versión nueva solo puede ser una
     // refinanciación; la etiqueta no cambia el importe.
     test('CORRECCION con pagos registrados en la venta → 409 sin escrituras', async () => {
         const r = reemplazarPlanPagoVigente(1, {
@@ -192,7 +192,7 @@ describe('reemplazarPlanPagoVigente (#399)', () => {
         await expect(reemplazo()).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO });
     });
 
-    // AI-062: la base de la financiación se vuelve a evaluar con la venta bloqueada (la corrección sin
+    // AI-063: la base de la financiación se vuelve a evaluar con la venta bloqueada (la corrección sin
     // pagos se prueba sobre PostgreSQL en finanzas.coherencia.int.test.ts).
     test('base de la financiación incoherente al tomar el lock → 409 "requiere revisión" sin escrituras', async () => {
         // Antes del lock la venta no tenía seña; con el lock tomado, el plan v1 (9000) + seña (1000) ≠ monto (9000).

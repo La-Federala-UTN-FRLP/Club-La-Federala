@@ -150,7 +150,7 @@ export const createPlanPagoSchema = planPagoCuotasBaseSchema
  */
 export const MOTIVO_MAX = 500;
 
-/** Motivo de una versión nueva del plan (AI-062): texto libre recortado, obligatorio y acotado. */
+/** Motivo de una versión nueva del plan (AI-063): texto libre recortado, obligatorio y acotado. */
 const motivoSchema = z
   .string({ message: 'El motivo es obligatorio: indicá por qué se crea la nueva versión del plan' })
   .trim()
@@ -158,7 +158,7 @@ const motivoSchema = z
   .max(MOTIVO_MAX, `El motivo no puede superar los ${MOTIVO_MAX} caracteres`);
 
 /**
- * Origen elegido por el operador al reemplazar el plan (AI-062). INICIAL lo asigna solo el alta y
+ * Origen elegido por el operador al reemplazar el plan (AI-063). INICIAL lo asigna solo el alta y
  * CORRECCION_MONTO solo la corrección de monto: el reemplazo genérico no los acepta. Un cliente que
  * no envía origen ni motivo (frontend anterior) recibe 400 sin escrituras.
  */
@@ -174,7 +174,7 @@ export const reemplazarPlanPagoSchema = planPagoCuotasBaseSchema.safeExtend({
 });
 
 /**
- * Corrección del monto de una venta INICIADA sin pagos ni recargos (AI-062, RN-008). El operador
+ * Corrección del monto de una venta INICIADA sin pagos ni recargos (AI-063, RN-008). El operador
  * confirma el monto y el plan que estaba viendo (`montoEsperado`, `planVigenteEsperadoId`): si
  * cambiaron, 409. El servidor calcula el capital (monto nuevo − seña de la reserva) y valida el
  * cronograma contra él; la moneda es la del plan vigente.

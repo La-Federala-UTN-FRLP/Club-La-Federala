@@ -1,4 +1,4 @@
-// Trazabilidad de versiones del plan (AI-062): contrato de origen y motivo del reemplazo y cuerpo de la
+// Trazabilidad de versiones del plan (AI-063): contrato de origen y motivo del reemplazo y cuerpo de la
 // corrección de monto. Lo que decide la base (pagos, estado, montos) se prueba en
 // tests/integration/finanzas.trazabilidad.int.test.ts.
 import { corregirMontoVentaSchema, MOTIVO_MAX, reemplazarPlanPagoSchema } from '../../../src/validations/pago.validation';

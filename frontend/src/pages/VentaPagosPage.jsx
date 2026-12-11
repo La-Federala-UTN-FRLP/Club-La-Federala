@@ -30,7 +30,7 @@ const MSG_REFRESH_FALLIDO =
 const MSG_REFRESH_AL_CERRAR_FALLIDO =
   "No se pudo actualizar la vista. Actualizá la página para ver los datos al día.";
 
-/** Origen de cada versión del plan (AI-062). null: versión anterior a la trazabilidad. */
+/** Origen de cada versión del plan (AI-063). null: versión anterior a la trazabilidad. */
 const ORIGEN_PLAN_LABEL = {
   INICIAL: "Plan inicial",
   CORRECCION: "Corrección del plan",
@@ -39,7 +39,7 @@ const ORIGEN_PLAN_LABEL = {
 };
 export const TEXTO_OPERACION_HISTORICA = "Operación histórica — motivo no registrado";
 
-/** Causa de la revisión que informa el servidor (#315, AI-062). */
+/** Causa de la revisión que informa el servidor (#315, AI-063). */
 const CAUSA_REVISION_TEXTO = {
   PLAN_INICIAL_NO_COINCIDE: "el plan inicial no coincide con el monto de la venta menos la seña de la reserva",
   CORRECCION_MONTO_INCONSISTENTE:
@@ -282,7 +282,7 @@ export default function VentaPagosPage() {
 
   /**
    * Saldo que refinancia el reemplazo según el servidor (Σ exigible − Σ pagos del plan vigente,
-   * AI-062) y si la base de la financiación requiere revisión (plan inicial ≠ monto − seña, #315).
+   * AI-063) y si la base de la financiación requiere revisión (plan inicial ≠ monto − seña, #315).
    * El servidor es la autoridad: rechaza el reemplazo en ese caso. Si todavía no informa
    * `requiereRevision`, se usa como antes la diferencia entre ese saldo y el del resumen.
    */
@@ -327,7 +327,7 @@ export default function VentaPagosPage() {
     !Number.isNaN(saldoReemplazo.importe) &&
     saldoReemplazo.importe > 0;
 
-  // M3 (AI-062): con la financiación en revisión el servidor rechaza pagos, recargos, reemplazos y
+  // M3 (AI-063): con la financiación en revisión el servidor rechaza pagos, recargos, reemplazos y
   // correcciones de monto; la pantalla no los ofrece y no presenta el saldo como deuda confirmada.
   const financiacionEnRevision = Boolean(data?.planVigente?.id) && saldoReemplazo.requiereRevision;
   const avisoFinanciacionRevision = financiacionEnRevision && !modoConsultaCancelada;

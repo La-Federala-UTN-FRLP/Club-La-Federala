@@ -128,7 +128,7 @@ function toFileMetadata(row: any): FileMetadata {
   };
 }
 
-/** Documentos contractuales: con uno operativo, el monto de la venta ya no se corrige (AI-062, M2). */
+/** Documentos contractuales: con uno operativo, el monto de la venta ya no se corrige (AI-063, M2). */
 const TIPOS_CONTRACTUALES: readonly string[] = ["BOLETO", "ESCRITURA"];
 
 /**

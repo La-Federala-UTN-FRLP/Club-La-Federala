@@ -290,7 +290,7 @@ describe('aplicarRecargoManualEnVenta — concurrencia (bug QA 22, #399) y venta
     });
 });
 
-describe('estado de cobro con pagos de planes reemplazados (AI-062)', () => {
+describe('estado de cobro con pagos de planes reemplazados (AI-063)', () => {
     const cuotaPlanNuevoSinPagos = () =>
         buildCuota({ fechaVencimiento: VENCIDA, montoPagado: 0, saldoPendiente: 6000, montoTotalExigible: 6000, montoOriginal: 6000, estadoCuota: 'PENDIENTE' });
 
@@ -313,7 +313,7 @@ describe('estado de cobro con pagos de planes reemplazados (AI-062)', () => {
     });
 });
 
-// M3 (AI-062): con la venta bloqueada se evalúa la base de la financiación. Si no es coherente, ni el
+// M3 (AI-063): con la venta bloqueada se evalúa la base de la financiación. Si no es coherente, ni el
 // pago ni el recargo escriben (la consulta sigue disponible; el estado de cobro no cambia).
 describe('financiación que requiere revisión (M3)', () => {
     beforeEach(() => {

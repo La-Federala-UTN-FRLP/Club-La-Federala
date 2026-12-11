@@ -1,4 +1,4 @@
-// Corrección del monto de una venta (AI-062, RN-008, M2): operación explícita, solo INICIADA, sin
+// Corrección del monto de una venta (AI-063, RN-008, M2): operación explícita, solo INICIADA, sin
 // pagos ni recargos. Cambia el monto, cierra el plan vigente y crea la versión siguiente sobre el nuevo
 // capital (monto − seña), y registra la corrección. PUT /ventas sigue sin cambiar el monto con plan.
 import type { Prisma } from '@prisma/client';

@@ -1,4 +1,4 @@
-// AI-062 (M2): corrección del monto de una venta INICIADA sin pagos ni recargos. Se prueba el
+// AI-063 (M2): corrección del monto de una venta INICIADA sin pagos ni recargos. Se prueba el
 // componente real: qué ve el operador, qué envía y cómo responde a los rechazos del servidor.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";

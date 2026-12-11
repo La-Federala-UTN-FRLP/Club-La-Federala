@@ -31,11 +31,11 @@ test('ninguna migración posterior elimina el índice', () => {
     }
 });
 
-// AI-062 (cierre de D3.2A, punto 5): CHECKs y trigger de trazabilidad de PlanPago y CorreccionMontoVenta.
+// AI-063 (cierre de D3.2A, punto 5): CHECKs y trigger de trazabilidad de PlanPago y CorreccionMontoVenta.
 // Prisma no los modela ni los compara (`migrate diff` no los ve), así que un `migrate dev` no los
 // propone borrar; este test impide además que una migración posterior los elimine a mano.
-describe('protecciones de trazabilidad (20261211120000)', () => {
-    const TRAZABILIDAD = '20261211120000_trazabilidad_planes_correccion_monto';
+describe('protecciones de trazabilidad (20261211130000)', () => {
+    const TRAZABILIDAD = '20261211130000_trazabilidad_planes_correccion_monto';
     const CHECKS = [
         'PlanPago_origen_version_check', 'PlanPago_motivo_requerido_check',
         'CorreccionMontoVenta_versiones_check', 'CorreccionMontoVenta_montos_check',

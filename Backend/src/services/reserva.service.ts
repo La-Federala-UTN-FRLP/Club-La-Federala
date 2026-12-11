@@ -107,7 +107,7 @@ async function restoreLoteAfterReservaEnd(
 
 /** Otra transición confirmó antes sobre la misma reserva (o una venta la consumió). */
 /**
- * R-02 / AI-062: una reserva consumida por una venta conserva las condiciones sobre las que se armó
+ * R-02 / AI-063: una reserva consumida por una venta conserva las condiciones sobre las que se armó
  * esa venta. Seña, cliente, fechas, estado y vínculos (lote, inmobiliaria, venta) no se modifican;
  * el número de reserva sí, porque es un identificador interno que no interviene en importes,
  * cliente ni venta. Las ofertas ya se rechazan en `createOfertaReserva`.
@@ -569,7 +569,7 @@ export async function updateReserva(
     }
 
     // BLOQUEO CRÍTICO (D2.2): una reserva consumida por una venta no cambia de estado (400). Reenviar
-    // el estado vigente no es un cambio y se ignora (AI-062). Seña, cliente y fechas se deciden abajo,
+    // el estado vigente no es un cambio y se ignora (AI-063). Seña, cliente y fechas se deciden abajo,
     // con el lote bloqueado.
     if (reservaActual.ventaId != null && body.estado !== undefined) {
       if (body.estado !== reservaActual.estado) {

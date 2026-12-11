@@ -44,7 +44,7 @@ async function crearVentaConPlanes(d: {
                 montoFinanciado: '100000',
                 fechaInicio: new Date('2026-01-10T12:00:00Z'),
                 version: i + 1,
-                // AI-062: toda versión nueva registra su origen (la versión 1 la marca la base).
+                // AI-063: toda versión nueva registra su origen (la versión 1 la marca la base).
                 ...(i > 0 ? { origen: 'REFINANCIACION' as const, motivo: 'Refinanciación (prueba)' } : {}),
             },
         });
