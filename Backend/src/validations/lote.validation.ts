@@ -5,6 +5,21 @@ import { idDelBody, numeroDelBody, INT4_MAX, tieneAlgunCampo, ACTUALIZAR_SIN_CAM
 
 // **Schemas de validacion para Lote**
 
+export const MENSAJE_COPROPIETARIOS_DUPLICADOS = 'La lista de copropietarios no puede repetir personas';
+export const MENSAJE_PRINCIPAL_COMO_COPROPIETARIO =
+  'El propietario principal no puede figurar también como copropietario';
+
+// Copropietarios (#427): IDs con la política común del body (enteros positivos int4, sin coerciones)
+// y sin repetidos. Que existan y que no incluyan al principal vigente lo decide el service.
+const copropietarioIdsSchema = z
+  .array(idDelBody('del copropietario'), { message: 'copropietarioIds debe ser una lista de IDs de personas' })
+  .refine((ids) => new Set(ids).size === ids.length, { message: MENSAJE_COPROPIETARIOS_DUPLICADOS });
+
+/** Con principal y copropietarios en el mismo body, el principal no puede estar en la lista. */
+const principalFueraDeCopropietarios = (data: { propietarioId?: number; copropietarioIds?: number[] }) =>
+  data.propietarioId === undefined || !data.copropietarioIds?.includes(data.propietarioId);
+const PRINCIPAL_EN_COPROPIETARIOS = { message: MENSAJE_PRINCIPAL_COMO_COPROPIETARIO, path: ['copropietarioIds'] };
+
 // Campos de Lote sin defaults: base común de creación y actualización.
 // Los defaults van solo en createLoteSchema; en Zod 4 un .default() sobrevive a .partial()
 // y un update parcial terminaría escribiendo valores que el cliente no envió.
@@ -31,6 +46,9 @@ export const baseLoteSchema = z.object({
   capacidad: numeroDelBody('La capacidad debe ser un número').pipe(z.number().int('La capacidad debe ser un número entero').min(0, 'La capacidad no puede ser negativa').max(INT4_MAX, 'La capacidad es demasiado grande')).optional(), // Lote.capacidad es Int en Prisma
   descripcion: z.string().optional(),
   propietarioId: idDelBody('del propietario'),
+  // Copropietarios (#427): IDs de Persona además del propietario principal. En PUT reemplaza el
+  // conjunto completo; si no viene, los existentes no se tocan. [] los quita a todos.
+  copropietarioIds: copropietarioIdsSchema.optional(),
   inquilinoId: idDelBody('del inquilino').optional(),
   ubicacionId: idDelBody('de la ubicación').optional(),
   // Campos para crear ubicación: calle (enum) y numeroCalle (número)
@@ -47,7 +65,7 @@ export const createLoteSchema = baseLoteSchema.extend({
   estado: z.enum(['Disponible', 'No Disponible'], {
     message: 'Un lote nuevo solo puede crearse Disponible o No Disponible: los demás estados resultan de su operación',
   }).optional(),
-});
+}).refine(principalFueraDeCopropietarios, PRINCIPAL_EN_COPROPIETARIOS);
 
 // Para actualizar un Lote (todos los campos opcionales y sin defaults: lo no enviado no se toca)
 // El body validado debe traer al menos un campo (un {} o solo claves ajenas es un update vacío: 400).
@@ -57,7 +75,9 @@ export const updateLoteSchema = baseLoteSchema.partial().extend({
   estadoEsperado: z.enum(['Disponible', 'Reservado', 'Vendido', 'No Disponible', 'En Promoción', 'Con Prioridad']).optional(),
   precioEsperado: numeroDelBody('El precio esperado debe ser un número').pipe(z.number().min(0, 'El precio esperado no puede ser negativo')).nullable().optional(),
   alquilerActivoEsperadoId: idDelBody('del alquiler activo esperado').nullable().optional(),
-}).refine(tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS);
+}).refine(tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS)
+  // Si el body trae solo uno de los dos, el service lo compara contra el valor vigente del lote.
+  .refine(principalFueraDeCopropietarios, PRINCIPAL_EN_COPROPIETARIOS);
 
 // Para obtener un Lote por ID (política común de IDs de path)
 export const getLoteSchema = idParamsSchema;

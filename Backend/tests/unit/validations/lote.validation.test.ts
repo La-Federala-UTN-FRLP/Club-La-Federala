@@ -83,3 +83,55 @@ describe('queryLoteSchema', () => {
         expect(queryLoteSchema.parse({ estado: 'Disponible', foo: 'bar', 'estado[]': 'Vendido' })).toEqual({ estado: 'Disponible' });
     });
 });
+
+describe('copropietarioIds (#427)', () => {
+    const issues = (r: { success: boolean; error?: { issues: { path: PropertyKey[]; message: string }[] } }) =>
+        r.error?.issues.map((i) => `${i.path.join('.')}: ${i.message}`) ?? [];
+
+    test.each([[[]], [[2]], [[2, 3, 4]], [['2', 3]]])('create acepta %j y entrega números', (ids) => {
+        const r = createLoteSchema.safeParse({ ...baseLote, copropietarioIds: ids });
+        expect(r.success).toBe(true);
+        expect(r.data?.copropietarioIds?.every((id) => typeof id === 'number')).toBe(true);
+    });
+
+    test('es opcional: sin el campo no aparece en create ni en update', () => {
+        expect(createLoteSchema.parse(baseLote)).not.toHaveProperty('copropietarioIds');
+        expect(updateLoteSchema.parse({ descripcion: 'x' })).not.toHaveProperty('copropietarioIds');
+    });
+
+    test('update acepta [] (quitar todos) como único campo', () => {
+        expect(updateLoteSchema.parse({ copropietarioIds: [] })).toEqual({ copropietarioIds: [] });
+    });
+
+    test.each([
+        ['IDs no positivos', [0]],
+        ['negativos', [-3]],
+        ['decimales', [1.5]],
+        ['coerciones', [true]],
+        ['vacío como string', ['']],
+        ['no es lista', 5],
+        ['null', null],
+    ])('rechaza %s', (_caso, valor) => {
+        expect(createLoteSchema.safeParse({ ...baseLote, copropietarioIds: valor }).success).toBe(false);
+        expect(updateLoteSchema.safeParse({ copropietarioIds: valor }).success).toBe(false);
+    });
+
+    test('rechaza repetidos (también "2" y 2)', () => {
+        for (const ids of [[2, 2], ['2', 2]]) {
+            const r = updateLoteSchema.safeParse({ copropietarioIds: ids });
+            expect(r.success).toBe(false);
+            expect(issues(r)).toContain('copropietarioIds: La lista de copropietarios no puede repetir personas');
+        }
+    });
+
+    test('el principal del mismo body no puede estar entre los copropietarios', () => {
+        const esperado = 'copropietarioIds: El propietario principal no puede figurar también como copropietario';
+        expect(issues(createLoteSchema.safeParse({ ...baseLote, propietarioId: 2, copropietarioIds: [3, 2] }))).toContain(esperado);
+        expect(issues(updateLoteSchema.safeParse({ propietarioId: 2, copropietarioIds: [2] }))).toContain(esperado);
+    });
+
+    test('solo uno de los dos en el update: lo valida el service contra el lote vigente', () => {
+        expect(updateLoteSchema.safeParse({ propietarioId: 2 }).success).toBe(true);
+        expect(updateLoteSchema.safeParse({ copropietarioIds: [2] }).success).toBe(true);
+    });
+});

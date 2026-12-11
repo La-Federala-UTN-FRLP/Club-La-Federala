@@ -190,7 +190,8 @@ describe('getAllLotes', () => {
         ],
         [{ subestado: 'En Construccion' }, { subestado: 'EN_CONSTRUCCION' }],
         [{ tipo: 'Lote Venta' }, { tipo: 'LOTE_VENTA' }],
-        [{ propietarioId: '7' }, { propietarioId: 7 }],
+        // #427: principal o copropietario
+        [{ propietarioId: '7' }, { OR: [{ propietarioId: 7 }, { copropietarios: { some: { id: 7 } } }] }],
         [{ ubicacionId: 5 }, { ubicacionId: 5 }],
         [{ deudor: true }, { deuda: true }],
         [{ deudor: 'false' }, { deuda: false }],

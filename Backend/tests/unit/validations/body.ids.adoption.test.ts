@@ -68,6 +68,20 @@ const CAMPOS: CampoId[] = [
     campo('lote.update propietarioId', updateLoteSchema, {}, 'propietarioId'),
     campo('lote.update inquilinoId', updateLoteSchema, {}, 'inquilinoId'),
     campo('lote.update ubicacionId', updateLoteSchema, {}, 'ubicacionId'),
+    {
+        nombre: 'lote.create copropietarioIds[]',
+        schema: createLoteSchema,
+        build: (valor) => ({ ...loteBase, propietarioId: 3, copropietarioIds: [valor] }),
+        leer: (data) => data.copropietarioIds?.[0],
+        path: ['copropietarioIds', 0],
+    },
+    {
+        nombre: 'lote.update copropietarioIds[]',
+        schema: updateLoteSchema,
+        build: (valor) => ({ copropietarioIds: [valor] }),
+        leer: (data) => data.copropietarioIds?.[0],
+        path: ['copropietarioIds', 0],
+    },
     // Reserva: inmobiliariaId es nullable (la vendió el club de campo, sin inmobiliaria).
     campo('reserva.create loteId', createReservaSchema, reservaBase, 'loteId'),
     campo('reserva.create clienteId', createReservaSchema, reservaBase, 'clienteId'),

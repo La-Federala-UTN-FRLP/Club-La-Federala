@@ -152,8 +152,9 @@ paths:
       description: >-
         TECNICO no puede usar el filtro `deudor` (400) y su respuesta omite `deuda`, ventas y reservas.
         INMOBILIARIA tampoco puede usar `deudor` (400); su listado excluye los lotes NO_DISPONIBLE y omite
-        `deuda`, ventas, reservas, `identificadorTipo`/`identificadorValor` de propietario e inquilino y el
+        `deuda`, ventas, reservas, `identificadorTipo`/`identificadorValor` de propietario, copropietarios e inquilino y el
         titular (`inmobiliariaId`, `ownerType`, `inmobiliaria`) de las prioridades que no son de su inmobiliaria.
+        `propietarioId` encuentra los lotes donde la persona es propietaria principal o copropietaria (#427).
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA, TECNICO]
       security: [{ bearerAuth: [] }]
       parameters:
@@ -161,7 +162,7 @@ paths:
         - { name: subestado, in: query, schema: { $ref: '#/components/schemas/SubestadoLoteEntrada' } }
         - { name: tipo, in: query, schema: { $ref: '#/components/schemas/TipoLoteEntrada' } }
         - { name: ocupacion, in: query, schema: { $ref: '#/components/schemas/Ocupacion' } }
-        - { name: propietarioId, in: query, schema: { $ref: '#/components/schemas/IdQuery' } }
+        - { name: propietarioId, in: query, description: Propietario principal o copropietario del lote, schema: { $ref: '#/components/schemas/IdQuery' } }
         - { name: ubicacionId, in: query, schema: { $ref: '#/components/schemas/IdQuery' } }
         - name: deudor
           in: query
@@ -197,6 +198,10 @@ paths:
         "Espacio Comun". `estado` inicial: Disponible (por defecto) o No Disponible; Reservado,
         Vendido, En Promoción y Con Prioridad resultan de su operación (400). El alta habitual no es
         el procedimiento de importación de datos históricos.
+
+        Copropietarios (#427): `copropietarioIds` (opcional) agrega titulares además del propietario
+        principal. Sin repetidos y sin el principal (400); una persona inexistente responde 404 y no se
+        crea el lote.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -226,7 +231,7 @@ paths:
       summary: Obtener lote
       description: >-
         Para TECNICO la respuesta omite `deuda`, ventas y reservas. Para INMOBILIARIA omite además los
-        documentos de propietario e inquilino, y un lote NO_DISPONIBLE responde 404, igual que uno inexistente.
+        documentos de propietario, copropietarios e inquilino, y un lote NO_DISPONIBLE responde 404, igual que uno inexistente.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA, TECNICO]
       security: [{ bearerAuth: [] }]
       responses:
@@ -279,6 +284,13 @@ paths:
         Omitirlos responde 400; si no coinciden con los vigentes porque otra operación cambió el lote,
         409 sin escribir nada. Todo se decide con el lote bloqueado, incluida la persona inquilina
         (existente, 404, y operativa, 400), que se revalida dentro de la transacción.
+
+        Copropietarios (#427): `copropietarioIds` reemplaza el conjunto completo (`[]` los quita a
+        todos); si no se envía, los existentes no se tocan. Se valida con el lote bloqueado y sobre el
+        resultado: el propietario principal final no puede figurar entre los copropietarios finales
+        (400). Si el nuevo `propietarioId` era copropietario, hay que enviar en la misma edición los
+        copropietarios sin él; el servidor no los reescribe por su cuenta. Una persona inexistente
+        responde 404 y no se aplica nada de la edición. TECNICO no puede modificarlos (403).
 
         Respuesta: el lote resultante de la transacción, con `ocupacion` y `alquilerActivo` (el
         alquiler creado, el que se conserva o null si se finalizó), para que el editor reabierto sin
@@ -1571,6 +1583,7 @@ paths:
       parameters:
         - name: view
           in: query
+          description: PROPIETARIOS incluye a los copropietarios de un lote; CLIENTES y MIS_CLIENTES los excluyen (#427).
           schema: { type: string, enum: [ALL, PROPIETARIOS, INQUILINOS, CLIENTES, MIS_CLIENTES] }
         - { name: q, in: query, description: Búsqueda por nombre, apellido, razón social o identificador, schema: { type: string } }
         - { name: includeInactive, in: query, schema: { type: string, enum: ['true', 'false'] } }
@@ -1701,7 +1714,7 @@ paths:
       operationId: eliminarPersonaDefinitivamente
       summary: Eliminar persona definitivamente
       description: >-
-        Borrado físico. 409 si tiene asociaciones (lotes propios o alquilados, alquileres, reservas,
+        Borrado físico. 409 si tiene asociaciones (lotes propios, en copropiedad o alquilados, alquileres, reservas,
         ventas como comprador principal o co-comprador) o si es titular de un grupo familiar con
         miembros. Una asociación creada mientras corre el borrado también lo impide (409). Solo
         ADMINISTRADOR.
@@ -3056,6 +3069,26 @@ components:
             inmobiliariaNombre: { type: string, nullable: true }
 
     # ------------------------------------------------------------ Lotes
+    CopropietarioIdsEntrada:
+      type: array
+      description: >-
+        IDs de las personas copropietarias (#427), además del propietario principal. Sin repetidos y sin
+        el principal (400); cada persona tiene que existir (404). En la actualización reemplaza el
+        conjunto completo.
+      items: { $ref: '#/components/schemas/IdEntrada' }
+    PersonaDelLote:
+      type: object
+      description: >-
+        Propietario o copropietario de un lote. Para INMOBILIARIA no incluye `identificadorTipo` ni
+        `identificadorValor`.
+      required: [id]
+      properties:
+        id: { type: integer }
+        nombre: { type: string, nullable: true }
+        apellido: { type: string, nullable: true }
+        razonSocial: { type: string, nullable: true }
+        identificadorTipo: { type: string, nullable: true }
+        identificadorValor: { type: string, nullable: true }
     LoteCrear:
       type: object
       required: [numero, fraccionId, subestado, tipo, propietarioId]
@@ -3078,6 +3111,7 @@ components:
         capacidad: { $ref: '#/components/schemas/NumeroEntrada' }
         descripcion: { type: string }
         propietarioId: { $ref: '#/components/schemas/IdEntrada' }
+        copropietarioIds: { $ref: '#/components/schemas/CopropietarioIdsEntrada' }
         inquilinoId: { $ref: '#/components/schemas/IdEntrada' }
         ubicacionId: { $ref: '#/components/schemas/IdEntrada' }
         calle: { $ref: '#/components/schemas/NombreCalle' }
@@ -3102,6 +3136,7 @@ components:
         capacidad: { $ref: '#/components/schemas/NumeroEntrada' }
         descripcion: { type: string }
         propietarioId: { $ref: '#/components/schemas/IdEntrada' }
+        copropietarioIds: { $ref: '#/components/schemas/CopropietarioIdsEntrada' }
         inquilinoId: { $ref: '#/components/schemas/IdEntrada' }
         ubicacionId: { $ref: '#/components/schemas/IdEntrada' }
         calle: { $ref: '#/components/schemas/NombreCalle' }
@@ -3142,7 +3177,12 @@ components:
         nombreEspacioComun: { type: string, nullable: true }
         capacidad: { type: integer, nullable: true }
         fraccionId: { type: integer }
-        propietarioId: { type: integer }
+        propietarioId: { type: integer, description: Propietario principal }
+        propietario: { $ref: '#/components/schemas/PersonaDelLote' }
+        copropietarios:
+          type: array
+          description: Titulares además del propietario principal (#427), ordenados por id. Nunca incluye al principal.
+          items: { $ref: '#/components/schemas/PersonaDelLote' }
         inquilinoId: { type: integer, nullable: true }
         ocupacion: { $ref: '#/components/schemas/Ocupacion' }
         alquilerActivo:
@@ -3728,8 +3768,16 @@ components:
           properties:
             id: { type: integer }
             nombre: { type: string }
-        esPropietario: { type: boolean }
+        esPropietario: { type: boolean, description: Propietario principal o copropietario de algún lote }
         esInquilino: { type: boolean }
+        lotesPropios:
+          type: array
+          description: Lotes donde es propietaria principal (hasta 10, en el detalle).
+          items: { $ref: '#/components/schemas/LoteDePersona' }
+        lotesCopropiedad:
+          type: array
+          description: Lotes donde es copropietaria (#427; hasta 10, en el detalle).
+          items: { $ref: '#/components/schemas/LoteDePersona' }
         esJefeDeFamilia: { type: boolean }
         jefeDeFamilia:
           type: object
@@ -3748,6 +3796,13 @@ components:
               nombre: { type: string }
               apellido: { type: string }
               cuil: { type: string }
+    LoteDePersona:
+      type: object
+      properties:
+        id: { type: integer }
+        numero: { type: integer, nullable: true }
+        mapId: { type: string, nullable: true }
+        fraccionNumero: { type: integer }
     PersonaMutacionResponse:
       type: object
       required: [success, persona, message]

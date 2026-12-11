@@ -218,6 +218,8 @@ model Persona {
 
   // Relación con Lote como propietario
   lotesPropios Lote[] @relation("PropietarioLotes")
+  // Relación con Lote como copropietario (#427; el principal sigue siendo Lote.propietarioId)
+  lotesCopropiedad Lote[] @relation("LoteCopropietarios")
 
   // --- Grupo familiar (auto-relación) ---
   jefeDeFamiliaId Int?
@@ -320,6 +322,10 @@ model Lote {
   // Propietario (obligatorio)
   propietarioId Int
   propietario   Persona @relation("PropietarioLotes", fields: [propietarioId], references: [id])
+
+  // Copropietarios (#427): M:N con Persona, mismo patrón que Venta.compradores (VentaCompradores).
+  // El propietario principal no figura también como copropietario.
+  copropietarios Persona[] @relation("LoteCopropietarios")
 
   // Inquilino (opcional) - LEGACY: mantener para compatibilidad, pero usar Alquiler para lógica nueva
   inquilinoId Int?
