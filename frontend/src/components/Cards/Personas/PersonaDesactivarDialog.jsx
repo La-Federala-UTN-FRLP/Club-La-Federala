@@ -49,6 +49,7 @@ export default function PersonaDesactivarDialog({
     `Cliente de: ${clienteDe}`,
     pers?._count ? [
       pers._count.lotesPropios > 0 ? `Propietario: ${pers._count.lotesPropios} lote(s)` : null,
+      (pers._count?.lotesCopropiedad ?? 0) > 0 ? `Copropietario: ${pers._count.lotesCopropiedad} lote(s)` : null,
       (pers._count?.alquileres ?? 0) > 0 ? `Inquilino: ${pers._count.alquileres} lote(s) alquilado(s)` : 
       (pers._count?.lotesAlquilados ?? 0) > 0 ? `Inquilino: ${pers._count.lotesAlquilados} lote(s)` : null,
       pers._count.Reserva > 0 ? `Reservas: ${pers._count.Reserva}` : null,

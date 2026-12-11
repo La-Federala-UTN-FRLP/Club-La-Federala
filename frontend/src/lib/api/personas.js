@@ -42,9 +42,10 @@ export const fromApi = (apiPersona) => {
     jefeDeFamilia: apiPersona.jefeDeFamilia || null,
     miembrosFamilia: apiPersona.miembrosFamilia || [],
     esJefeDeFamilia: Boolean(apiPersona.esJefeDeFamilia),
-    _count: apiPersona._count || { lotesPropios: 0, lotesAlquilados: 0, alquileres: 0, Reserva: 0, Venta: 0 },
+    _count: apiPersona._count || { lotesPropios: 0, lotesCopropiedad: 0, lotesAlquilados: 0, alquileres: 0, Reserva: 0, Venta: 0 },
     // Arrays mínimos para mini detalles
     lotesPropios: apiPersona.lotesPropios || [],
+    lotesCopropiedad: apiPersona.lotesCopropiedad || [], // #427
     lotesAlquilados: apiPersona.lotesAlquilados || [],
     alquileresActivos: apiPersona.alquileresActivos || [],
     reservas: apiPersona.reservas || [],

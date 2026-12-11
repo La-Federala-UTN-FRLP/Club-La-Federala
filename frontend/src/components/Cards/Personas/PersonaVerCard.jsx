@@ -124,13 +124,17 @@ export default function PersonaVerCard({
   const emailTexto = email || "Sin información";
 
   // Counts
-  const countLotesPropios = pers?._count?.lotesPropios ?? 0;
+  // #427: la sección de propietario incluye los lotes en copropiedad, indicando el rol.
+  const countLotesPropios = (pers?._count?.lotesPropios ?? 0) + (pers?._count?.lotesCopropiedad ?? 0);
   const countLotesAlquilados = pers?._count?.alquileres ?? pers?._count?.lotesAlquilados ?? 0;
   const countReservas = pers?._count?.Reserva ?? 0;
   const countVentas = pers?._count?.Venta ?? 0;
 
   // Arrays para mini detalles
-  const lotesPropios = pers?.lotesPropios || [];
+  const lotesPropios = useMemo(() => [
+    ...(pers?.lotesPropios || []).map((l) => ({ ...l, rol: "Propietario principal" })),
+    ...(pers?.lotesCopropiedad || []).map((l) => ({ ...l, rol: "Copropietario" })),
+  ], [pers?.lotesPropios, pers?.lotesCopropiedad]);
   const lotesAlquilados = pers?.alquileresActivos || pers?.lotesAlquilados || [];
   const reservas = pers?.reservas || [];
   const ventas = pers?.ventas || [];
@@ -356,7 +360,7 @@ export default function PersonaVerCard({
         onView: handleVerLote,
         viewLabel: "Ver Lote",
         formatItem: formatLoteTexto,
-        formatSecondary: null,
+        formatSecondary: (item) => item.rol,
         canView: canViewLotes
       },
       {
