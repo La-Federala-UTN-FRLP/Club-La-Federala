@@ -316,7 +316,7 @@ describe('R-03.3 / R-03.4 ventas', () => {
 
     test('precio editado durante la promoción: vender y cancelar conservan el precio editado', async () => {
         const { loteId } = await loteEnPromocion();
-        await updatedLote(loteId, { precio: 950 }, 'ADMINISTRADOR');
+        await updatedLote(loteId, { precio: 950, precioEsperado: 800 }, 'ADMINISTRADOR');
         const venta = await vender(loteId);
         expect(await lote(loteId)).toEqual({ estado: 'VENDIDO', precio: EDITADO });
 
@@ -451,7 +451,7 @@ describe('R-03.5 / R-03.6 expiración y finalización', () => {
 
     test('No Disponible: la expiración la cierra y el lote sigue NO_DISPONIBLE', async () => {
         const { loteId, promocionId } = await loteEnPromocion();
-        await updatedLote(loteId, { estado: 'No Disponible' }, 'ADMINISTRADOR');
+        await updatedLote(loteId, { estado: 'No Disponible', estadoEsperado: 'En Promoción' }, 'ADMINISTRADOR');
         await vencer(promocionId);
 
         expect(await expirePromotions()).toBe(1);
@@ -461,7 +461,7 @@ describe('R-03.5 / R-03.6 expiración y finalización', () => {
 
     test('precio editado por un administrador: se restaura el estado pero no se pisa el precio nuevo', async () => {
         const { loteId, promocionId } = await loteEnPromocion();
-        await updatedLote(loteId, { precio: 950 }, 'ADMINISTRADOR');
+        await updatedLote(loteId, { precio: 950, precioEsperado: 800 }, 'ADMINISTRADOR');
         await vencer(promocionId);
 
         expect(await expirePromotions()).toBe(1);
@@ -622,16 +622,23 @@ describe('concurrencia (PostgreSQL real)', () => {
         expect(consoleError).not.toHaveBeenCalled();
     });
 
-    test('edición de precio por un administrador mientras la promoción expira: el precio editado se conserva', async () => {
+    test('edición de precio por un administrador mientras la promoción expira: nunca se pierde en silencio', async () => {
         const { loteId, promocionId } = await loteEnPromocion();
         await vencer(promocionId);
 
-        const [u, e] = await enCarrera(loteId, [() => updatedLote(loteId, { precio: 950 }, 'ADMINISTRADOR'), () => expirePromotions()]);
-        expect(u.ok).toBe(true);
+        // La edición informa el precio que vio (800, #396). enCarrera no fija el orden de llegada.
+        const [u, e] = await enCarrera(loteId, [() => updatedLote(loteId, { precio: 950, precioEsperado: 800 }, 'ADMINISTRADOR'), () => expirePromotions()]);
         expect(e.ok).toBe(true);
-
-        expect(await lote(loteId)).toEqual({ estado: 'DISPONIBLE', precio: EDITADO });
         expect(await activa(promocionId)).toBe(false);
+
+        if (u.ok) {
+            // La edición llegó primero: el cierre no pisa el precio editado.
+            expect(await lote(loteId)).toEqual({ estado: 'DISPONIBLE', precio: EDITADO });
+        } else {
+            // La expiración llegó primero y restauró el precio de lista: la edición con el valor viejo responde 409.
+            expect((u as { ok: false; error: any }).error).toMatchObject({ statusCode: 409 });
+            expect(await lote(loteId)).toEqual({ estado: 'DISPONIBLE', precio: PRECIO });
+        }
     });
 
     test('una promoción ya cerrada no modifica la promoción posterior del mismo lote', async () => {

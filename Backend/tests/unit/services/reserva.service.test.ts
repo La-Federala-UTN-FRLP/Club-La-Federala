@@ -2,10 +2,6 @@ jest.mock('../../../src/config/prisma', () =>
     require('../../support/mocks/prisma').reservaPrismaMock,
 );
 
-jest.mock('../../../src/services/lote.service', () => ({
-    updateLoteState: jest.fn(),
-}));
-
 jest.mock('../../../src/domain/loteState/loteState.rules', () => ({
     assertLoteOperableFor: jest.fn(),
     assertReservaUnicaVigente: jest.fn(),
@@ -35,21 +31,18 @@ import {
     reactivarReserva,
     updateReserva,
 } from '../../../src/services/reserva.service';
-import { updateLoteState } from '../../../src/services/lote.service';
 import {
     assertLoteOperableFor,
     assertReservaUnicaVigente,
 } from '../../../src/domain/loteState/loteState.rules';
 import { liberarLoteDeOperacion } from '../../../src/services/promocion.service';
 import { cancelPrioridadActivaOnReserva } from '../../../src/domain/loteState/loteState.effects';
-import { ESTADO_LOTE_OP } from '../../../src/domain/loteState/loteState.types';
 import {
     reservaPrismaMock as prismaMock,
     reservaTxMock as txMock,
     resetPrismaMock,
 } from '../../support/mocks/prisma';
 
-const updateLote = updateLoteState as jest.Mock;
 const assertOperable = assertLoteOperableFor as jest.Mock;
 const assertUnica = assertReservaUnicaVigente as jest.Mock;
 const liberarLote = liberarLoteDeOperacion as jest.Mock;
@@ -71,12 +64,17 @@ beforeEach(() => {
 afterEach(() => {
     resetPrismaMock(prismaMock);
     resetPrismaMock(txMock);
-    updateLote.mockReset();
     assertOperable.mockReset();
     assertUnica.mockReset();
     liberarLote.mockReset();
     cancelPrioridad.mockReset();
 });
+
+/** Ninguna escritura del lote en la transacción (fuera de ella el mock no ofrece lote.update). */
+function expectLoteSinEscrituras() {
+    expect(txMock.lote.update).not.toHaveBeenCalled();
+    expect(txMock.lote.updateMany).not.toHaveBeenCalled();
+}
 
 function buildUser(
     role: string,
@@ -176,7 +174,6 @@ function stubCreateHappyPath(created: Record<string, unknown> = {}) {
     });
     txMock.reserva.create.mockResolvedValue(reserva);
     txMock.ofertaReserva.create.mockResolvedValue({ id: 90 });
-    updateLote.mockResolvedValue({});
     return reserva;
 }
 
@@ -663,7 +660,6 @@ describe('createReserva — transaction, oferta y side effects', () => {
         expect(txMock.lote.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
             txMock.reserva.create.mock.invocationCallOrder[0],
         );
-        expect(updateLote).not.toHaveBeenCalledWith(3, ESTADO_LOTE_OP.RESERVADO);
         expect(cancelPrioridad).not.toHaveBeenCalled();
     });
 
@@ -682,7 +678,6 @@ describe('createReserva — transaction, oferta y side effects', () => {
         );
         expect(txMock.reserva.create).not.toHaveBeenCalled();
         expect(txMock.ofertaReserva.create).not.toHaveBeenCalled();
-        expect(updateLote).not.toHaveBeenCalled();
         expect(cancelPrioridad).not.toHaveBeenCalled();
     });
 
@@ -961,7 +956,6 @@ describe('updateReserva', () => {
             data: { estado: 'RESERVADO' },
         });
         expect(txMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(txMock.reserva.updateMany.mock.invocationCallOrder[0]);
-        expect(updateLote).not.toHaveBeenCalled();
     });
 
     test('#394: reactivación cuyo lote dejó de estar disponible con la transacción abierta → 409', async () => {
@@ -1078,7 +1072,7 @@ describe('eliminarReserva (soft delete — endpoint productivo)', () => {
             409,
             'statusCode',
         );
-        expect(updateLote).not.toHaveBeenCalled();
+        expectLoteSinEscrituras();
     });
 
     test('CANCELADA pasa a ELIMINADO sin side effect de lote', async () => {
@@ -1094,7 +1088,7 @@ describe('eliminarReserva (soft delete — endpoint productivo)', () => {
             }),
         );
         expect(row.estadoOperativo).toBe('ELIMINADO');
-        expect(updateLote).not.toHaveBeenCalled();
+        expectLoteSinEscrituras();
     });
 });
 
@@ -1150,7 +1144,7 @@ describe('reactivarReserva', () => {
         expect(prismaMock.reserva.update.mock.calls[0][0].data).toEqual({
             estadoOperativo: 'OPERATIVO',
         });
-        expect(updateLote).not.toHaveBeenCalled();
+        expectLoteSinEscrituras();
     });
 });
 
@@ -1236,7 +1230,7 @@ describe('ofertas', () => {
             ofertaActual: 110000,
             estado: 'ACEPTADA',
         });
-        expect(updateLote).not.toHaveBeenCalled();
+        expectLoteSinEscrituras();
         expect(liberarLote).not.toHaveBeenCalled();
     });
 
@@ -1257,7 +1251,7 @@ describe('ofertas', () => {
         );
 
         expect(txMock.reserva.updateMany.mock.calls[0][0].data.estado).toBe('ACEPTADA');
-        expect(updateLote).not.toHaveBeenCalled();
+        expectLoteSinEscrituras();
         expect(liberarLote).not.toHaveBeenCalled();
     });
 
@@ -1296,7 +1290,7 @@ describe('ofertas', () => {
         );
 
         expect(txMock.reserva.updateMany.mock.calls[0][0].data.estado).toBe('CONTRAOFERTA');
-        expect(updateLote).not.toHaveBeenCalled();
+        expectLoteSinEscrituras();
         expect(liberarLote).not.toHaveBeenCalled();
     });
 

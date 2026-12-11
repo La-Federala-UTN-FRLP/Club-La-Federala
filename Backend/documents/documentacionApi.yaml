@@ -194,7 +194,9 @@ paths:
       description: >-
         La ubicación se asocia con `ubicacionId` (existente) o se crea con `calle` + `numeroCalle`;
         `ubicacionId` tiene prioridad. `precio` es obligatorio para "Lote Venta" y no se admite para
-        "Espacio Comun".
+        "Espacio Comun". `estado` inicial: Disponible (por defecto) o No Disponible; Reservado,
+        Vendido, En Promoción y Con Prioridad resultan de su operación (400). El alta habitual no es
+        el procedimiento de importación de datos históricos.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -255,6 +257,32 @@ paths:
         venta se cancela primero desde Ventas. El pase a "No Disponible" y la cancelación de las
         operaciones activas ocurren juntos; las ventas canceladas quedan con fecha y motivo, sin
         reescribir los ya registrados.
+
+        Estado (R-01, #396): desde acá solo se asignan Disponible, No Disponible y Vendido.
+        Reservado, En Promoción y Con Prioridad resultan de su operación (400). Vendido exige una
+        venta registrada (409). Disponible no deja sin efecto una venta, una reserva vigente, una
+        prioridad activa ni la promoción activa de un lote En Promoción (409, con la operación que
+        corresponde usar). Habilitar un lote No Disponible (Disponible) lo deja En Promoción si tiene
+        una promoción activa y vigente; una activa vencida se cierra en ese momento y el lote queda
+        Disponible (el precio editado después no se pisa).
+
+        Ocupación (#398): Alquilado crea el alquiler activo o reemplaza el del inquilino anterior; No
+        alquilado lo finaliza. Nunca hay dos alquileres activos por lote. La disponibilidad y la
+        ocupación son independientes: pasar a No Disponible conserva el alquiler, y un alquiler
+        existente se puede finalizar en un lote No Disponible; lo que no se permite es alquilar (ni
+        cambiar de inquilino) un lote No Disponible (400). Un lote con más de un alquiler activo
+        heredado responde 409 a cualquier cambio de ocupación hasta conciliarlo.
+
+        Valores esperados (obligatorios con el cambio que acompañan): `estadoEsperado` con `estado`,
+        `precioEsperado` con `precio`, `alquilerActivoEsperadoId` con `ocupacion`. Son los valores que
+        vio el formulario al abrirse (null: sin precio o sin alquiler activo) y no se escriben.
+        Omitirlos responde 400; si no coinciden con los vigentes porque otra operación cambió el lote,
+        409 sin escribir nada. Todo se decide con el lote bloqueado, incluida la persona inquilina
+        (existente, 404, y operativa, 400), que se revalida dentro de la transacción.
+
+        Respuesta: el lote resultante de la transacción, con `ocupacion` y `alquilerActivo` (el
+        alquiler creado, el que se conserva o null si se finalizó), para que el editor reabierto sin
+        recargar informe el `alquilerActivoEsperadoId` correcto.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -3036,7 +3064,10 @@ components:
         fraccionId: { $ref: '#/components/schemas/IdEntrada' }
         numPartido: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], description: Default 62 }
         superficie: { $ref: '#/components/schemas/NumeroEntrada' }
-        estado: { $ref: '#/components/schemas/EstadoLoteEntrada' }
+        estado:
+          type: string
+          enum: [Disponible, No Disponible]
+          description: Estado inicial del alta habitual (por defecto Disponible).
         subestado: { $ref: '#/components/schemas/SubestadoLoteEntrada' }
         tipo: { $ref: '#/components/schemas/TipoLoteEntrada' }
         precio: { $ref: '#/components/schemas/NumeroEntrada' }
@@ -3075,6 +3106,18 @@ components:
         ubicacionId: { $ref: '#/components/schemas/IdEntrada' }
         calle: { $ref: '#/components/schemas/NombreCalle' }
         numeroCalle: { $ref: '#/components/schemas/NumeroEntrada' }
+        estadoEsperado:
+          type: string
+          enum: [Disponible, Reservado, Vendido, No Disponible, En Promoción, Con Prioridad]
+          description: Estado que vio el formulario; obligatorio con `estado`. Si no es el vigente, 409.
+        precioEsperado:
+          allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
+          nullable: true
+          description: Precio que vio el formulario (null si no tenía); obligatorio con `precio`. Si no es el vigente, 409.
+        alquilerActivoEsperadoId:
+          allOf: [{ $ref: '#/components/schemas/IdEntrada' }]
+          nullable: true
+          description: Alquiler activo que vio el formulario (null si ninguno); obligatorio con `ocupacion`. Si no es el vigente, 409.
     Lote:
       type: object
       description: >-
@@ -3102,6 +3145,27 @@ components:
         propietarioId: { type: integer }
         inquilinoId: { type: integer, nullable: true }
         ocupacion: { $ref: '#/components/schemas/Ocupacion' }
+        alquilerActivo:
+          type: object
+          nullable: true
+          description: >-
+            Alquiler ACTIVO del lote (null: ninguno). Lo informan el listado, el detalle y la respuesta
+            de la actualización, con la misma regla; su `id` es el que el editor envía como
+            `alquilerActivoEsperadoId`. Con varios activos heredados se muestra el de menor id, sin
+            elegirlo ni conciliarlo.
+          required: [id, inquilino, fechaInicio]
+          properties:
+            id: { type: integer }
+            fechaInicio: { type: string, format: date-time }
+            inquilino:
+              type: object
+              properties:
+                id: { type: integer }
+                nombre: { type: string, nullable: true }
+                apellido: { type: string, nullable: true }
+                razonSocial: { type: string, nullable: true }
+                identificadorTipo: { type: string, nullable: true }
+                identificadorValor: { type: string, nullable: true }
         createdAt: { type: string, format: date-time }
         updateAt: { type: string, format: date-time, nullable: true }
     LoteMutacionResponse:

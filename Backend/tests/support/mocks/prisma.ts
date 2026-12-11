@@ -20,6 +20,7 @@ export const PRISMA_DELEGATE_METHODS = [
     'count',
     'groupBy',
     'deleteMany',
+    'updateMany',
 ] as const;
 
 export type PrismaDelegateMethod = (typeof PRISMA_DELEGATE_METHODS)[number];
@@ -84,12 +85,17 @@ export const inmobiliariaPrismaMock = createPrismaMock(inmobiliariaPrismaSpec);
 /** Spec de Lote: solo delegates que el service usa de verdad. */
 export const lotePrismaSpec = {
     lote: ['findMany', 'count', 'findUnique', 'findFirst', 'create', 'update', 'delete'],
-    alquiler: ['findFirst', 'update', 'create'],
+    // updatedLote → sincronizarAlquiler (#398): activos del lote, finalización y alta
+    alquiler: ['findFirst', 'findMany', 'update', 'updateMany', 'create'],
     persona: ['findUnique'],
     ubicacion: ['update'],
     fraccion: ['findUnique'],
-    // updatedLote: venta en curso que bloquea el pase a No Disponible (bug QA 24)
-    venta: ['findFirst'],
+    // updatedLote: venta en curso que bloquea el pase a No Disponible (bug QA 24) y operaciones
+    // vigentes que condicionan un cambio manual de estado (#396, R-01)
+    venta: ['findFirst', 'count'],
+    reserva: ['count'],
+    prioridad: ['count'],
+    promocion: ['count'],
 } as const;
 
 const lotePrismaDelegates = createPrismaMock(lotePrismaSpec);

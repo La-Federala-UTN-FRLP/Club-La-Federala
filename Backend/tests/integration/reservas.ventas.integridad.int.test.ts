@@ -370,7 +370,7 @@ describe('#356 lote a No Disponible', () => {
         const loteId = await loteDisponible();
         const venta = await ventaEnCursoDadaDeBaja(loteId);
 
-        await updatedLote(loteId, { estado: 'No Disponible' }, 'ADMINISTRADOR');
+        await updatedLote(loteId, { estado: 'No Disponible', estadoEsperado: 'Vendido' }, 'ADMINISTRADOR');
 
         const v = await ventaRow(venta.id);
         expect(v.estado).toBe('CANCELADA');
@@ -384,7 +384,7 @@ describe('#356 lote a No Disponible', () => {
         const previa = new Date('2026-11-20T12:00:00.000Z');
         const venta = await ventaEnCursoDadaDeBaja(loteId, previa);
 
-        await updatedLote(loteId, { estado: 'No Disponible' }, 'ADMINISTRADOR');
+        await updatedLote(loteId, { estado: 'No Disponible', estadoEsperado: 'Vendido' }, 'ADMINISTRADOR');
 
         const v = await ventaRow(venta.id);
         expect(v.estado).toBe('CANCELADA');
@@ -397,7 +397,7 @@ describe('#356 lote a No Disponible', () => {
         const venta = await vender(loteId);
         await updateVenta(venta.id, { estado: 'ESCRITURADO', fechaEscrituraReal: new Date().toISOString() } as any);
 
-        await updatedLote(loteId, { estado: 'No Disponible' }, 'ADMINISTRADOR');
+        await updatedLote(loteId, { estado: 'No Disponible', estadoEsperado: 'Vendido' }, 'ADMINISTRADOR');
 
         expect((await ventaRow(venta.id)).estado).toBe('ESCRITURADO');
     });
@@ -405,7 +405,7 @@ describe('#356 lote a No Disponible', () => {
     test('reporte: la venta cancelada por este flujo cuenta como cancelada en el período de su fecha', async () => {
         const loteId = await loteDisponible();
         const venta = await ventaEnCursoDadaDeBaja(loteId);
-        await updatedLote(loteId, { estado: 'No Disponible' }, 'ADMINISTRADOR');
+        await updatedLote(loteId, { estado: 'No Disponible', estadoEsperado: 'Vendido' }, 'ADMINISTRADOR');
         // El reporte excluye ventas dadas de baja; al reactivarla, aparece como cancelada.
         await reactivarVenta(venta.id, ADMIN);
 
@@ -420,7 +420,7 @@ describe('#356 lote a No Disponible', () => {
 
         const [v, n] = await enOrden(bloquearLote(loteId), [
             () => vender(loteId),
-            () => updatedLote(loteId, { estado: 'No Disponible' }, 'ADMINISTRADOR'),
+            () => updatedLote(loteId, { estado: 'No Disponible', estadoEsperado: 'Disponible' }, 'ADMINISTRADOR'),
         ]);
 
         expect(v.ok).toBe(true);
@@ -569,12 +569,19 @@ describe('createPrioridad frente a los demás caminos del lote', () => {
 
     test.each(ORDENES)('con el pase a No Disponible (%s)', async (_n, primero) => {
         const loteId = await loteDisponible();
-        const { p, o } = await carrera(loteId, () => updatedLote(loteId, { estado: 'No Disponible' }, 'ADMINISTRADOR'), primero);
+        // El retiro sale de un formulario que vio el lote Disponible (#396: valor esperado).
+        const { p, o } = await carrera(
+            loteId,
+            () => updatedLote(loteId, { estado: 'No Disponible', estadoEsperado: 'Disponible' }, 'ADMINISTRADOR'),
+            primero,
+        );
 
-        expect(o.ok).toBe(true);
-        expect(await estadoLote(loteId)).toBe('NO_DISPONIBLE');
-        expect(await prisma.prioridad.count({ where: { loteId, estado: 'ACTIVA' } })).toBe(0);
-        if (!primero) expect(p.ok).toBe(false);
+        // Gana el que llega primero: si la prioridad entró antes, el retiro con datos viejos responde
+        // 409 sin cancelarla; si no, el lote se retira y la prioridad posterior se rechaza.
+        expect(p.ok).toBe(primero);
+        expect(o.ok).toBe(!primero);
+        expect(await estadoLote(loteId)).toBe(primero ? 'CON_PRIORIDAD' : 'NO_DISPONIBLE');
+        expect(await prisma.prioridad.count({ where: { loteId, estado: 'ACTIVA' } })).toBe(primero ? 1 : 0);
     });
 
     test.each(ORDENES)('con la expiración de la promoción del lote (%s)', async (_n, primero) => {

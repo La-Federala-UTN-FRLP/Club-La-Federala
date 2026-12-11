@@ -1,8 +1,8 @@
 // src/services/promocion.service.ts
 import prisma from '../config/prisma';
-import { EstadoLote, EstadoPrioridad, EstadoVenta, Prisma } from '../generated/prisma';
+import { EstadoLote, EstadoPrioridad, Prisma } from '../generated/prisma';
 import { decidirCierrePromocion, estadoLoteAlLiberar, promocionVigente } from '../domain/promocion/promocionCierre.rules';
-import { whereReservaOcupaLote } from '../domain/loteState/loteState.rules';
+import { whereReservaOcupaLote, whereVentaOcupaLote } from '../domain/loteState/loteState.rules';
 import { bloquearLote, type LoteBloqueado } from './loteLock';
 import { safeErrorForLog } from '../utils/safeErrorLog';
 
@@ -178,9 +178,7 @@ export async function cerrarPromocionesActivasDelLote(tx: Prisma.TransactionClie
 export async function liberarLoteDeVentaCancelada(tx: Prisma.TransactionClient, loteId: number, ventaId: number): Promise<boolean> {
   const lote = await bloquearLote(tx, loteId);
   if (!lote || lote.estado !== EstadoLote.VENDIDO) return false;
-  const otraVenta = await tx.venta.count({
-    where: { loteId, id: { not: ventaId }, estado: { in: [EstadoVenta.INICIADA, EstadoVenta.CON_BOLETO, EstadoVenta.ESCRITURADO] } },
-  });
+  const otraVenta = await tx.venta.count({ where: whereVentaOcupaLote(loteId, ventaId) });
   if (otraVenta > 0) return false;
 
   await tx.lote.updateMany({ where: { id: loteId, estado: EstadoLote.VENDIDO }, data: { estado: EstadoLote.DISPONIBLE } });
@@ -210,7 +208,7 @@ export async function liberarLoteDeOperacion(
   now: Date = new Date(),
 ): Promise<void> {
   const estadoEsperado = operacion.tipo === 'reserva' ? EstadoLote.RESERVADO : EstadoLote.CON_PRIORIDAD;
-  let lote = await bloquearLote(tx, loteId);
+  const lote = await bloquearLote(tx, loteId);
   if (!lote || lote.estado !== estadoEsperado) return;
 
   const otra = operacion.tipo === 'reserva'
@@ -218,6 +216,26 @@ export async function liberarLoteDeOperacion(
     : await tx.prioridad.count({ where: { loteId, id: { not: operacion.id }, estado: EstadoPrioridad.ACTIVA } });
   if (otra > 0) return;
 
+  const estado = await resolverPromocionesAlLiberar(tx, loteId, lote, now);
+
+  await tx.lote.updateMany({
+    where: { id: loteId, estado: estadoEsperado },
+    data: { estado },
+  });
+}
+
+/**
+ * Con el lote ya bloqueado: cierra definitivamente las promociones activas vencidas (aunque el job
+ * todavía no las haya procesado; el precio de lista vuelve solo si el lote conserva el promocional)
+ * y devuelve el estado que corresponde al liberar el lote: EN_PROMOCION si queda una promoción
+ * activa y vigente, DISPONIBLE si no. Una promoción quitada o vencida antes no se recupera.
+ */
+async function resolverPromocionesAlLiberar(
+  tx: Prisma.TransactionClient,
+  loteId: number,
+  lote: LoteBloqueado,
+  now: Date,
+): Promise<EstadoLote> {
   const activas = await tx.promocion.findMany({ where: { loteId, activa: true }, orderBy: { id: 'asc' } });
   let hayVigente = false;
   for (const promocion of activas) {
@@ -228,11 +246,26 @@ export async function liberarLoteDeOperacion(
     const resultado = await cerrarPromocionBloqueada(tx, loteId, lote, promocion);
     if (resultado) lote = resultado;
   }
+  return estadoLoteAlLiberar(hayVigente);
+}
 
-  await tx.lote.updateMany({
-    where: { id: loteId, estado: estadoEsperado },
-    data: { estado: estadoLoteAlLiberar(hayVigente) },
-  });
+/**
+ * Habilitar un lote No Disponible desde el editor (#396, decisión aprobada): mismo criterio que
+ * liberar un lote al terminar una reserva o una prioridad (R-03.1). Vuelve a EN_PROMOCION si tiene
+ * una promoción activa y vigente (sin extender su fin); una activa vencida se cierra acá y el lote
+ * vuelve a DISPONIBLE. Debe llamarse con el lote bloqueado y todavía NO_DISPONIBLE; devuelve el
+ * estado que debe escribir el llamador.
+ */
+export async function estadoAlHabilitarLote(
+  tx: Prisma.TransactionClient,
+  loteId: number,
+  now: Date = new Date(),
+): Promise<EstadoLote> {
+  const lote = await bloquearLote(tx, loteId);
+  if (!lote || lote.estado !== EstadoLote.NO_DISPONIBLE) {
+    throw new Error(`El lote ${loteId} no está No Disponible al habilitarlo`);
+  }
+  return resolverPromocionesAlLiberar(tx, loteId, lote, now);
 }
 
 export type ResultadoCierrePromocion = 'cerrada' | 'ya_cerrada';

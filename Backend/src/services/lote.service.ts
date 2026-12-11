@@ -3,7 +3,14 @@ import { Lote, TipoLote as TipoLotePrisma, EstadoLote as EstadoLotePrisma, Subes
 import prisma from '../config/prisma';
 import { Prisma } from '../generated/prisma';
 import { cancelActivesOnNoDisponible } from '../domain/loteState/loteState.effects';
-import { bloquearLote } from './loteLock';
+import {
+  evaluarTransicionManualLote,
+  whereReservaOcupaLote,
+  whereVentaOcupaLote,
+  type OperacionesVigentesLote,
+} from '../domain/loteState/loteState.rules';
+import { bloquearLote, type LoteBloqueado } from './loteLock';
+import { estadoAlHabilitarLote } from './promocion.service';
 
 // --------- DTO <-> PRISMA maps ----------
 const tipoLoteToPrisma = (t: TipoLoteDto | undefined): TipoLotePrisma => {
@@ -104,99 +111,94 @@ function normalizeSuperficie(payload: any) {
 // Calcular ocupación de un lote (derivada de alquiler activo)
 export type OcupacionLote = 'ALQUILADO' | 'NO_ALQUILADO';
 
-async function calcularOcupacion(loteId: number): Promise<OcupacionLote> {
-  const alquilerActivo = await prisma.alquiler.findFirst({
-    where: {
-      loteId,
-      estado: 'ACTIVO',
-    },
-  });
-  return alquilerActivo ? 'ALQUILADO' : 'NO_ALQUILADO';
-}
-
-// Obtener alquiler activo de un lote
-async function getAlquilerActivo(loteId: number) {
-  return prisma.alquiler.findFirst({
-    where: {
-      loteId,
-      estado: 'ACTIVO',
-    },
-    include: {
-      inquilino: {
-        select: {
-          id: true,
-          nombre: true,
-          apellido: true,
-          razonSocial: true,
-          identificadorTipo: true,
-          identificadorValor: true,
-        },
-      },
-    },
-  });
-}
-
-// Crear o mantener alquiler activo
-async function crearOMantenerAlquiler(loteId: number, inquilinoId: number): Promise<void> {
-  // Validar que la persona esté activa
-  const persona = await prisma.persona.findUnique({
-    where: { id: inquilinoId },
-    select: { estadoOperativo: true },
+/**
+ * Alquiler del lote según la ocupación pedida (#398). Un alquiler activo es el que está en estado
+ * ACTIVO; como máximo uno por lote. Corre dentro de la transacción de updatedLote, con el lote
+ * bloqueado: dos ediciones concurrentes se serializan y nunca dejan dos alquileres activos.
+ * - ALQUILADO con el mismo inquilino: no hace nada. Con otro inquilino: finaliza el activo y crea
+ *   uno nuevo (comportamiento existente de cambio de inquilino).
+ * - NO_ALQUILADO: finaliza el activo; repetirlo no tiene efectos. Se permite aunque el lote esté
+ *   No Disponible (la disponibilidad comercial y la ocupación son independientes).
+ * - alquilerActivoEsperadoId (obligatorio, null si el formulario no vio ninguno) debe ser el activo
+ *   vigente; si no, 409 sin tocar nada.
+ * Con datos heredados de varios activos en el mismo lote responde 409 sin modificarlos (#315).
+ */
+async function sincronizarAlquiler(
+  tx: Prisma.TransactionClient,
+  loteId: number,
+  ocupacion: OcupacionLote,
+  inquilinoId: number | undefined,
+  alquilerActivoEsperadoId: number | null,
+): Promise<void> {
+  const activos = await tx.alquiler.findMany({
+    where: { loteId, estado: 'ACTIVO' },
+    select: { id: true, inquilinoId: true },
+    orderBy: { id: 'asc' },
   });
 
-  if (!persona) {
-    const error: any = new Error('Persona no encontrada');
-    error.statusCode = 404;
+  // Datos heredados (#315): varios alquileres activos en el mismo lote. No hay regla para decidir
+  // cuál es el correcto: no se elige ni se finaliza ninguno automáticamente. Se rechaza cambiar la
+  // ocupación hasta conciliarlo; las ediciones que no tocan la ocupación siguen funcionando.
+  if (activos.length > 1) {
+    const error: any = new Error(
+      'El lote tiene más de un alquiler activo (datos heredados). Hay que conciliarlo antes de cambiar la ocupación.',
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+  const actual = activos[0] ?? null;
+
+  // El formulario informa qué alquiler activo vio (null: ninguno). Si ya no es el vigente, otra
+  // operación cambió la ocupación: una finalización o un cambio de inquilino viejos no tocan un
+  // alquiler posterior, y dos altas concurrentes no se convierten en un cambio de inquilino.
+  if ((actual?.id ?? null) !== alquilerActivoEsperadoId) {
+    const error: any = new Error('La ocupación del lote cambió desde que abriste el formulario. Revisá los datos y volvé a intentarlo.');
+    error.statusCode = 409;
     throw error;
   }
 
+  const vigente = ocupacion === 'ALQUILADO' && actual?.inquilinoId === inquilinoId ? actual : undefined;
+  const aFinalizar = actual && actual !== vigente ? [actual.id] : [];
+  if (aFinalizar.length > 0) {
+    await tx.alquiler.updateMany({
+      where: { id: { in: aFinalizar }, estado: 'ACTIVO' },
+      data: { estado: 'FINALIZADO', fechaFin: new Date() },
+    });
+  }
+  if (ocupacion === 'ALQUILADO' && !vigente) {
+    await tx.alquiler.create({
+      data: { loteId, inquilinoId: inquilinoId as number, estado: 'ACTIVO', fechaInicio: new Date() },
+    });
+  }
+}
+
+/** Reglas existentes para asignar una persona como inquilina: tiene que existir y estar OPERATIVO. */
+function assertInquilinoAsignable(persona: { estadoOperativo: string } | null): void {
+  if (!persona) {
+    const error: any = new Error('Persona inquilino no encontrada');
+    error.statusCode = 404;
+    throw error;
+  }
   if (persona.estadoOperativo !== 'OPERATIVO') {
     const error: any = new Error('No se puede asignar un inquilino inactivo');
     error.statusCode = 400;
     throw error;
   }
-
-  // Verificar si ya existe un alquiler activo
-  const alquilerExistente = await getAlquilerActivo(loteId);
-
-  if (alquilerExistente) {
-    // Si el inquilino es el mismo, no hacer nada
-    if (alquilerExistente.inquilinoId === inquilinoId) {
-      return;
-    }
-    // Si es diferente, finalizar el anterior y crear uno nuevo
-    await prisma.alquiler.update({
-      where: { id: alquilerExistente.id },
-      data: {
-        estado: 'FINALIZADO',
-        fechaFin: new Date(),
-      },
-    });
-  }
-
-  // Crear nuevo alquiler activo
-  await prisma.alquiler.create({
-    data: {
-      loteId,
-      inquilinoId,
-      estado: 'ACTIVO',
-      fechaInicio: new Date(),
-    },
-  });
 }
 
-// Finalizar alquiler activo si existe
-async function finalizarAlquilerActivo(loteId: number): Promise<void> {
-  const alquilerActivo = await getAlquilerActivo(loteId);
-  if (alquilerActivo) {
-    await prisma.alquiler.update({
-      where: { id: alquilerActivo.id },
-      data: {
-        estado: 'FINALIZADO',
-        fechaFin: new Date(),
-      },
-    });
-  }
+/**
+ * Revalida la persona inquilina dentro de la transacción del lote (PR #426). La validación previa
+ * puede quedar vieja: una baja lógica o un borrado definitivo pueden confirmar mientras la edición
+ * espera el lote. FOR SHARE protege la fila hasta el commit:
+ * - si la baja (eliminarPersona, FOR NO KEY UPDATE) o el borrado (FOR UPDATE) confirmaron antes, acá
+ *   se ve la persona dada de baja (400) o inexistente (404) y no se crea el alquiler;
+ * - si llegan después, esperan este commit y al revisar los alquileres activos ven el nuevo (409).
+ * Orden de locks: lote → persona. La baja y el borrado de personas no bloquean lotes: sin ciclo.
+ */
+async function revalidarInquilino(tx: Prisma.TransactionClient, inquilinoId: number): Promise<void> {
+  const [persona] = await tx.$queryRaw<Array<{ estadoOperativo: string }>>`
+    SELECT "estadoOperativo"::text AS "estadoOperativo" FROM "Persona" WHERE "id" = ${inquilinoId} FOR SHARE`;
+  assertInquilinoAsignable(persona ?? null);
 }
 
 // Normaliza filtros de query (DTO) a enums Prisma
@@ -260,6 +262,43 @@ function filterByOcupacion(lotes: any[], ocupacion?: 'ALQUILADO' | 'NO_ALQUILADO
 // ---------------------------------------
 
 // inmobiliariaId: tenant del actor (req.user), para distinguir prioridades propias de ajenas.
+/**
+ * Alquiler activo que informan el listado, el detalle y la respuesta de la edición (#398, PR #426):
+ * una sola regla de selección para los tres. Con datos heredados de varios activos (#315) se muestra
+ * el de menor id, sin elegirlo ni conciliarlo: cambiar la ocupación sigue respondiendo 409 hasta
+ * conciliarlos (sincronizarAlquiler).
+ */
+const INCLUDE_ALQUILER_ACTIVO = {
+  alquileres: {
+    where: { estado: 'ACTIVO' },
+    include: {
+      inquilino: {
+        select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true },
+      },
+    },
+    orderBy: { id: 'asc' },
+    take: 1,
+  },
+} satisfies Prisma.LoteInclude;
+
+type AlquilerActivoIncluido = { id: number; inquilinoId: number; fechaInicio: Date; inquilino: unknown };
+
+/** Agrega alquilerActivo y ocupacion a un lote leído con INCLUDE_ALQUILER_ACTIVO. */
+function conOcupacion<L extends { alquileres: AlquilerActivoIncluido[]; inquilino?: unknown; inquilinoId?: number | null }>(lote: L) {
+  const alquilerActivo = lote.alquileres[0] ?? null;
+  const ocupacion: OcupacionLote = alquilerActivo ? 'ALQUILADO' : 'NO_ALQUILADO';
+  return {
+    ...lote,
+    alquilerActivo: alquilerActivo
+      ? { id: alquilerActivo.id, inquilino: alquilerActivo.inquilino, fechaInicio: alquilerActivo.fechaInicio }
+      : null,
+    ocupacion,
+    // Inquilino legacy por compatibilidad (se prefiere el del alquiler activo)
+    inquilino: alquilerActivo?.inquilino || lote.inquilino || null,
+    inquilinoId: alquilerActivo?.inquilinoId || lote.inquilinoId || null,
+  };
+}
+
 export async function getAllLotes(query: any = {}, role?: string, inmobiliariaId?: number | null) {
   const where = buildWhereFromQueryDTO(query, role);
 
@@ -272,22 +311,7 @@ export async function getAllLotes(query: any = {}, role?: string, inmobiliariaId
         propietario: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
         fraccion: { select: { numero: true } },
         inquilino: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
-        alquileres: {
-          where: { estado: 'ACTIVO' },
-          include: {
-            inquilino: {
-              select: {
-                id: true,
-                nombre: true,
-                apellido: true,
-                razonSocial: true,
-                identificadorTipo: true,
-                identificadorValor: true,
-              },
-            },
-          },
-          take: 1,
-        },
+        ...INCLUDE_ALQUILER_ACTIVO,
         promociones: {
           where: { activa: true },
           select: {
@@ -318,23 +342,7 @@ export async function getAllLotes(query: any = {}, role?: string, inmobiliariaId
   ]);
 
   // Enriquecer lotes con alquilerActivo y ocupacion
-  const lotesEnriquecidos = lotes.map((lote) => {
-    const alquilerActivo = lote.alquileres?.[0] || null;
-    const ocupacion: OcupacionLote = alquilerActivo ? 'ALQUILADO' : 'NO_ALQUILADO';
-    
-    return {
-      ...lote,
-      alquilerActivo: alquilerActivo ? {
-        id: alquilerActivo.id,
-        inquilino: alquilerActivo.inquilino,
-        fechaInicio: alquilerActivo.fechaInicio,
-      } : null,
-      ocupacion,
-      // Mantener inquilino legacy por compatibilidad (usar alquilerActivo.inquilino si existe)
-      inquilino: alquilerActivo?.inquilino || lote.inquilino || null,
-      inquilinoId: alquilerActivo?.inquilinoId || lote.inquilinoId || null,
-    };
-  });
+  const lotesEnriquecidos = lotes.map(conOcupacion);
 
   // Filtrar por ocupación si viene en query
   let lotesFiltrados = lotesEnriquecidos;
@@ -361,22 +369,7 @@ export async function getLoteById(id: number, role?: string, inmobiliariaId?: nu
       propietario: { select: { nombre: true, apellido: true, razonSocial: true, id: true, identificadorTipo: true, identificadorValor: true } },
       fraccion: { select: { numero: true } },
       inquilino: { select: { nombre: true, apellido: true, razonSocial: true, id: true, identificadorTipo: true, identificadorValor: true } },
-      alquileres: {
-        where: { estado: 'ACTIVO' },
-        include: {
-          inquilino: {
-            select: {
-              id: true,
-              nombre: true,
-              apellido: true,
-              razonSocial: true,
-              identificadorTipo: true,
-              identificadorValor: true,
-            },
-          },
-        },
-        take: 1,
-      },
+      ...INCLUDE_ALQUILER_ACTIVO,
       promociones: {
         where: { activa: true },
         select: {
@@ -397,21 +390,7 @@ export async function getLoteById(id: number, role?: string, inmobiliariaId?: nu
   }
 
   // Enriquecer con alquilerActivo y ocupacion
-  const alquilerActivo = lote.alquileres?.[0] || null;
-  const ocupacion: OcupacionLote = alquilerActivo ? 'ALQUILADO' : 'NO_ALQUILADO';
-  
-  const loteEnriquecido = {
-    ...lote,
-    alquilerActivo: alquilerActivo ? {
-      id: alquilerActivo.id,
-      inquilino: alquilerActivo.inquilino,
-      fechaInicio: alquilerActivo.fechaInicio,
-    } : null,
-    ocupacion,
-    // Mantener inquilino legacy por compatibilidad
-    inquilino: alquilerActivo?.inquilino || lote.inquilino || null,
-    inquilinoId: alquilerActivo?.inquilinoId || lote.inquilinoId || null,
-  };
+  const loteEnriquecido = conOcupacion(lote);
 
   if (role === 'TECNICO') {
     return stripFieldsForTecnico(loteEnriquecido);
@@ -423,9 +402,24 @@ export async function getLoteById(id: number, role?: string, inmobiliariaId?: nu
 }
 
 
+export const MENSAJE_ESTADO_INICIAL_LOTE =
+  'Un lote nuevo solo puede crearse Disponible o No Disponible: Reservado, Vendido, En Promoción y Con Prioridad resultan de su operación (reserva, venta, promoción o prioridad).';
+
 export async function createLote(data: any): Promise<Lote> {
   // La validación de Zod ya se aseguró de que los campos requeridos existan.
   // Mantenemos la lógica de negocio específica que no cubre Zod.
+
+  // Alta habitual (decisión aprobada, R-01): solo Disponible o No Disponible. Un estado comercial
+  // derivado sin su operación no se crea desde acá; la importación de datos históricos es otro
+  // procedimiento (#315). Se valida antes de cualquier escritura.
+  if (data.estado !== undefined) {
+    const estadoInicial = estadoLoteToPrisma(data.estado);
+    if (estadoInicial !== EstadoLotePrisma.DISPONIBLE && estadoInicial !== EstadoLotePrisma.NO_DISPONIBLE) {
+      const error: any = new Error(MENSAJE_ESTADO_INICIAL_LOTE);
+      error.statusCode = 400;
+      throw error;
+    }
+  }
 
   // Regla: precio solo si es Lote Venta
   if (data.tipo === 'Lote Venta' && data.precio == null) {
@@ -531,7 +525,7 @@ export async function createLote(data: any): Promise<Lote> {
   });
 }
 
-export async function updatedLote(id: number, data: any, role?: string): Promise<Lote> {
+export async function updatedLote(id: number, data: any, role?: string) {
   let payload = data;
   if (role === 'TECNICO') {
     const allowedFields = ['subestado', 'superficie', 'archivos'];
@@ -596,113 +590,70 @@ export async function updatedLote(id: number, data: any, role?: string): Promise
 
   // La autorización para TECNICO ya fue manejada por el middleware y la lógica en getLoteById.
   // Aquí solo transformamos el DTO para la actualización.
+  // estadoEsperado, precioEsperado y alquilerActivoEsperadoId (#396) no se escriben: son los valores
+  // que vio el formulario al abrirse, para detectar que otra operación cambió el lote mientras tanto.
+  const {
+    estado, subestado, tipo, propietarioId, inquilinoId, ocupacion, ubicacionId, superficie, calle, numeroCalle,
+    estadoEsperado, precioEsperado, alquilerActivoEsperadoId, ...rest
+  } = payload;
   const dataToUpdate: Prisma.LoteUpdateInput = {};
-  const { estado, subestado, tipo, propietarioId, inquilinoId, ocupacion, ubicacionId, superficie, calle, numeroCalle, ...rest } = payload;
+
+  // #396/#398: un cambio comercial (estado, precio u ocupación) informa el valor que vio el
+  // formulario. Omitirlo no equivale a "no había nada": sin él no se puede saber si otra operación
+  // cambió el lote mientras tanto. null sí es un valor (sin precio, sin alquiler activo).
+  const faltantes = [
+    estado !== undefined && estadoEsperado === undefined ? 'estadoEsperado' : null,
+    rest.precio !== undefined && precioEsperado === undefined ? 'precioEsperado' : null,
+    ocupacion !== undefined && alquilerActivoEsperadoId === undefined ? 'alquilerActivoEsperadoId' : null,
+  ].filter(Boolean);
+  if (faltantes.length > 0) {
+    const error: any = new Error(
+      `Para cambiar el estado, el precio o la ocupación del lote indicá el valor que tenía al abrir el formulario (${faltantes.join(', ')}).`,
+    );
+    error.statusCode = 400;
+    throw error;
+  }
 
   // ===================
-  // Manejo de OCUPACIÓN (nueva lógica)
+  // Validaciones de entrada de OCUPACIÓN (sin depender del estado del lote)
   // ===================
-  if (ocupacion !== undefined) {
-    // Validación: NO_DISPONIBLE no permite ocupación ALQUILADO
-    if (ocupacion === 'ALQUILADO' && loteActual.estado === 'NO_DISPONIBLE') {
-      const error: any = new Error('No se puede alquilar un lote en estado NO DISPONIBLE');
-      error.statusCode = 400;
-      throw error;
-    }
-
+  if (ocupacion === 'ALQUILADO') {
     // Validación: si ocupacion=ALQUILADO, inquilinoId es requerido
-    if (ocupacion === 'ALQUILADO' && (!inquilinoId || inquilinoId <= 0)) {
+    if (!inquilinoId || inquilinoId <= 0) {
       const error: any = new Error('Debes seleccionar un inquilino si la ocupación es Alquilado');
       error.statusCode = 400;
       throw error;
     }
-
-    if (ocupacion === 'ALQUILADO') {
-      // Validar que la persona inquilino esté activa
-      const personaInquilino = await prisma.persona.findUnique({
-        where: { id: inquilinoId },
-        select: { estadoOperativo: true },
-      });
-
-      if (!personaInquilino) {
-        const error: any = new Error('Persona inquilino no encontrada');
-        error.statusCode = 404;
-        throw error;
-      }
-
-      if (personaInquilino.estadoOperativo !== 'OPERATIVO') {
-        const error: any = new Error('No se puede asignar un inquilino inactivo');
-        error.statusCode = 400;
-        throw error;
-      }
-
-      // Crear o mantener alquiler activo
-      await crearOMantenerAlquiler(id, inquilinoId);
-    } else if (ocupacion === 'NO_ALQUILADO') {
-      // Finalizar alquiler activo si existe
-      await finalizarAlquilerActivo(id);
-    }
+    // Validación previa para fallar rápido; la que decide corre con el lote bloqueado (abajo).
+    const personaInquilino = await prisma.persona.findUnique({
+      where: { id: inquilinoId },
+      select: { estadoOperativo: true },
+    });
+    assertInquilinoAsignable(personaInquilino);
   }
-  
-  // Procesar estado (NO debe incluir ALQUILADO como estado válido)
-  if (estado) {
-    const estadoPrisma = estadoLoteToPrisma(estado);
-    // Validar que no se intente establecer ALQUILADO como estado (ya no es válido)
-    if (estadoPrisma === EstadoLotePrisma.ALQUILADO) {
-      const error: any = new Error('ALQUILADO ya no es un estado válido. Usa Ocupación en su lugar');
-      error.statusCode = 400;
-      throw error;
-    }
-    dataToUpdate.estado = estadoPrisma;
-  }
-  
+
+  // Procesar estado (la transición se valida con el lote bloqueado, más abajo)
+  const estadoNuevo = estado ? estadoLoteToPrisma(estado) : undefined;
+  if (estadoNuevo) dataToUpdate.estado = estadoNuevo;
+
   if (subestado) dataToUpdate.subestado = subestadoLoteToPrisma(subestado);
   if (tipo) dataToUpdate.tipo = tipoLoteToPrisma(tipo);
   if (propietarioId) dataToUpdate.propietario = { connect: { id: propietarioId } };
-  
-  // Manejar ubicación
-  if (calle && numeroCalle !== undefined && numeroCalle !== null && numeroCalle > 0) {
-    // Solo procesar si tenemos AMBOS: calle Y número válido
-    const loteActual = await prisma.lote.findUnique({
-      where: { id },
-      include: { ubicacion: true },
-    });
 
-    if (loteActual?.ubicacion?.id) {
-      // Actualizar ubicación existente
-      await prisma.ubicacion.update({
-        where: { id: loteActual.ubicacion.id },
-        data: {
-          calle: calle as any,
-          numero: numeroCalle,
-        },
-      });
-    } else {
-      // Crear nueva ubicación conectada directamente al lote
-      // Usamos nested create dentro del update del lote
-      dataToUpdate.ubicacion = {
-        create: {
-          calle: calle as any,
-          numero: numeroCalle,
-        },
-      };
-    }
-  } else if (ubicacionId) {
-    // Si solo se proporciona ubicacionId (sin calle/numero), conectar ubicación existente
+  // Ubicación: con calle y número se actualiza la existente o se crea (dentro de la transacción);
+  // con solo ubicacionId se conecta una existente.
+  const cambiaCalle = Boolean(calle) && numeroCalle !== undefined && numeroCalle !== null && numeroCalle > 0;
+  if (!cambiaCalle && ubicacionId) {
     dataToUpdate.ubicacion = { connect: { id: ubicacionId } };
   }
-  
+
   // Superficie: si se envía explícitamente, usarla
   if (superficie !== undefined) {
     dataToUpdate.superficie = superficie;
   }
 
-  // Asignar el resto de los campos (excluyendo calle, numeroCalle, inquilinoId y ocupacion que ya se procesaron)
-  // Excluir también campos que no deben actualizarse directamente
-  const { calle: _, numeroCalle: __, inquilinoId: ___, ocupacion: ____, ...restFields } = rest;
-  Object.assign(dataToUpdate, restFields);
-
-  const pasaANoDisponible = Boolean(estado) && estadoLoteToPrisma(estado) === EstadoLotePrisma.NO_DISPONIBLE;
+  // Asignar el resto de los campos descriptivos (precio, descripción, deuda, número de partida…)
+  Object.assign(dataToUpdate, rest);
 
   try {
     const include = {
@@ -722,45 +673,146 @@ export async function updatedLote(id: number, data: any, role?: string): Promise
         },
         take: 1,
       },
+      // PR #426: la respuesta informa el alquiler activo resultante de esta transacción (se lee en el
+      // mismo UPDATE, después de sincronizarAlquiler). Sin él, el editor reabierto sin recargar
+      // informaba alquilerActivoEsperadoId: null y finalizar un alquiler existente daba 409.
+      ...INCLUDE_ALQUILER_ACTIVO,
     } satisfies Prisma.LoteInclude;
 
-    if (pasaANoDisponible) {
-      // Pase a NO_DISPONIBLE (#356, bug QA 24): con el lote bloqueado (orden de locks, ver
-      // loteLock.ts) se revalida que no tenga una venta en curso operativa y se cancelan las
-      // operaciones activas en la misma transacción que el cambio de estado. Una venta que confirma
-      // mientras tanto hace fallar el retiro con 409 en lugar de quedar cancelada sobre un lote retirado.
-      return await prisma.$transaction(async (tx) => {
-        const bloqueado = await bloquearLote(tx, id);
-        if (bloqueado && bloqueado.estado !== EstadoLotePrisma.NO_DISPONIBLE) {
-          const ventaEnCurso = await tx.venta.findFirst({
-            where: {
-              loteId: id,
-              estado: { in: [EstadoVentaPrisma.INICIADA, EstadoVentaPrisma.CON_BOLETO] },
-              estadoOperativo: 'OPERATIVO',
-            },
-            select: { id: true },
-          });
-          if (ventaEnCurso) throw ventaEnCursoError();
-          await cancelActivesOnNoDisponible(id, tx);
-        }
-        return tx.lote.update({ where: { id }, data: dataToUpdate, include });
-      });
-    }
+    // #396 / #398: todo lo que depende del estado comercial del lote se decide y se escribe en una
+    // transacción con el lote bloqueado (orden de locks: lote → alquiler/ubicación → operaciones
+    // canceladas → lote; ver loteLock.ts). Las lecturas previas solo sirven para fallar rápido.
+    return await prisma.$transaction(async (tx) => {
+      const bloqueado = await bloquearLote(tx, id);
+      if (!bloqueado) {
+        const error: any = new Error('Lote no encontrado');
+        error.statusCode = 404;
+        throw error;
+      }
 
-    const updated = await prisma.lote.update({
-      where: { id },
-      data: dataToUpdate,
-      include,
+      assertSinCambiosDesdeElFormulario(bloqueado, { estadoEsperado, precioEsperado });
+
+      if (estadoNuevo && estadoNuevo !== bloqueado.estado) {
+        const rechazo = evaluarTransicionManualLote(bloqueado.estado, estadoNuevo, await operacionesVigentes(tx, id));
+        if (rechazo) {
+          const error: any = new Error(rechazo.message);
+          error.statusCode = rechazo.statusCode;
+          throw error;
+        }
+        // Habilitar un lote No Disponible: vuelve a En Promoción si tiene una promoción vigente; una
+        // vencida se cierra acá (aunque el job no haya corrido) y el lote queda Disponible.
+        if (estadoNuevo === EstadoLotePrisma.DISPONIBLE && bloqueado.estado === EstadoLotePrisma.NO_DISPONIBLE) {
+          dataToUpdate.estado = await estadoAlHabilitarLote(tx, id);
+        }
+      }
+
+      if (ocupacion !== undefined) {
+        const estadoEfectivo = estadoNuevo ?? bloqueado.estado;
+        if (ocupacion === 'ALQUILADO' && estadoEfectivo === EstadoLotePrisma.NO_DISPONIBLE) {
+          const error: any = new Error('No se puede alquilar un lote en estado NO DISPONIBLE');
+          error.statusCode = 400;
+          throw error;
+        }
+        if (ocupacion === 'ALQUILADO') await revalidarInquilino(tx, inquilinoId);
+        await sincronizarAlquiler(tx, id, ocupacion, inquilinoId, alquilerActivoEsperadoId);
+      }
+
+      if (cambiaCalle) {
+        const actual = await tx.lote.findUnique({ where: { id }, select: { ubicacion: { select: { id: true } } } });
+        if (actual?.ubicacion?.id) {
+          await tx.ubicacion.update({ where: { id: actual.ubicacion.id }, data: { calle: calle as any, numero: numeroCalle } });
+        } else {
+          dataToUpdate.ubicacion = { create: { calle: calle as any, numero: numeroCalle } };
+        }
+      }
+
+      // Pase a NO_DISPONIBLE (#356, bug QA 24): se revalida que no tenga una venta en curso operativa
+      // y se cancelan las operaciones activas en la misma transacción que el cambio de estado.
+      if (estadoNuevo === EstadoLotePrisma.NO_DISPONIBLE && bloqueado.estado !== EstadoLotePrisma.NO_DISPONIBLE) {
+        const ventaEnCurso = await tx.venta.findFirst({
+          where: {
+            loteId: id,
+            estado: { in: [EstadoVentaPrisma.INICIADA, EstadoVentaPrisma.CON_BOLETO] },
+            estadoOperativo: 'OPERATIVO',
+          },
+          select: { id: true },
+        });
+        if (ventaEnCurso) throw ventaEnCursoError();
+        await cancelActivesOnNoDisponible(id, tx);
+      }
+
+      return conOcupacion(await tx.lote.update({ where: { id }, data: dataToUpdate, include }));
     });
-    return updated;
   } catch (e: any) {
     if (e.code === 'P2025') { // Código de error de Prisma para "registro no encontrado"
       const error = new Error('Lote no encontrado');
       (error as any).statusCode = 404;
       throw error;
     }
+    if (esViolacionAlquilerActivoPorLote(e)) {
+      const error = new Error('El lote ya tiene un alquiler activo. Revisá los datos y volvé a intentarlo.');
+      (error as any).statusCode = 409;
+      throw error;
+    }
     throw e; // Re-lanzar otros errores (los 500 los registra el error middleware)
   }
+}
+
+// Índice único parcial candidato (T-10, migraciones-pendientes/20261210120100_alquiler_activo_unico_por_lote):
+// un alquiler ACTIVO por lote. Prisma 6 no expresa índices parciales.
+export const INDICE_ALQUILER_ACTIVO_POR_LOTE = 'Alquiler_loteId_activo_key';
+
+function esViolacionAlquilerActivoPorLote(e: any): boolean {
+  if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== 'P2002') return false;
+  const target = e.meta?.target;
+  if (typeof target === 'string') return target === INDICE_ALQUILER_ACTIVO_POR_LOTE;
+  return Array.isArray(target) && (target.includes(INDICE_ALQUILER_ACTIVO_POR_LOTE) || (target.length === 1 && target[0] === 'loteId'));
+}
+
+const ETIQUETA_ESTADO_LOTE: Partial<Record<EstadoLotePrisma, string>> = {
+  DISPONIBLE: 'Disponible',
+  RESERVADO: 'Reservado',
+  VENDIDO: 'Vendido',
+  NO_DISPONIBLE: 'No Disponible',
+  ALQUILADO: 'Alquilado',
+  EN_PROMOCION: 'En Promoción',
+  CON_PRIORIDAD: 'Con Prioridad',
+};
+
+function loteCambioError(detalle: string): Error {
+  const error: any = new Error(`El lote cambió desde que abriste el formulario (${detalle}). Revisá los datos y volvé a intentarlo.`);
+  error.statusCode = 409;
+  return error;
+}
+
+/**
+ * Control optimista localizado (#396): si el formulario informa el estado o el precio que vio al
+ * abrirse, deben coincidir con los vigentes (leídos con el lote bloqueado). Así un cambio comercial
+ * intencional hecho sobre datos viejos no pisa una reserva, venta, promoción o edición posterior.
+ */
+function assertSinCambiosDesdeElFormulario(
+  bloqueado: LoteBloqueado,
+  esperado: { estadoEsperado?: string; precioEsperado?: number | null },
+): void {
+  if (esperado.estadoEsperado !== undefined && estadoLoteToPrisma(esperado.estadoEsperado as EstadoLoteDto) !== bloqueado.estado) {
+    throw loteCambioError(`estado actual: ${ETIQUETA_ESTADO_LOTE[bloqueado.estado] ?? bloqueado.estado}`);
+  }
+  if (esperado.precioEsperado !== undefined) {
+    const vigente = bloqueado.precio === null ? null : new Prisma.Decimal(bloqueado.precio);
+    const igual = esperado.precioEsperado === null ? vigente === null : vigente !== null && vigente.equals(esperado.precioEsperado);
+    if (!igual) throw loteCambioError(`precio actual: ${vigente === null ? 'sin precio' : vigente.toFixed(2)}`);
+  }
+}
+
+/** Operaciones que condicionan un cambio manual de estado, leídas con el lote bloqueado. */
+async function operacionesVigentes(tx: Prisma.TransactionClient, loteId: number): Promise<OperacionesVigentesLote> {
+  const [ventas, reservas, prioridades, promociones] = await Promise.all([
+    tx.venta.count({ where: whereVentaOcupaLote(loteId) }),
+    tx.reserva.count({ where: whereReservaOcupaLote(loteId) }),
+    tx.prioridad.count({ where: { loteId, estado: 'ACTIVA' } }),
+    tx.promocion.count({ where: { loteId, activa: true } }),
+  ]);
+  return { ventaOcupa: ventas > 0, reservaOcupa: reservas > 0, prioridadActiva: prioridades > 0, promocionActiva: promociones > 0 };
 }
 
 function ventaEnCursoError(): Error {
@@ -827,17 +879,3 @@ export async function deleteLote(id: number, role?: string): Promise<DeleteLoteR
   }
   return { message: 'Lote eliminado correctamente' };
 }
-
-export async function updateLoteState(
-  id: number,
-  newState: EstadoLoteDto,
-  tx?: Prisma.TransactionClient,
-): Promise<Lote> {
-  const client = tx ?? prisma;
-  return client.lote.update({
-    where: { id },
-    data: { estado: estadoLoteToPrisma(newState) },
-  });
-}
-
-

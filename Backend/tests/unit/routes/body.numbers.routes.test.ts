@@ -197,6 +197,20 @@ describe('números no-ID del body', () => {
         expect(data).not.toHaveProperty('precio');
     });
 
+    test.each(['Reservado', 'Vendido', 'En Promoción'])('POST /lotes con estado inicial %s responde 400 sin llamar al service', async (estado) => {
+        const res = await request(app).post('/api/lotes').set(ADMIN).send({ ...loteBase, estado });
+        expect(res.status).toBe(400);
+        expect(res.body.errors).toEqual([expect.objectContaining({ field: 'estado', message: expect.stringMatching(/Disponible o No Disponible/) })]);
+        expect(m(loteService.createLote)).not.toHaveBeenCalled();
+    });
+
+    test('PUT /lotes/:id acepta los valores esperados, incluido null', async () => {
+        await request(app).put('/api/lotes/1').set(ADMIN).send({ precio: 1200, precioEsperado: null, ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: null });
+        expect(m(loteService.updatedLote)).toHaveBeenCalledWith(
+            1, { precio: 1200, precioEsperado: null, ocupacion: 'NO_ALQUILADO', alquilerActivoEsperadoId: null }, 'ADMINISTRADOR',
+        );
+    });
+
     test('POST /lotes de Espacio Comun sin precio no envía la clave al service', async () => {
         await request(app)
             .post('/api/lotes')

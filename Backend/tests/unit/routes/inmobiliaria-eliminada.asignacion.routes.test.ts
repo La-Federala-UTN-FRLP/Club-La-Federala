@@ -22,11 +22,6 @@ jest.mock('../../../src/config/prisma', () => ({
     },
 }));
 
-jest.mock('../../../src/services/lote.service', () => ({
-    ...jest.requireActual('../../../src/services/lote.service'),
-    updateLoteState: jest.fn(async () => undefined),
-}));
-
 import request from 'supertest';
 import app from '../../../src/app';
 import prismaReal from '../../../src/config/prisma';

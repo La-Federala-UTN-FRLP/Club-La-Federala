@@ -80,6 +80,37 @@ Un lote de $1.000 en promoción a $800 se reserva. La promoción vence durante l
 ### Estado
 Vigente
 
+## RN-006 - El editor de lotes no reemplaza las operaciones comerciales
+### Descripción
+Desde el editor de lotes se asignan manualmente Disponible, No Disponible y Vendido (R-01, #396). Reservado, En Promoción y Con Prioridad resultan de su operación (reserva, promoción, prioridad) y no se asignan desde el editor. Vendido exige una venta registrada. Disponible no deja sin efecto una venta, una reserva vigente, una prioridad activa ni la promoción activa de un lote En Promoción: cada una se termina con su operación. El pase a No Disponible conserva sus reglas (venta en curso operativa → se cancela primero; cancelación de reservas y prioridades activas en la misma transacción).
+**Habilitar un lote No Disponible:** sin promoción aplicable vuelve a Disponible; con una promoción activa y vigente vuelve a En Promoción (sin extender su fin); una promoción activa pero vencida se finaliza en ese momento, aunque el job todavía no la haya procesado, y el lote vuelve a Disponible. Una promoción quitada antes no se recupera, y el precio modificado después de aplicar la promoción no se pisa (RN-005).
+**Alta habitual:** un lote nuevo solo se crea Disponible o No Disponible. El alta habitual no es el procedimiento de importación de datos históricos (#315).
+El editor envía solo los campos que el usuario modificó. Un cambio de estado, precio u ocupación informa además, obligatoriamente, el valor que vio al abrir el formulario: si otra operación lo cambió mientras tanto, el cambio se rechaza sin escribir nada. Los campos modificados y los valores esperados se calculan contra los mismos datos que muestra el formulario. Si llegan datos más recientes del lote antes de que el usuario modifique algo, el formulario los adopta; si ya modificó algo, conserva lo cargado y los datos sobre los que editó, y un dato reciente nunca se interpreta como un cambio del usuario.
+### Justificación
+Una edición descriptiva no debe deshacer una operación comercial registrada después de abrir el formulario, ni el editor servir para saltear las validaciones de reservas, ventas, promociones y prioridades.
+### Impacto en el sistema
+`updatedLote` (transacción con el lote bloqueado), regla `evaluarTransicionManualLote`, editor de lotes del frontend (`LoteEditarCard`, `lotePayload.js`).
+### Ejemplo
+Un usuario abre el editor de un lote Disponible; otra persona lo reserva; el primero corrige la descripción y guarda: la descripción se guarda y el lote sigue Reservado.
+### Estado
+Vigente
+
+## RN-007 - Un lote tiene como máximo un alquiler activo
+### Descripción
+Un alquiler activo es el que está en estado Activo; como máximo uno por lote (#398). La ocupación se gestiona desde el lote: Alquilado crea el alquiler activo o, con otro inquilino, finaliza el anterior y crea uno nuevo; No alquilado lo finaliza. Los alquileres finalizados se conservan como historial.
+**Disponibilidad comercial y ocupación son independientes.** Pasar un lote a No Disponible no finaliza su alquiler ni cambia el inquilino, su historial ni sus condiciones. En un lote No Disponible el alquiler existente se conserva y se puede finalizar, pero no se crea uno nuevo ni se cambia de inquilino (cambiarlo implica finalizar el alquiler y crear otro); el rechazo no modifica el alquiler vigente ni su historial.
+**Datos heredados:** si un lote tiene más de un alquiler activo, no se elige ni se finaliza ninguno automáticamente; los cambios de ocupación se rechazan hasta conciliarlo (#315). Las demás ediciones del lote siguen funcionando.
+**Inquilino:** la persona tiene que existir y estar activa en el momento en que se crea el alquiler. Una baja de la persona que confirma mientras tanto impide el alquiler, y una persona con un alquiler activo no se da de baja. La respuesta de cada actualización del lote informa el alquiler activo resultante.
+### Justificación
+La ocupación del lote y su inquilino deben ser unívocos.
+### Impacto en el sistema
+`Alquiler`, `updatedLote` (`sincronizarAlquiler` y `revalidarInquilino`, con el lote bloqueado), `eliminarPersona` (con la persona bloqueada).
+### Ejemplo
+Dos personas marcan el mismo lote como alquilado a la vez: queda un solo alquiler activo.
+
+### Estado
+Vigente
+
 ## RN-008 - Pagos y planes se deciden sobre la situación financiera vigente de la venta
 ### Descripción
 Una venta tiene como máximo un plan de pagos vigente (`esVigente`), versionado. Reglas recuperadas del comportamiento implementado (AI-038, AI-061); las aprobadas explícitamente se indican:
@@ -94,9 +125,7 @@ Una venta tiene como máximo un plan de pagos vigente (`esVigente`), versionado.
   - La corrección de un monto mal cargado con plan vigente queda pendiente de definición (D3.2).
 - **Estado de cobro:** indicador de la venta con tres valores, Pendiente, En curso y Pago completo. No es el saldo financiero: el saldo surge de las cuotas y los pagos del plan vigente, y el estado de cobro no lo modifica.
   - **Edición manual:** Administrador y Gestor pueden fijarlo a mano desde el editor de ventas, por pedido explícito del cliente. La pantalla no lo ofrece en ventas canceladas; la API no impone esa restricción. Editarlo no toca cuotas, pagos ni saldo.
-  - **Recálculo automático:** ocurre solo al registrar un pago, al aplicar un recargo y al reemplazar el plan. Es Pago completo si el saldo considerado es 0, Pendiente si no hay importe pagado y En curso en otro caso:
-    - pago y recargo consideran las cuotas del plan vigente (Σ pagado y Σ saldo de esas cuotas);
-    - el reemplazo considera todos los pagos de la venta y el saldo del plan nuevo.
+  - **Recálculo automático:** ocurre solo al registrar un pago, al aplicar un recargo y al reemplazar el plan. Es Pago completo si el saldo considerado es 0, Pendiente si no hay importe pagado y En curso en otro caso: pago y recargo consideran las cuotas del plan vigente (Σ pagado y Σ saldo de esas cuotas); el reemplazo considera todos los pagos de la venta y el saldo del plan nuevo.
   - **Sin recálculo:** el alta del plan inicial, la cancelación y los demás cambios de la venta no lo recalculan; conserva el valor anterior, manual o calculado.
   - **Sobrescritura:** un valor fijado a mano se sobrescribe sin aviso en la próxima operación que lo recalcula.
   - **Efectos:** se muestra en la tabla, la ficha y la pantalla de pagos de la venta. Escriturado más Pago completo es la condición de venta finalizada, que habilita su baja.
@@ -115,5 +144,4 @@ El saldo refinanciado tiene que incluir todos los pagos confirmados: si un pago 
 `pago.service`, `pagoPlanReemplazo.service`, `ventaLock.ts` (bloqueo de la venta, también usado por los cambios de estado y de monto de `venta.service`), `pago.validation` (`planVigenteEsperadoId`), pantalla de pagos y editor de la venta.
 ### Ejemplo
 Venta de $9.000 con plan de 3 cuotas de $3.000 y un pago de $1.000. Un operador prepara un reemplazo por el saldo de $8.000 mientras otro registra $500. Si el pago confirma primero, el reemplazo se rechaza: el saldo ya es $7.500. Si el reemplazo confirma primero, el pago se rechaza y la cuota del plan anterior queda como estaba. En ningún caso la deuda total supera los $9.000.
-### Estado
-Vigente
+

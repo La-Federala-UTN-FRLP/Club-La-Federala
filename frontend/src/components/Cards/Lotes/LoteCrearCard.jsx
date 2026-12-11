@@ -20,11 +20,11 @@ const TIPOS = [
   { value: "Espacio Comun", label: "Espacio Común" },
 ];
 
-// Estados editables: solo los que se pueden seleccionar manualmente
+// Estados iniciales del alta (R-01, decisión aprobada): Reservado, Vendido, En Promoción y Con
+// Prioridad resultan de su operación; el backend rechaza crearlos directamente.
 const ESTADOS_EDITABLES_LOTE = [
   { value: "Disponible", label: "Disponible" },
   { value: "No Disponible", label: "No Disponible" },
-  { value: "Vendido", label: "Vendido" },
 ];
 
 const SUBESTADOS = [
