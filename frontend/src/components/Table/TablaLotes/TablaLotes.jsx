@@ -29,7 +29,7 @@ import ColumnPicker from './parts/ColumnPicker';
 import StatusBadge, { estadoBadge } from './cells/StatusBadge';
 import SubstatusBadge, { subestadoBadge } from './cells/SubstatusBadge';
 import { fmtMoney, fmtM2, fmtM, fmtEstado } from './utils/formatters';
-import { getPropietarioNombre, getUbicacion, getTipo, getFraccion, getInquilino, getOcupacion, getNumPartida, getLoteIdFormatted } from './utils/getters';
+import { getPropietarioNombre, getPropietarioResumen, getUbicacion, getTipo, getFraccion, getInquilino, getOcupacion, getNumPartida, getLoteIdFormatted } from './utils/getters';
 
 // Preset con columnas/anchos/plantillas
 import { lotesTablePreset as tablePreset } from './presets/lotes.table.jsx';
@@ -282,7 +282,7 @@ export default function TablaLotes({
   const helpers = useMemo(() => ({
     cells: { estadoBadge, subestadoBadge, StatusBadge, SubstatusBadge },
     fmt: { fmtMoney, fmtM2, fmtM, fmtEstado },
-    getters: { getPropietarioNombre, getUbicacion, getTipo, getFraccion, getInquilino, getOcupacion, getNumPartida, getLoteIdFormatted },
+    getters: { getPropietarioNombre, getPropietarioResumen, getUbicacion, getTipo, getFraccion, getInquilino, getOcupacion, getNumPartida, getLoteIdFormatted },
   }), []);
 
   // ===== catálogo de columnas desde el preset =====

@@ -13,6 +13,15 @@ export const toNumberOrNull = (val) => {
   return Number.isFinite(n) ? n : null;
 };
 
+/**
+ * IDs de copropietarios normalizados (#427): números, sin repetidos y ordenados. El orden no es un
+ * cambio. null/undefined (lote que no informó sus copropietarios) se conserva como null.
+ */
+export const normalizarCopropietarioIds = (ids) => {
+  if (!Array.isArray(ids)) return null;
+  return [...new Set(ids.map(toNumberOrNull).filter((id) => id != null && id > 0))].sort((a, b) => a - b);
+};
+
 const texto = (v) => (v === null || v === undefined ? "" : String(v).trim());
 const cambio = (a, b) => texto(a) !== texto(b);
 const cambioNumero = (a, b) => toNumberOrNull(a) !== toNumberOrNull(b);
@@ -58,6 +67,15 @@ export function construirPayloadLote({ form, inicial, detalle, puedeEditarComerc
 
   const propietarioId = toNumberOrNull(form.propietarioId);
   if (cambioNumero(form.propietarioId, inicial.propietarioId) && propietarioId) payload.propietarioId = propietarioId;
+
+  // Copropietarios (#427): el backend reemplaza el conjunto completo, así que se envía solo si el
+  // usuario lo cambió. Si el lote abierto no informaba sus copropietarios (null), nunca se envía: un
+  // conjunto armado sin conocer el vigente borraría los existentes.
+  const copropietariosIniciales = normalizarCopropietarioIds(inicial.copropietarioIds);
+  const copropietarios = normalizarCopropietarioIds(form.copropietarioIds);
+  if (copropietariosIniciales && copropietarios && copropietarios.join(",") !== copropietariosIniciales.join(",")) {
+    payload.copropietarioIds = copropietarios;
+  }
 
   // Ocupación: cambiar de alquilado a no alquilado (o al revés) o de inquilino.
   const cambiaOcupacion = cambio(form.ocupacion, inicial.ocupacion);

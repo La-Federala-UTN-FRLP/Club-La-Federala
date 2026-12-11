@@ -86,7 +86,9 @@ export default function LoteVerCard({
       // Si ya tenemos los datos completos, no hacer la llamada
       // Si el lote tiene ocupación ALQUILADO o alquilerActivo, también necesitamos verificar inquilino
       const needsInquilino = currentLot?.ocupacion === 'ALQUILADO' || currentLot?.alquilerActivo || currentLot?.alquiler === true;
-      if (hasPropietario && hasUbicacion && (!needsInquilino || hasInquilino)) return;
+      // #427: el listado y el detalle informan los copropietarios; si el lote no los trae, se pide el detalle.
+      const hasCopropietarios = Array.isArray(currentLot?.copropietarios);
+      if (hasPropietario && hasUbicacion && hasCopropietarios && (!needsInquilino || hasInquilino)) return;
 
       try {
         const response = await getLoteById(idToUse);
@@ -227,6 +229,15 @@ export default function LoteVerCard({
     return safe(full || nombre || apellido);
   }, [lot]);
 
+  // #427: titulares además del principal, "Nombre Apellido" (o razón social) separados por coma.
+  const copropietariosNombres = useMemo(() => {
+    const lista = Array.isArray(lot?.copropietarios) ? lot.copropietarios : [];
+    const nombres = lista
+      .map((c) => c?.razonSocial || [c?.nombre, c?.apellido].filter(Boolean).join(" "))
+      .filter(Boolean);
+    return nombres.length > 0 ? nombres.join(", ") : NA;
+  }, [lot]);
+
   const tenantName = useMemo(() => {
     const i =
       lot?.inquilino ||
@@ -293,6 +304,7 @@ export default function LoteVerCard({
       ["ESTADO", getEstadoValue(lot?.estado ?? lot?.status)],
       ["SUB-ESTADO", getEstadoValue(lot?.subestado ?? lot?.subStatus)],
       ["PROPIETARIO", ownerName],
+      ["COPROPIETARIOS", copropietariosNombres],
       ["UBICACION", ubicacion],
       ["OCUPACIÓN", ocupacion], // Reemplazar ALQUILER por OCUPACIÓN
     ];

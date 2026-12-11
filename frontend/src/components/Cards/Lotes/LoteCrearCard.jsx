@@ -14,6 +14,7 @@ import { normNum } from "../../../lib/forms/validate.js";
 import { loteCreateSchema } from "../../../lib/validations/loteCreate.schema.js";
 import LoteImageUploader from "./LoteImageUploader.jsx";
 import { applySearch } from "../../../utils/personaSearch.js";
+import CompradoresMultiSelect from "../Ventas/CompradoresMultiSelect.jsx";
 
 const TIPOS = [
   { value: "Lote Venta", label: "Lote Venta" },
@@ -99,6 +100,9 @@ export default function LoteCrearCard({
   const [showSuccess, setShowSuccess] = useState(false);
   const [images, setImages] = useState([]);
   const [busquedaPropietario, setBusquedaPropietario] = useState(null);
+  // Copropietarios (#427): personas además del propietario principal (opcional).
+  const [copropietarios, setCopropietarios] = useState([]);
+  const [errorCopropietarios, setErrorCopropietarios] = useState(null);
   const inputPropietarioRef = useRef(null);
   const dropdownPropietarioRef = useRef(null);
 
@@ -120,6 +124,13 @@ export default function LoteCrearCard({
   });
 
   const formValues = watch();
+
+  // El principal no figura también como copropietario: si se elige como principal a un copropietario,
+  // se lo quita de la lista.
+  useEffect(() => {
+    if (!formValues.propietarioId) return;
+    setCopropietarios((prev) => prev.filter((c) => String(c.id ?? c.idPersona) !== String(formValues.propietarioId)));
+  }, [formValues.propietarioId]);
 
   // Cargar fracciones y personas al abrir
   useEffect(() => {
@@ -207,6 +218,8 @@ export default function LoteCrearCard({
       setSaving(false);
       setImages([]);
       setBusquedaPropietario(null);
+      setCopropietarios([]);
+      setErrorCopropietarios(null);
       clearErrors();
     }
   }, [open, reset, clearErrors]);
@@ -215,6 +228,8 @@ export default function LoteCrearCard({
     reset(buildInitialForm());
     setError(null);
     setImages([]);
+    setCopropietarios([]);
+    setErrorCopropietarios(null);
     clearErrors();
   };
 
@@ -241,6 +256,9 @@ export default function LoteCrearCard({
         fraccionId: Number(data.fraccionId),
         propietarioId: Number(data.propietarioId),
       };
+      if (copropietarios.length > 0) {
+        payload.copropietarioIds = copropietarios.map((c) => Number(c.id ?? c.idPersona));
+      }
 
       // Campos opcionales
       if (data.superficie != null && data.superficie !== "") {
@@ -329,6 +347,9 @@ export default function LoteCrearCard({
       if (err?.statusCode === 400 || err?.response?.status === 400) {
         const errorMsg = err?.message || "Los datos ingresados no son válidos. Verifica los campos obligatorios.";
         // Si el mensaje menciona campos específicos, intentar asignarlo al campo correcto
+        if (errorMsg.toLowerCase().includes("copropietario")) {
+          setErrorCopropietarios(errorMsg);
+        }
         if (errorMsg.toLowerCase().includes("precio")) {
           setFormError("precio", {
             type: "manual",
@@ -673,6 +694,27 @@ export default function LoteCrearCard({
                 <div className="fieldError">{errors.propietarioId.message}</div>
               )}
             </div>
+
+            <CompradoresMultiSelect
+              label="Copropietarios"
+              value={copropietarios}
+              personas={personas
+                .map((p) => ({ ...p, id: p.id ?? p.idPersona }))
+                .filter((p) => String(p.id) !== String(formValues.propietarioId))}
+              onAdd={(p) => {
+                setCopropietarios((prev) => [...prev, p]);
+                setErrorCopropietarios(null);
+              }}
+              onRemove={(id) => {
+                setCopropietarios((prev) => prev.filter((c) => String(c.id) !== String(id)));
+                setErrorCopropietarios(null);
+              }}
+              error={errorCopropietarios}
+              removeTitle="Quitar copropietario"
+              placeholderVacio="Agregar copropietario (opcional)"
+              placeholderOtro="Agregar otro copropietario…"
+              emptyText="Sin copropietarios"
+            />
 
             <div className={`fieldRow ${errors.precio ? "hasError" : ""}`}>
               <div className="field-row">

@@ -1,7 +1,7 @@
 // Editor de lotes (#396): el payload lleva solo los campos modificados y, para los cambios
 // comerciales, el valor que vio el formulario al abrirse.
 import { describe, expect, it } from "vitest";
-import { construirPayloadLote, controlesOcupacion, validarOcupacionAntesDeGuardar } from "./lotePayload.js";
+import { construirPayloadLote, controlesOcupacion, normalizarCopropietarioIds, validarOcupacionAntesDeGuardar } from "./lotePayload.js";
 
 const INICIAL = {
   tipo: "Lote Venta",
@@ -132,3 +132,47 @@ describe("ocupación en lotes No Disponible", () => {
   });
 });
 
+
+describe("construirPayloadLote — copropietarios (#427)", () => {
+  const conCopropietarios = (inicialIds, formIds, opciones = {}) =>
+    construirPayloadLote({
+      form: { ...INICIAL, copropietarioIds: formIds, ...opciones.form },
+      inicial: { ...INICIAL, copropietarioIds: inicialIds },
+      detalle: { ubicacion: null, alquilerActivo: null },
+      puedeEditarComercial: opciones.puedeEditarComercial ?? true,
+      puedeVerDeuda: true,
+      estadoEsDerivado: false,
+    });
+
+  it("sin cambios en el conjunto no se envía (también si solo cambió el orden)", () => {
+    expect(conCopropietarios([7, 8], [7, 8])).toEqual({});
+    expect(conCopropietarios([7, 8], [8, 7])).toEqual({});
+  });
+
+  it("agregar o quitar envía el conjunto completo, normalizado", () => {
+    expect(conCopropietarios([7], [9, 7])).toEqual({ copropietarioIds: [7, 9] });
+    expect(conCopropietarios([7, 8], [8])).toEqual({ copropietarioIds: [8] });
+    expect(conCopropietarios([7, 8], [])).toEqual({ copropietarioIds: [] });
+  });
+
+  it("una edición descriptiva no envía los copropietarios", () => {
+    expect(conCopropietarios([7], [7], { form: { descripcion: "Con cerco" } })).toEqual({ descripcion: "Con cerco" });
+  });
+
+  it("promover un copropietario a principal envía ambos cambios", () => {
+    expect(conCopropietarios([7, 8], [8], { form: { propietarioId: 7 } })).toEqual({ propietarioId: 7, copropietarioIds: [8] });
+  });
+
+  it("si el lote abierto no informó sus copropietarios (null) nunca se envían", () => {
+    expect(conCopropietarios(null, [9])).toEqual({});
+  });
+
+  it("TECNICO no envía copropietarios", () => {
+    expect(conCopropietarios([7], [], { puedeEditarComercial: false })).toEqual({});
+  });
+
+  it("normalizarCopropietarioIds: números, sin repetidos ni vacíos, ordenados; null se conserva", () => {
+    expect(normalizarCopropietarioIds(["9", 7, 7, "", null])).toEqual([7, 9]);
+    expect(normalizarCopropietarioIds(undefined)).toBeNull();
+  });
+});
