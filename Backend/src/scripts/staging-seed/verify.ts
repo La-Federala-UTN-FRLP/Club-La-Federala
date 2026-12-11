@@ -49,7 +49,7 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
         prisma.reserva.findMany({ where: { loteId: { in: ids } }, include: { cliente: true, ofertas: { orderBy: { createdAt: 'asc' } } } }),
         prisma.prioridad.findMany({ where: { loteId: { in: ids } } }),
         prisma.promocion.findMany({ where: { loteId: { in: ids } } }),
-        prisma.venta.findMany({ where: { loteId: { in: ids } }, include: { compradores: true, reservaConsumo: true, planPagos: { include: { cuotas: { include: { pagos: true } } } }, pagosRegistrados: true } }),
+        prisma.venta.findMany({ where: { loteId: { in: ids } }, include: { compradores: true, reservaConsumo: true, planPagos: { include: { cuotas: { include: { pagos: true } } } }, pagosRegistrados: true, correccionesMonto: { orderBy: { versionNueva: 'asc' } } } }),
         prisma.alquiler.findMany({ where: { loteId: { in: ids } } }),
     ]);
     for (const l of lotes) {
@@ -89,7 +89,11 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
         if (r) {
             if (!v.compradores.some((c) => c.id === r.clienteId)) falla(`${v.numero}: el cliente de la reserva no es comprador`);
             if (r.inmobiliariaId !== v.inmobiliariaId) falla(`${v.numero}: inmobiliaria distinta de la reserva`);
-            if (!casi(n(v.monto), montoVentaEsperadoDesdeReserva({ ...r, estado: 'ACEPTADA' }))) falla(`${v.numero}: monto ≠ oferta aceptada`);
+            // Una corrección de monto (AI-062) deja la oferta como antecedente: la primera parte de ella.
+            const montoOriginal = v.correccionesMonto.length ? n(v.correccionesMonto[0].montoAnterior) : n(v.monto);
+            if (!casi(montoOriginal, montoVentaEsperadoDesdeReserva({ ...r, estado: 'ACEPTADA' }))) falla(`${v.numero}: monto ≠ oferta aceptada`);
+            const ultima = v.correccionesMonto[v.correccionesMonto.length - 1];
+            if (ultima && !casi(n(v.monto), n(ultima.montoNuevo))) falla(`${v.numero}: monto ≠ última corrección de monto`);
         }
         const plan = v.planPagos.find((p) => p.esVigente);
         let pagado = 0, saldo = 0;

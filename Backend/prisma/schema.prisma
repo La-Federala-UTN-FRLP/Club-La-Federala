@@ -150,6 +150,15 @@ enum Moneda {
   USD
 }
 
+// Por qué existe cada versión del plan (AI-062). Nullable: las versiones anteriores a la trazabilidad
+// no registraron origen; la migración solo marca como INICIAL la versión 1 (sin ambigüedad).
+enum OrigenPlanPago {
+  INICIAL
+  CORRECCION
+  REFINANCIACION
+  CORRECCION_MONTO
+}
+
 enum TipoCuota {
   ANTICIPO
   CUOTA
@@ -386,6 +395,7 @@ model Venta {
   archivos            Archivos[]
   planPagos           PlanPago[]
   pagosRegistrados    PagoRegistrado[]
+  correccionesMonto   CorreccionMontoVenta[]
   createdAt           DateTime        @default(now())
   updateAt            DateTime?
 
@@ -413,14 +423,43 @@ model PlanPago {
   createdAt            DateTime          @default(now())
   updateAt             DateTime?
   createdBy            String?
+  // Trazabilidad (AI-062). `motivo` es obligatorio para CORRECCION, REFINANCIACION y CORRECCION_MONTO
+  // (CHECK en la migración); null en el historial previo. Ningún endpoint los modifica después.
+  origen               OrigenPlanPago?
+  motivo               String?           @db.Text
 
   cuotas             CuotaPlanPago[]
   pagos              PagoRegistrado[]
+  correccionMontoOrigen CorreccionMontoVenta[] @relation("CorreccionMontoPlanAnterior")
+  correccionMonto       CorreccionMontoVenta?  @relation("CorreccionMontoPlanNuevo")
 
   @@index([ventaId])
   @@index([ventaId, estadoPlan])
   @@index([ventaId, esVigente])
   @@unique([ventaId, version])
+}
+
+// Corrección del monto de una venta INICIADA sin pagos ni recargos (AI-062, RN-008). Cada fila une el
+// monto anterior y el nuevo con las dos versiones consecutivas del plan: la que se cerró y la que
+// financia el nuevo capital (monto nuevo − seña). Los planes se referencian por (ventaId, version),
+// así la base garantiza que pertenecen a la misma venta; el CHECK de la migración exige versiones
+// consecutivas. Motivo, responsable y fecha son los del plan nuevo (origen CORRECCION_MONTO): no se
+// copian. Solo se crea; no hay endpoints para editarla ni borrarla.
+model CorreccionMontoVenta {
+  id              Int      @id @default(autoincrement())
+  ventaId         Int
+  venta           Venta    @relation(fields: [ventaId], references: [id], onDelete: Restrict)
+  montoAnterior   Decimal  @db.Decimal(12, 2)
+  montoNuevo      Decimal  @db.Decimal(12, 2)
+  senaConsiderada Decimal  @db.Decimal(12, 2)
+  moneda          Moneda
+  versionAnterior Int
+  planAnterior    PlanPago @relation("CorreccionMontoPlanAnterior", fields: [ventaId, versionAnterior], references: [ventaId, version], onDelete: Restrict, onUpdate: Restrict)
+  versionNueva    Int
+  planNuevo       PlanPago @relation("CorreccionMontoPlanNuevo", fields: [ventaId, versionNueva], references: [ventaId, version], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([ventaId, versionNueva])
+  @@index([ventaId, versionAnterior])
 }
 
 model CuotaPlanPago {

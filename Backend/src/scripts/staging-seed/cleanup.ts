@@ -32,6 +32,8 @@ export async function cleanupPlan() {
         'alquileres sobre lotes demo con inquilino no demo': await prisma.alquiler.count({ where: { loteId: { in: L }, inquilinoId: { notIn: P } } }),
         'alquileres de inquilinos demo en lotes no demo': await prisma.alquiler.count({ where: { inquilinoId: { in: P }, loteId: { notIn: L } } }),
         'pagos no demo sobre ventas demo': await prisma.pagoRegistrado.count({ where: { ventaId: { in: V }, NOT: { referencia: { startsWith: DEMO_PAGO_PREFIX } } } }),
+        // Las correcciones de monto son historial (AI-062) y el dataset demo no las crea: la limpieza no las borra.
+        'correcciones de monto sobre ventas demo': await prisma.correccionMontoVenta.count({ where: { ventaId: { in: V } } }),
         'personas no demo vinculadas a personas o inmobiliarias demo': await prisma.persona.count({ where: { NOT: demoPersona, OR: [{ jefeDeFamiliaId: { in: P } }, { inmobiliariaId: { in: I } }] } }),
         'lotes no demo con propietario, copropietario o inquilino demo': await prisma.lote.count({ where: { NOT: demoLote, OR: [{ propietarioId: { in: P } }, { inquilinoId: { in: P } }, { copropietarios: { some: { id: { in: P } } } }] } }),
     };
