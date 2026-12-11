@@ -4461,6 +4461,62 @@ Se conservan las demás reglas de pagos, saldos y planes. No se registra como ap
   - frontend: 13 archivos y 62/62, build OK, ESLint sin errores nuevos (112 de 112 en la línea base), `test:lint-baseline` y `test:preparation` OK.
 
 
+### AI-062 — Copropietarios de lote: relación M:N con propietario principal obligatorio (#427)
+
+**Fecha:** 2026-12-11
+**Área:** Backend / Lotes, Personas / Prisma; Frontend / Lotes, Personas; Seed de staging
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+Un lote solo admitía un propietario (`propietarioId`). Los lotes en condominio se cargaban con un titular y los demás quedaban en la descripción, sin vínculo con la Persona: no aparecían en los filtros, en la ficha de la persona ni en el guard de borrado. La migración de datos (CCLF-MIG-001, D7) necesita dónde cargar los cotitulares.
+
+La rama sale de `main` (d840535), que ya incluye D2.3 (#426, AI-060: lote bloqueado en `updatedLote` y editor con payload diferencial) y D3.1 (#431, AI-061).
+
+#### Prompt / intención
+
+Implementar #427 replicando el patrón `Venta.compradores` (`_VentaCompradores`): relación M:N `copropietarios`, `propietarioId` obligatorio como principal, validación de `copropietarioIds`, alta y edición en la misma transacción integradas al protocolo de lock de D2.3, lectura con ocultamiento para inmobiliaria, filtros y búsqueda, guard de borrado de Persona, ficha de la persona, frontend (selector múltiple, ficha, tabla), OpenAPI, seed y tests. Sin commits ni bases remotas; integración contra PostgreSQL local descartable.
+
+#### Propuesta generada por IA
+
+- **Modelo:** `Lote.copropietarios Persona[] @relation("LoteCopropietarios")` / `Persona.lotesCopropiedad`. Migración `20261211122916_lote_copropietarios` (tabla implícita `_LoteCopropietarios`, FKs con `ON DELETE CASCADE`, igual que `_VentaCompradores`). No hay datos que migrar.
+- **Validación:** `copropietarioIds` opcional, `idDelBody` por elemento, sin duplicados y sin el `propietarioId` del body (400).
+- **Alta:** transacción con `bloquearCopropietarios` (`FOR KEY SHARE` en orden de id; 404 `Copropietario no encontrado (personaId: X)`) y `connect`.
+- **Edición:** `prepararCopropietarios` corre después de `bloquearLote` y `assertSinCambiosDesdeElFormulario` (orden lote → personas), relee principal y copropietarios vigentes y valida el estado final. Si vienen `copropietarioIds`, los bloquea y aplica `set`; si no vienen, no los toca. TECNICO recibe 403 (fuera de la whitelist).
+- **Principal que era copropietario:** se rechaza con 400 si la edición no envía la lista sin él. Alternativa descartada: quitarlo automáticamente, porque el servidor reescribiría un conjunto que el cliente no envió (Venta tampoco modifica sus compradores implícitamente).
+- **Lectura:** `copropietarios` con los mismos campos que `propietario`, ordenados por id, en getAll, getById, create y update; inmobiliaria sin documento (`sinDocumento`).
+- **Filtros:** `?propietarioId=` pasa a `OR [propietarioId, copropietarios.some]`; la búsqueda de texto del frontend recorre principal y copropietarios.
+- **Persona:** el borrado definitivo cuenta `lotesCopropiedad` (409); la ficha devuelve `lotesCopropiedad`; `esPropietario`, la vista Propietarios y el grupo familiar consideran la copropiedad; Clientes y Mis clientes la excluyen. La baja lógica no se bloquea, igual que para el principal.
+- **Frontend:** `CompradoresMultiSelect` parametrizable (textos), reutilizado en alta y edición excluyendo al principal; `lotePayload.js` envía `copropietarioIds` solo si el conjunto cambió; ficha con la lista; tabla "Nombre + N"; ficha de persona con el rol; `mensajeErrorApi` muestra los mensajes de validación del 400.
+- **Seed de staging:** un lote escriturado con principal DEMO-B01 y copropietario DEMO-B02; verify y cleanup los contemplan.
+
+#### Validación humana
+
+Pendiente de revisión de la PR. La regla de cambio de principal y la de baja lógica quedan propuestas en RN-009 para confirmar.
+
+#### Decisión adoptada
+
+Relación M:N con principal obligatorio y reemplazo explícito del conjunto (RN-009). Revisados sin cambios: reportes, exportaciones y matriz de permisos no usan `propietarioId`; `venta.service` sigue mostrando solo `lote.propietario` (el principal).
+
+Para D7 de CCLF-MIG-001: cargar los cotitulares como Personas y enviarlos en `copropietarioIds` (o `connect` a `copropietarios`), con el titular elegido en `propietarioId` y sin repetirlo en la lista; dejar de anotar "Cotitulares: …" en la descripción.
+
+#### Evidencia / archivos relacionados
+
+- Backend:
+  - `prisma/schema.prisma`, `prisma/migrations/20261211122916_lote_copropietarios/`;
+  - `src/validations/lote.validation.ts`, `src/services/lote.service.ts`, `src/services/persona.service.ts`, `src/types/interfacesCCLF.d.ts`;
+  - `documents/documentacionApi.yaml`;
+  - `src/scripts/staging-seed/` (`estadoFinal.ts`, `seed.ts`, `verify.ts`, `cleanup.ts`).
+- Tests backend: `tests/unit/services/lote.copropietarios.test.ts` y `persona.copropiedad.test.ts` (nuevos); `tests/integration/lotes.copropietarios.int.test.ts` (nuevo, 16 casos, con carreras contra el borrado definitivo); actualizados `lote.service.test.ts`, `persona.delete.test.ts`, `lote.validation.test.ts`, `body.ids.adoption.test.ts`, `staging-seed.dataset.test.ts`.
+- Frontend: `Cards/Lotes/` (`LoteCrearCard`, `LoteEditarCard`, `LoteVerCard`, `lotePayload.js`), `Cards/Ventas/CompradoresMultiSelect.jsx`, `Table/TablaLotes/`, `Table/TablaPersonas/`, `Cards/Personas/` (`PersonaVerCard`, diálogos de baja), `pages/Personas.jsx`, `lib/api/lotes.js` y `personas.js`, `utils/applyLoteFilters.js`, `utils/search/fields/loteSearchFields.js`; tests `LoteEditarCard.copropietarios.test.jsx`, `copropietarios.lotes.test.js`, `PersonaVerCard.copropiedad.test.jsx`, `lotePayload.test.js`.
+- `docs/domain/reglas-negocio.md` (RN-009).
+- Validación local:
+  - backend: typecheck OK; 125 suites y 4419 tests (la primera corrida tuvo 4 fallos en 3 suites que no se reprodujeron en las tres siguientes); OpenAPI y rutas 32 suites y 1700 tests; `tsc` y copia de Prisma OK (`npm run build` falla en `prisma generate` por EPERM del motor bloqueado por el contenedor local);
+  - integración (PostgreSQL 17 descartable): 12 suites y 242/242;
+  - seed de staging sobre la base local: apply, verify, re-plan idempotente y cleanup-plan sin bloqueos;
+  - frontend: 20 archivos y 126/126, build OK, ESLint sin errores nuevos (111 de 112 en la línea base), `test:lint-baseline` y `test:preparation` OK.
+
+
 ## Plantilla para entradas nuevas
 
 Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.

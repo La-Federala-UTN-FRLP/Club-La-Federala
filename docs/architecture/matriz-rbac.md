@@ -41,7 +41,7 @@ El backend filtra estos campos en la respuesta. La pantalla los oculta con la mi
 | Deuda del lote | Sí | Sí | No | No | `lote.service.ts:51-62`, `:344-348`, `:415-420` | `canSeeDeuda` (`rbac.ui.js:112-114`, `LoteVerCard.jsx:308`, `TablaLotes.jsx:292`) |
 | Filtro `deudor` | Sí | Sí | No (400) | No (400) | `lote.service.ts:228-232` | `canUseDeudorFilter` (`rbac.ui.js:104-108`, `FilterBarLotes.jsx:29`) |
 | Ventas y reservas embebidas en el lote | Sí | Sí | No | No | `lote.service.ts:51-62` | No se muestran a esos roles |
-| Documento del propietario e inquilino | Sí | Sí | No (se mantienen nombre y razón social) | Sí | `lote.service.ts:65-82` | Muestra lo que llega |
+| Documento del propietario, copropietarios e inquilino | Sí | Sí | No (se mantienen nombre y razón social) | Sí | `lote.service.ts:65-82` | Muestra lo que llega |
 | Titular de prioridades del lote | Sí | Sí | Solo las propias (las ajenas llegan como `{ id }`) | Sí | `lote.service.ts:85-89` | Muestra lo que llega |
 | Promoción activa de un lote `NO_DISPONIBLE` | Sí | Sí | No (responde sin promoción) | Sí | `promocion.service.ts:155` | Muestra lo que llega |
 | Personas `ELIMINADO` | Sí | Sí | No (404) | No (404) | `persona.service.ts:460-467`, `:581-587` | Filtros de eliminadas solo ADMIN y GESTOR (`FilterBarPersonas.jsx:29`) |
