@@ -1,0 +1,8 @@
+# Copiar a terraform.tfvars (ignorado por Git) y revisar antes de usar.
+# Estos valores identifican recursos; no son secretos.
+
+project_id  = "cclf-produccion"
+region      = "southamerica-east1"
+bucket_name = "cclf-produccion-tfstate-915515912600"
+
+soft_delete_retention_days = 7
