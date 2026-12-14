@@ -277,7 +277,9 @@ export default function Dashboard() {
           }, 1500);
         } catch (err) {
           console.error("Error eliminando lote:", err);
-          error("No pude eliminar el lote.");
+          // El backend explica por qué no se puede borrar (409 con operaciones o asociaciones);
+          // el genérico queda solo para cuando no vino mensaje.
+          error(err?.message || "No pude eliminar el lote.");
         } finally {
           setDeleting(false);
         }
