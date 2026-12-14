@@ -73,25 +73,25 @@ describe('inventario de la entrada: definición y total', () => {
         expect(ofreciblesDefinicion()).toEqual(['DISPONIBLE', 'EN_PROMOCION']);
     });
 
+    // `estado` queda como documentación del caso: totalLotes solo lee `cantidad`. El arreglo se
+    // declara aparte y sin cast porque el chequeo de propiedades de más solo aplica al literal.
     test('total es la suma de porEstado', () => {
-        expect(
-            totalLotes([
-                { estado: 'DISPONIBLE', cantidad: 38 },
-                { estado: 'EN_PROMOCION', cantidad: 3 },
-                { estado: 'RESERVADO', cantidad: 7 },
-                { estado: 'VENDIDO', cantidad: 112 },
-            ] as Parameters<typeof totalLotes>[0]),
-        ).toBe(160);
+        const porEstado = [
+            { estado: 'DISPONIBLE', cantidad: 38 },
+            { estado: 'EN_PROMOCION', cantidad: 3 },
+            { estado: 'RESERVADO', cantidad: 7 },
+            { estado: 'VENDIDO', cantidad: 112 },
+        ];
+        expect(totalLotes(porEstado)).toBe(160);
     });
 
     test('total con porEstado sin RESERVADO ni VENDIDO: solo suma lo que viene', () => {
         // El reporte omite los estados en 0: una clave ausente vale 0, no rompe la suma.
-        expect(
-            totalLotes([
-                { estado: 'DISPONIBLE', cantidad: 38 },
-                { estado: 'EN_PROMOCION', cantidad: 3 },
-            ] as Parameters<typeof totalLotes>[0]),
-        ).toBe(41);
+        const porEstado = [
+            { estado: 'DISPONIBLE', cantidad: 38 },
+            { estado: 'EN_PROMOCION', cantidad: 3 },
+        ];
+        expect(totalLotes(porEstado)).toBe(41);
         expect(totalLotes([])).toBe(0);
     });
 });
