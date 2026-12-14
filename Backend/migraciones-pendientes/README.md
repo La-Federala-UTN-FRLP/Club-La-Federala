@@ -33,6 +33,9 @@ predicado, así que el historial no tiene límite.
   `whereReservaOcupaLote`; para planes, la columna `esVigente` del modelo. También verifica que cada
   migración tenga su precondición y que ninguna esté todavía en `prisma/migrations`.
 
+Estas pruebas describen el estado **pendiente**. Al activar un índice se adaptan según
+[Pruebas al activar una restricción](#pruebas-al-activar-una-restricción).
+
 ## Qué hace cada migración
 
 1. Comprueba que no haya duplicados. Si los hay, lanza `RAISE EXCEPTION` con un mensaje claro y no
@@ -93,11 +96,8 @@ los dos requisitos. Igual hay que confirmarlo en el entorno antes de activar.
 - No son destructivas: `.github/scripts/cd/check-migrations.sh` no exige agregarlas a
   `.github/cd/migraciones-aprobadas.txt`. `docker-ci` cuenta las carpetas de migraciones
   automáticamente.
-- Agregar a `tests/unit/architecture/migrations.guard.test.ts` un control como el del índice de
-  prioridades, para que ninguna migración posterior elimine el índice.
-- Quitar el índice activado de `tests/unit/architecture/restricciones.pendientes.test.ts`. En planes,
-  invertir además la prueba de `planes.restriccion.pendiente.int.test.ts` que hoy comprueba que el
-  índice no está activo.
+- En el mismo PR, adaptar las pruebas y validar la cadena según
+  [Pruebas al activar una restricción](#pruebas-al-activar-una-restricción).
 
 ### 5. Despliegue coordinado
 
@@ -124,6 +124,145 @@ los dos requisitos. Igual hay que confirmarlo en el entorno antes de activar.
   - una reserva y su cancelación;
   - un alquiler y su finalización;
   - el alta y el reemplazo de un plan, con la venta conservando un único plan vigente.
+
+## Pruebas al activar una restricción
+
+Las pruebas actuales leen el SQL desde `migraciones-pendientes/`, crean el índice a mano sobre la base
+descartable y lo borran al terminar. Al activar un índice cambia su estado, no la garantía: cada caso
+se conserva con un escenario equivalente para el estado activo. No se eliminan pruebas en bloque; se
+adapta solo lo del índice activado y lo de los que siguen pendientes queda como está.
+
+### Qué cambia según el estado
+
+| Aspecto | Restricción pendiente | Restricción activa |
+|---|---|---|
+| Origen del SQL | `migraciones-pendientes/<carpeta>/migration.sql` | `prisma/migrations/<nuevo timestamp>_<nombre>/migration.sql` |
+| Existencia del índice | La prueba lo crea (`aplicar`, `aplicarMigracionCandidata`) y lo borra al terminar | Lo crea `npm run test:integration:migrate`; la prueba comprueba que exista y no lo deja borrado |
+| Predicado igual al criterio de la aplicación | `restricciones.pendientes.test.ts`, sobre el archivo pendiente | La misma verificación, sobre el archivo activo |
+| Activación accidental | Se comprueba que el índice no esté en `prisma/migrations` | Se invierte: una sola migración lo crea y `migrations.guard.test.ts` impide que otra posterior lo elimine |
+| Duplicados previos | Se insertan sin el índice y la migración falla sin modificar datos | Mismo escenario: el caso quita el índice y lo restaura desde el archivo activo |
+| Historial, services, 409 sin escrituras parciales, concurrencia | Con el índice creado por la prueba | Igual, con el índice creado por la cadena de migraciones |
+
+### Activación individual, parcial o total
+
+Cada índice tiene sus constantes (`RESERVAS`, `ALQUILERES`, `PLANES`) y sus `describe`. Hay que revisar
+también lo que comparten:
+
+- **Individual o parcial:** adaptar solo las referencias al índice activado. Las listas compartidas
+  deben quedar solo con los pendientes: `INDICES` de `restricciones.pendientes.int.test.ts` (que
+  `quitarIndices` borra antes y después de cada caso) y las expectativas de carpetas y de "no activadas"
+  de `restricciones.pendientes.test.ts`. Si un índice activado queda en esas listas, la prueba pendiente
+  lo borraría de la base descartable o fallaría.
+- **Total:** sin carpetas pendientes, `restricciones.pendientes.test.ts` y los dos archivos de
+  integración ya no describen nada pendiente. Sus casos pasan a pruebas de restricciones activas (ver
+  abajo) y en ese PR se decide si este README queda como registro o se elimina. Ninguna prueba debe
+  seguir leyendo rutas que ya no existen.
+
+### Rutas de lectura del SQL
+
+- Hoy leen de `migraciones-pendientes/`: `restricciones.pendientes.test.ts` (`PENDIENTES`, `sql()`),
+  `restricciones.pendientes.int.test.ts` (`PENDIENTES`, `aplicar()`) y
+  `planes.restriccion.pendiente.int.test.ts` (`DIR`, `SQL`). Este último lee el archivo al cargar el
+  módulo: si la carpeta ya no existe, falla la suite entera y no un caso.
+- El archivo activo se ubica por el nombre sin timestamp (`_reserva_vigente_unica_por_lote`,
+  `_alquiler_activo_unico_por_lote`, `_plan_vigente_unico_por_venta`), como ya hace "todavía no están
+  activadas", o por una constante con el nombre definitivo. La prueba exige que haya exactamente una
+  carpeta con ese nombre.
+- Al mover la carpeta el contenido del SQL no cambia. Se conservan, sobre el archivo activo, las
+  verificaciones del predicado (`ESTADOS_RESERVA_OCUPA_LOTE` en reservas, `'ACTIVO'` en alquileres,
+  `esVigente` y la coherencia con el modelo en planes), de la precondición (`RAISE EXCEPTION`) y de la
+  ausencia de `DELETE` y `UPDATE`.
+
+### Carpetas pendientes y migraciones activas
+
+- `restricciones.pendientes.test.ts` exige hoy exactamente las tres carpetas y una fila de la tabla de
+  este README por carpeta. Al activar, la lista esperada se reduce a las que quedan y la fila del índice
+  activado se quita de la tabla.
+- "todavía no están activadas en prisma/migrations" se limita a los índices pendientes. Para cada
+  activado se comprueba lo contrario: su `CREATE UNIQUE INDEX` está en una sola migración de
+  `prisma/migrations` y la carpeta ya no está en `migraciones-pendientes/`.
+- En `tests/unit/architecture/migrations.guard.test.ts`, agregar un control como el de
+  `Prioridad_loteId_activa_key`: la migración crea el índice con su predicado y su precondición, y
+  ninguna posterior lo elimina.
+
+### Pruebas que aplican el índice a mano
+
+`aplicar()` y `aplicarMigracionCandidata()` crean el índice; `quitarIndices()` y el `afterEach` de planes
+lo borran con `DROP INDEX IF EXISTS`. Con el índice activo:
+
+- No se aplica a mano: ya existe tras `test:integration:migrate`, y volver a ejecutar el SQL fallaría en
+  el `CREATE UNIQUE INDEX`.
+- Se quita de esos `DROP`. Si quedara, el primer caso lo borraría y el resto de la ejecución (las suites
+  corren en serie, `--runInBand`) seguiría sin la restricción que declara la cadena, sin que ninguna
+  prueba lo advierta.
+- Las comprobaciones `existeIndice(...)` posteriores a aplicar pasan a ser precondiciones: el índice
+  existe antes del caso y sigue existiendo después.
+
+### Pruebas que presuponen que el índice no existe
+
+- **Planes, "no está activa en la cadena de migraciones de Prisma":** se invierte (el índice está en una
+  sola migración), en integración o en la prueba de arquitectura.
+- **Planes, "sin el índice, una escritura que no pasa por los services puede dejar dos planes
+  vigentes":** documenta la brecha que el índice cierra. Con el índice activo, la misma escritura
+  directa se rechaza con `P2002` y la detección devuelve 0 filas. Ese es el escenario equivalente; ya lo
+  cubre "con el índice, el segundo plan vigente se rechaza…", que se conserva.
+- **Alquileres, `lotes.alquileres.integridad.int.test.ts`, "dato heredado con dos alquileres activos"
+  (dos casos):** insertan dos alquileres `ACTIVO` en el mismo lote para comprobar que el service
+  responde 409 sin elegir ni finalizar ninguno (#315). Con `Alquiler_loteId_activo_key` activo esa
+  inserción falla. Mientras `lote.service.ts` conserve la rama de datos heredados, el escenario se
+  mantiene: el caso quita el índice, inserta los duplicados, verifica y, en un `finally`, vacía la base
+  (`resetDb`) y restaura el índice desde el archivo activo, comprobando que existe. Retirar esa rama del
+  service es otra decisión; solo entonces el caso se reemplaza por el rechazo de la inserción con
+  `P2002`.
+- **Reservas y planes en otras suites:** antes de activar, buscar inserciones directas de dos reservas
+  vigentes sin venta en un mismo lote o de dos planes `esVigente = true` en una misma venta, y tratarlas
+  igual. `reportes.cuotasVencidas.int.test.ts` y `reportes.ventas.int.test.ts` insertan planes
+  directamente, pero con un solo plan vigente por venta: son compatibles con el índice.
+
+### Datos duplicados previos a la activación
+
+Los casos "con datos incompatibles la detección los encuentra y la migración falla sin modificarlos"
+(uno por índice) prueban la precondición del SQL, que sigue en el archivo activo y no puede modificarse
+(`check-migrations.sh`). Se conservan con este escenario: el caso quita el índice, inserta los
+duplicados, ejecuta el archivo activo y comprueba el error, que los datos no cambiaron y que el índice
+no se creó; en un `finally`, vacía la base y restaura el índice desde el mismo archivo.
+
+Las consultas de detección de las pruebas (`detectarReservas`, `detectarAlquileres`,
+`detectarDuplicados`) siguen siendo las del paso 1.
+
+### Integridad y concurrencia con el índice activo
+
+Se conservan sin cambiar lo que verifican; solo dejan de crear el índice a mano:
+
+- el historial se admite (reservas finalizadas y consumidas, alquileres finalizados, planes
+  reemplazados) y el duplicado se rechaza con `P2002`;
+- reservas: consumir la reserva con una venta y cancelarla permite una reserva nueva;
+- alquileres: finalizar permite alquilar de nuevo;
+- planes: el alta, el pago y el reemplazo funcionan;
+- las carreras con `retenerLock` y `esperarBloqueados` contra una escritura directa terminan en 409 con
+  el mensaje específico y sin escrituras parciales.
+
+Pueden quedar en un archivo de restricciones activas o pasar a la suite de su dominio
+(`reservas.ventas.integridad`, `lotes.alquileres.integridad`, `pagos.concurrencia`). Además, con el
+índice en la cadena, todas las suites de integración corren con él, lo que comprueba que los flujos
+existentes no chocan con la restricción.
+
+### Validación
+
+En el PR de activación:
+
+1. `npm run typecheck` y `npm test` (incluye `restricciones.pendientes.test.ts` y
+   `migrations.guard.test.ts`).
+2. Sobre un PostgreSQL 17 local, descartable y vacío, `npm run test:integration:migrate`: aplica la
+   cadena completa con la migración nueva al final. Confirmar con la consulta del paso 6 que el índice
+   existe.
+3. `npm run test:integration` y, al terminar, la misma consulta: el índice sigue existiendo.
+4. `npx prisma validate`. No usar `prisma migrate dev` para sincronizar: Prisma no representa índices
+   parciales en `schema.prisma` y podría generar un `DROP INDEX`, que es lo que detecta el guard.
+5. CI en verde antes del despliegue del paso 5: `backend-ci` repite los pasos 1 a 3; `docker-ci`
+   construye la imagen `migrate`, compara la cantidad de carpetas y aplica la cadena verificando
+   `_prisma_migrations` y que no queden migraciones pendientes; en el CD, `check-migrations.sh` la
+   acepta como no destructiva.
 
 ## Comportamiento con los índices activos
 
