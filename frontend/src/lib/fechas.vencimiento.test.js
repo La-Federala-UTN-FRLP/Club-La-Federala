@@ -1,4 +1,4 @@
-// #348 (AI-066): el vencimiento de una cuota se muestra con su día calendario (parte de fecha en UTC),
+// #348 (AI-067): el vencimiento de una cuota se muestra con su día calendario (parte de fecha en UTC),
 // el mismo que usan el backend y el reporte de cuotas vencidas, sin importar la zona del navegador.
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fmtFechaVencimiento } from "./fechas";

@@ -5,7 +5,7 @@
 import { useMemo } from "react";
 import FilterBarBase from "./FilterBarBase";
 import { ventasFilterPreset } from "./presets/ventas.preset";
-import { ventasChipsFrom, nice } from "./utils/ventasChips";
+import { ventasChipsFrom, nice, monedaDelRango } from "./utils/ventasChips";
 
 export default function FilterBarVentas({
   value,
@@ -30,6 +30,7 @@ export default function FilterBarVentas({
       { id: "inmobiliarias",  type: "multiSelect", label: "Inmobiliaria",   defaultValue: [] },
       { id: "fechaVenta",     type: "dateRange",   label: "Fecha de Venta", defaultValue: { min: null, max: null } },
       { id: "plazoEscritura", type: "dateRange",   label: "Fecha Escritura Programada", defaultValue: { min: null, max: null } }, // Etapa 3
+      { id: "monedas",        type: "multiSelect", label: "Moneda",         defaultValue: [] }, // AI-067
       { id: "monto",          type: "range",       label: "Monto",          defaultValue: { min: null, max: null } },
     ],
     []
@@ -74,6 +75,7 @@ export default function FilterBarVentas({
     const INMOBILIARIAS = hasLF ? INM : [{ value: "La Federala", label: "La Federala" }, ...INM];
 
     return {
+      monedas: (ventasFilterPreset?.catalogs?.MONEDAS ?? []).map((m) => ({ value: m, label: m })),
       estado: ESTADOS,
       visibilidad: VISIBILIDAD_OPTIONS,
       tipoPago: TIPO_PAGO,
@@ -81,13 +83,15 @@ export default function FilterBarVentas({
     };
   }, [tipoPagoOpts, inmobiliariasOpts]);
 
+  // AI-067: el rango de monto usa la escala y la unidad de la moneda sobre la que se aplica.
+  const monedaRango = monedaDelRango(value?.monedas);
   const ranges = useMemo(
     () => ({
       fechaVenta: ventasFilterPreset?.ranges?.fechaVenta,
       plazoEscritura: ventasFilterPreset?.ranges?.plazoEscritura, // Etapa 3
-      monto: ventasFilterPreset?.ranges?.monto,
+      monto: monedaRango === "ARS" ? ventasFilterPreset?.ranges?.montoARS : ventasFilterPreset?.ranges?.monto,
     }),
-    []
+    [monedaRango]
   );
 
   const defaults = useMemo(
@@ -99,6 +103,7 @@ export default function FilterBarVentas({
       inmobiliarias: [],
       fechaVenta: { min: null, max: null },
       plazoEscritura: { min: null, max: null }, // Etapa 3
+      monedas: [],
       monto: { min: null, max: null },
     }),
     []
@@ -139,6 +144,7 @@ export default function FilterBarVentas({
     const tipoPago = toUpperArray(p?.tipoPago);
     // Inmobiliarias se mantiene como texto (no uppercasing)
     const inmobiliarias = Array.isArray(p?.inmobiliarias) ? p.inmobiliarias : [];
+    const monedas = toUpperArray(p?.monedas);
 
     // VISIBILIDAD (estadoOperativo)
     const visibilidad = p?.visibilidad ?? "OPERATIVO"; // Default OPERATIVO
@@ -156,6 +162,7 @@ export default function FilterBarVentas({
       tipoPago,
       inmobiliarias,
       fechaVenta: { min: fvMin, max: fvMax },
+      monedas,
       monto: { min: mMin, max: mMax },
 
       // LEGACY (claves que algunos módulos leen hoy)
@@ -175,6 +182,7 @@ export default function FilterBarVentas({
     visibilidad: v.estadoOperativo ?? v.visibilidad ?? "OPERATIVO", // Mapear desde estadoOperativo o visibilidad
     tipoPago: v.tipoPago ?? [],
     inmobiliarias: v.inmobiliarias ?? v.inmobiliaria ?? [],
+    monedas: v.monedas ?? [],
     fechaVenta: {
       min: v?.fechaVenta?.min ?? v?.fechaVentaMin ?? null,
       max: v?.fechaVenta?.max ?? v?.fechaVentaMax ?? null,
@@ -216,6 +224,7 @@ export default function FilterBarVentas({
     JSON.stringify(value?.estado || []), 
     JSON.stringify(value?.tipoPago || []), 
     JSON.stringify(value?.inmobiliarias || []), 
+    JSON.stringify(value?.monedas || []),
     value?.fechaVenta?.min, 
     value?.fechaVenta?.max, 
     value?.monto?.min, 

@@ -1,4 +1,4 @@
-// #355 (AI-066): el monto de la venta se muestra en la moneda de su plan vigente, sin conversión, en el
+// #355 (AI-067): el monto de la venta se muestra en la moneda de su plan vigente, sin conversión, en el
 // detalle, el listado y la edición. Sin moneda determinada (planes vigentes de monedas distintas) no se
 // elige una. La venta sin plan conserva el comportamiento de cada pantalla (decisión pendiente).
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -104,5 +104,46 @@ describe("monto de la venta en la moneda del plan (#355)", () => {
     ])("%s → \"%s\"", async (caso, esperado) => {
       expect(await monedaJunto(CASOS[caso])).toBe(esperado);
     });
+  });
+});
+
+// AI-067: la venta tiene moneda propia (Venta.moneda), autoritativa con o sin plan.
+describe("moneda pactada de la venta (AI-067)", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("venta directa en ARS sin plan: detalle y listado en pesos", async () => {
+    const v = venta({ moneda: "ARS", monto: 45600000.5 });
+    expect(await montoEnDetalle(v)).toMatch(/^\$ 45\.600\.000,50$/);
+    expect(montoEnListado(v)).toMatch(/45\.600\.000,50/);
+    expect(montoEnListado(v)).not.toMatch(/US\$/);
+  });
+
+  const editar = async (v) => {
+    getVentaById.mockResolvedValue({ data: v });
+    const r = render(<VentaEditarCard open venta={v} inmobiliarias={[{ id: 1, nombre: "Inmo" }]} onCancel={() => {}} />);
+    await waitFor(() => expect(getVentaById).toHaveBeenCalled());
+    return r;
+  };
+
+  it("venta directa sin financiación: la moneda se elige junto al monto y al cambiarla se vacía el importe", async () => {
+    const { container } = await editar(venta({ moneda: "USD", _count: { planPagos: 0 } }));
+    const select = await screen.findByLabelText("Moneda");
+    const input = screen.getByLabelText("Monto");
+    expect(input.value).toBe("18000");
+    const { fireEvent } = await import("@testing-library/react");
+    fireEvent.change(select, { target: { value: "ARS" } });
+    expect(select.value).toBe("ARS");
+    expect(input.value).toBe("");
+    expect(container.querySelector(".venta-monto-currency")).toBeNull();
+  });
+
+  it.each([
+    ["desde una reserva", { reservaConsumo: { id: 9 } }],
+    ["con planes (aunque no haya vigente)", { _count: { planPagos: 1 } }],
+    ["con plan vigente", { planPagos: [{ id: 7, moneda: "ARS" }], _count: { planPagos: 1 } }],
+  ])("moneda heredada o comprometida (%s): no se ofrece cambiarla", async (_caso, extra) => {
+    const { container } = await editar(venta({ moneda: "ARS", ...extra }));
+    await waitFor(() => expect(container.querySelector(".venta-monto-currency")).not.toBeNull());
+    expect(screen.queryByLabelText("Moneda")).toBeNull();
   });
 });

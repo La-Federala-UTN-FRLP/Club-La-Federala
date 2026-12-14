@@ -1,5 +1,6 @@
 // src/utils/applyVentaFilters.js
 // Filtra ventas en memoria, tolerante a distintas formas/formatos de datos.
+import { monedaDeVenta } from "./ventaState.js";
 
 const norm = (v) =>
   (v ?? "")
@@ -38,6 +39,9 @@ export function applyVentaFilters(rows = [], f = {}) {
     plazoEscrituraMax = null, // Etapa 3
     montoMin = null,
     montoMax = null,
+    // AI-067: moneda pactada (["USD"], ["ARS"] o ambas). El rango de monto se aplica sobre una sola
+    // moneda: la elegida o USD; las ventas en otra moneda no entran en el rango (no se convierten).
+    monedas = [],
 
     // estado puede venir ["Iniciada", "CON_BOLETO", ...]
     estados = [],
@@ -78,6 +82,8 @@ export function applyVentaFilters(rows = [], f = {}) {
   // Rango de montos (números)
   const nMin = toNumber(montoMin);
   const nMax = toNumber(montoMax);
+  const monedasSet = Array.isArray(monedas) && monedas.length ? new Set(monedas.map(String)) : null;
+  const monedaRango = monedasSet && monedasSet.size === 1 ? [...monedasSet][0] : "USD";
 
   return rows.filter((v) => {
     // ----- Campos base normalizados -----
@@ -137,7 +143,10 @@ export function applyVentaFilters(rows = [], f = {}) {
     if (tPlazoMin != null && (plazoEscrituraMs == null || plazoEscrituraMs < tPlazoMin)) return false;
     if (tPlazoMax != null && (plazoEscrituraMs == null || plazoEscrituraMs > tPlazoMax)) return false;
 
-    // ----- 6) Rango de montos -----
+    // ----- 6) Moneda y rango de montos (AI-067) -----
+    const monedaVenta = monedaDeVenta(v) ?? "USD";
+    if (monedasSet && !monedasSet.has(monedaVenta)) return false;
+    if ((nMin != null || nMax != null) && monedaVenta !== monedaRango) return false;
     if (nMin != null && (montoNum == null || montoNum < nMin)) return false;
     if (nMax != null && (montoNum == null || montoNum > nMax)) return false;
 

@@ -213,6 +213,8 @@ export default function VentaEditarCard({
   const [estado, setEstado] = useState(base.estado);
   const [estadoCobro, setEstadoCobro] = useState(detalle?.estadoCobro ?? 'PENDIENTE');
   const [monto, setMonto] = useState(base.monto);
+  // AI-067: moneda pactada; se rectifica solo en una venta directa sin financiación.
+  const [moneda, setMoneda] = useState(detalle?.moneda ?? "USD");
   const [tipoPago, setTipoPago] = useState(base.tipoPago);
   const [fechaVenta, setFechaVenta] = useState(base.fechaVenta);
   const [plazoEscritura, setPlazoEscritura] = useState(base.plazoEscritura);
@@ -244,6 +246,7 @@ export default function VentaEditarCard({
     setEstado(base.estado);
     setEstadoCobro(detalle?.estadoCobro ?? 'PENDIENTE');
     setMonto(base.monto);
+    setMoneda(detalle?.moneda ?? "USD");
     setTipoPago(base.tipoPago);
     setFechaVenta(base.fechaVenta);
     setPlazoEscritura(base.plazoEscritura);
@@ -302,8 +305,19 @@ export default function VentaEditarCard({
       patch.estadoCobro = estadoCobro;
     }
 
+    // AI-067: al rectificar la moneda viaja también el importe acordado en la nueva moneda.
+    const cambiaMoneda = detalle?.moneda != null && moneda !== detalle.moneda;
+    if (cambiaMoneda) {
+      const n = Number(monto);
+      if (monto === "" || !Number.isFinite(n) || n <= 0) {
+        throw new Error(`Indicá el monto acordado en ${moneda}.`);
+      }
+      patch.moneda = moneda;
+      patch.monto = n;
+    }
+
     // Con plan vigente el monto no viaja: el backend lo rechazaría con 409 (#399, RN-008).
-    if (!tienePlanVigente(detalle) && monto !== (detalle?.monto != null ? String(detalle.monto) : "")) {
+    if (!cambiaMoneda && !tienePlanVigente(detalle) && monto !== (detalle?.monto != null ? String(detalle.monto) : "")) {
       const n = Number(monto);
       if (!(monto === "" || (Number.isFinite(n) && n >= 0))) {
         throw new Error("El monto debe ser un número ≥ 0.");
@@ -505,6 +519,7 @@ export default function VentaEditarCard({
     setEstado(base.estado);
     setEstadoCobro(detalle?.estadoCobro ?? 'PENDIENTE');
     setMonto(base.monto);
+    setMoneda(detalle?.moneda ?? "USD");
     setTipoPago(base.tipoPago);
     setFechaVenta(base.fechaVenta);
     setPlazoEscritura(base.plazoEscritura);
@@ -536,8 +551,9 @@ export default function VentaEditarCard({
   const puedeEditarCobro = puedeEditarEstadoCobro(detalle?.estado);
   // #399: con plan de pagos vigente el monto queda bloqueado (dato ya incluido en la venta)
   const montoBloqueadoPorPlan = tienePlanVigente(detalle);
-  // #355: con planes vigentes de monedas distintas (requiere revisión) no se elige una.
-  const monedaMonto = montoBloqueadoPorPlan ? (monedaDeVenta(detalle) ?? "") : "USD";
+  // #355 / AI-067: la moneda pactada de la venta; null solo con datos ambiguos (no se elige una).
+  // Respuesta sin `moneda` ni plan: USD, el valor por defecto de la venta.
+  const monedaMonto = monedaDeVenta(detalle) ?? (montoBloqueadoPorPlan ? "" : "USD");
 
   // FINALIZADA solo se muestra si está guardada en BD (no en cambios locales pendientes)
   const esFinalizada = isVentaFinalizada(detalle);
@@ -572,6 +588,10 @@ export default function VentaEditarCard({
   const estaEliminada = isEliminado(detalle);
   const puedeEditar = canEditByEstadoOperativo(detalle);
   const montoEditable = !estaEliminada && esEditable && !montoBloqueadoPorPlan;
+  // AI-067: la moneda heredada de una reserva o fijada por un plan (de cualquier versión) no se edita.
+  // El servidor además rechaza la rectificación con boleto o escritura cargados (409 con el motivo).
+  const monedaEditable = montoEditable && detalle?.moneda != null && !detalle?.reservaConsumo
+    && !(detalle?._count?.planPagos > 0);
 
   return (
     <>
@@ -630,14 +650,27 @@ export default function VentaEditarCard({
                       aria-describedby={montoBloqueadoPorPlan ? "venta-monto-bloqueado" : undefined}
                       value={monto}
                       onChange={(e) => montoEditable && setMonto(e.target.value)}
-                      style={{ paddingRight: "50px" }}
+                      style={{ paddingRight: monedaEditable ? "76px" : "50px" }}
                       disabled={!montoEditable}
                       readOnly={!montoEditable}
                     />
-                    {/* #355: moneda del plan vigente; sin plan, USD como el alta (decisión pendiente, AI-066) */}
-                    <span className="venta-monto-currency">
-                      {monto && Number(monto) > 0 ? monedaMonto : ""}
-                    </span>
+                    {/* AI-067: moneda pactada. Editable solo en una venta directa sin financiación; al
+                        cambiarla se vacía el monto para pedir el importe acordado (no se convierte). */}
+                    {monedaEditable ? (
+                      <select
+                        className="venta-monto-currency-select"
+                        aria-label="Moneda"
+                        value={moneda}
+                        onChange={(e) => { setMoneda(e.target.value); setMonto(""); }}
+                      >
+                        <option value="USD">USD</option>
+                        <option value="ARS">ARS</option>
+                      </select>
+                    ) : (
+                      <span className="venta-monto-currency">
+                        {monto && Number(monto) > 0 ? monedaMonto : ""}
+                      </span>
+                    )}
                   </div>
                 </div>
                 {montoBloqueadoPorPlan && !estaEliminada && esEditable && (

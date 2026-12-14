@@ -54,6 +54,8 @@ const fromApi = (row = {}) => {
       `Cliente ID: ${row.clienteId || "N/A"}`,
     fechaReserva: row.fechaReserva ?? row.fecha ?? row.createdAt,
     seña: row.seña ?? row.sena ?? row.signal ?? row.amount,
+    // AI-067: moneda pactada de la reserva (oferta, contraofertas y seña).
+    moneda: row.moneda ?? null,
     estado: row.estado ?? null, // Preservar estado para el badge
     // R-02: vínculo con la venta que consumió la reserva (historial; deja de ocupar el lote).
     ventaId: row.ventaId ?? row.venta?.id ?? null,
@@ -95,6 +97,7 @@ const toApi = (data = {}) => ({
   // estado no se envía en create, se asigna automáticamente como ACTIVA en el backend
   fechaFinReserva: data.fechaFinReserva,
   ofertaInicial: data.ofertaInicial,
+  ...(data.moneda ? { moneda: data.moneda } : {}),
 });
 
 // ===== FUNCIONES DE API =====
@@ -239,6 +242,7 @@ const normalizeReservaDetail = (raw) => {
       estado: raw?.estado ?? base.estado ?? null,
       // Preservar seña/sena
       seña: raw?.sena ?? raw?.seña ?? base.seña ?? null,
+      moneda: raw?.moneda ?? base.moneda ?? null,
     };
 };
 
@@ -368,6 +372,14 @@ export const updateReserva = async (id, payload) => {
   // Cliente (FIX: Agregado handling de clienteId)
   if (payload.clienteId !== undefined) {
     body.clienteId = Number(payload.clienteId);
+  }
+  // AI-067: moneda (rectificación junto con la oferta inicial en la nueva moneda, o la moneda esperada
+  // de una edición de la seña).
+  if (payload.moneda !== undefined && payload.moneda !== null) {
+    body.moneda = payload.moneda;
+  }
+  if (payload.ofertaInicial !== undefined && payload.ofertaInicial !== null) {
+    body.ofertaInicial = Number(payload.ofertaInicial);
   }
   
   // Verificar que al menos hay un campo para actualizar

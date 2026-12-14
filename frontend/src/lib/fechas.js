@@ -21,7 +21,7 @@ export function fmtFechaCalendario(ymd) {
 
 /**
  * Formatea como dd/mm/aaaa una fecha calendario que el backend guarda como instante, como el
- * vencimiento de una cuota (#348, AI-066).
+ * vencimiento de una cuota (#348, AI-067).
  *
  * Su día es la parte de fecha en UTC: este frontend la manda a las 12:00Z y la API con
  * "YYYY-MM-DD" la guarda a las 00:00Z. Con `toLocaleDateString`, un 00:00Z se vería el día

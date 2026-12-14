@@ -14,7 +14,7 @@ export const fmtMoney = (v) => {
 };
 
 /**
- * Monto de una venta en la moneda de su plan vigente (#355, AI-066), con el formato de Pagos.
+ * Monto de una venta en la moneda de su plan vigente (#355, AI-067), con el formato de Pagos.
  * Sin moneda determinada (sin plan, o planes vigentes de monedas distintas) se muestra el importe
  * sin símbolo: no se asume ARS ni USD y no se convierte.
  */

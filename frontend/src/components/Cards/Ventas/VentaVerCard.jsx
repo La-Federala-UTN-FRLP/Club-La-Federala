@@ -118,10 +118,9 @@ export default function VentaVerCard({
     });
   };
 
-  // #355 (AI-066): el monto está en la moneda del plan vigente; no se convierte.
-  // - Con plan: esa moneda, con el formato de Pagos.
-  // - Varios planes vigentes de monedas distintas (requiere revisión): sin símbolo, no se elige una.
-  // - Sin plan: USD, como el alta de ventas y el reporte (decisión pendiente, ver AI-066).
+  // #355 / AI-067: el monto está en la moneda pactada de la venta (venta.moneda); no se convierte.
+  // - Respuestas sin `moneda`: la del plan vigente; con planes de monedas distintas, sin símbolo.
+  // - Sin moneda ni plan: USD, el valor por defecto de la venta.
   const fmtMontoVenta = (v) => {
     if (isBlank(v?.monto)) return NA;
     const moneda = monedaDeVenta(v);
