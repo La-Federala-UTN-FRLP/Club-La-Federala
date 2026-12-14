@@ -43,7 +43,7 @@ const ventaSola = (venta: Partial<VentaFixture> & Pick<VentaFixture, 'id' | 'est
     estadoOperativo: 'OPERATIVO',
     fechaEscrituraReal: null,
     fechaCancelacion: null,
-    planes: [{ version: 1, moneda: 'USD' }],
+    moneda: 'USD',
     ...venta,
 });
 
@@ -146,7 +146,7 @@ describe('getReporteVentas — set completo, noviembre 2026', () => {
     });
 
     test('sin ventas en otra moneda → otrasMonedas vacío', async () => {
-        cargarSolo(...DATOS_VENTAS.ventas.filter((x) => x.planes.every((p) => p.moneda === 'USD')));
+        cargarSolo(...DATOS_VENTAS.ventas.filter((x) => x.moneda === 'USD'));
         const { otrasMonedas } = await getReporteVentas(PERIODO_NOVIEMBRE);
         expect(otrasMonedas).toEqual([]);
     });
@@ -189,7 +189,7 @@ describe('getReporteVentas — set completo, noviembre 2026', () => {
             monto: '50000.50',
             enlace: '/ventas?openId=603',
         });
-        // Moneda de la fila: la del último plan (609 en ARS) o USD sin plan (602).
+        // Moneda de la fila: la pactada de la venta (AI-067), tenga o no plan (609 en ARS, 602 en USD).
         expect(filas.find((f) => f.ventaId === 609)).toMatchObject({ moneda: 'ARS', monto: '9000000.00' });
         expect(filas.find((f) => f.ventaId === 602)).toMatchObject({ moneda: 'USD', monto: '80000.00' });
         // Lote sin número.

@@ -21,9 +21,13 @@ export type PersonaSeed = {
     email: string | null; inmo: InmoKey | null; categoria: 'OPERATIVA' | 'MIEMBRO_FAMILIAR'; jefe?: string; fechaBaja?: Date;
 };
 export type OfertaSeed = { monto: number; motivo: string; owner: Owner; fecha: Date };
+// AI-067: moneda pactada de reservas y ventas (sin conversiones). El lote sigue publicado en USD.
+export type MonedaSeed = 'ARS' | 'USD';
 export type ReservaSeed = {
     key: string; numero: string; slot: string; cliente: string; inmo: InmoKey | null; fechaReserva: Date; fechaFinReserva: Date;
     sena: number | null; estado: 'ACTIVA' | 'ACEPTADA' | 'CONTRAOFERTA' | 'EXPIRADA' | 'CANCELADA' | 'RECHAZADA';
+    /** USD si no se indica. La venta que la consume la hereda. */
+    moneda?: MonedaSeed;
     ofertas: OfertaSeed[]; loteEstadoAlCrear: 'DISPONIBLE' | 'CON_PRIORIDAD' | 'EN_PROMOCION'; consumidaPor?: string;
 };
 export type PrioridadSeed = {
@@ -33,12 +37,12 @@ export type PrioridadSeed = {
 export type CuotaSeed = { numeroCuota: number; tipoCuota: 'ANTICIPO' | 'CUOTA'; fechaVencimiento: Date; montoOriginal: number };
 export type PagoSeed = { referencia: string; numeroCuota: number; monto: number; fechaPago: Date; medioPago: Medio };
 export type PlanSeed = {
-    nombre: string; tipoFinanciacion: 'CONTADO' | 'ANTICIPO_CUOTAS' | 'CUOTAS_FIJAS'; moneda: 'USD';
+    nombre: string; tipoFinanciacion: 'CONTADO' | 'ANTICIPO_CUOTAS' | 'CUOTAS_FIJAS'; moneda: MonedaSeed;
     montoTotalPlanificado: number; montoAnticipo: number; fechaInicio: Date; cuotas: CuotaSeed[]; pagos: PagoSeed[];
 };
 export type AlquilerSeed = { inquilino: string; fechaInicio: Date; fechaFin: Date | null };
 export type VentaSeed = {
-    key: string; numero: string; slot: string; compradores: string[]; inmo: InmoKey | null; monto: number; fechaVenta: Date;
+    key: string; numero: string; slot: string; compradores: string[]; inmo: InmoKey | null; monto: number; moneda: MonedaSeed; fechaVenta: Date;
     estado: 'INICIADA' | 'CON_BOLETO' | 'ESCRITURADO' | 'CANCELADA'; tipoPago: 'CONTADO' | 'FINANCIADO';
     plazoEscritura: Date | null; fechaEscrituraReal: Date | null; fechaCancelacion: Date | null; motivoCancelacion: string | null;
     plan: PlanSeed | null; reserva?: string; prioridadPrevia?: string;
@@ -208,14 +212,17 @@ export function buildDataset(now: Date): Dataset {
     const R = (n: number, r: Omit<ReservaSeed, 'key' | 'numero'>) => reservas.push({ key: `R${String(n).padStart(2, '0')}`, numero: num('RES', n), ...r });
     const P = (n: number, p: Omit<PrioridadSeed, 'key' | 'numero'>) => prioridades.push({ key: `P${String(n).padStart(2, '0')}`, numero: num('PRI', n), ...p });
 
-    type VentaArgs = Omit<VentaSeed, 'key' | 'numero' | 'slot' | 'plan' | 'plazoEscritura' | 'fechaEscrituraReal' | 'fechaCancelacion' | 'motivoCancelacion' | 'subestado' | 'deuda' | 'alquileres' | 'tipoPago'>
-        & Partial<Pick<VentaSeed, 'plazoEscritura' | 'fechaEscrituraReal' | 'fechaCancelacion' | 'motivoCancelacion' | 'subestado' | 'deuda' | 'alquileres'>>
+    type VentaArgs = Omit<VentaSeed, 'key' | 'numero' | 'slot' | 'plan' | 'plazoEscritura' | 'fechaEscrituraReal' | 'fechaCancelacion' | 'motivoCancelacion' | 'subestado' | 'deuda' | 'alquileres' | 'tipoPago' | 'moneda'>
+        & Partial<Pick<VentaSeed, 'plazoEscritura' | 'fechaEscrituraReal' | 'fechaCancelacion' | 'motivoCancelacion' | 'subestado' | 'deuda' | 'alquileres' | 'moneda'>>
         & { plan?: (key: string, fechaVenta: Date) => PlanSeed };
     const V = (n: number, v: VentaArgs) => {
         const key = `V${String(n).padStart(2, '0')}`;
-        const p = v.plan ? v.plan(key, v.fechaVenta) : null;
+        // AI-067: la venta desde una reserva hereda su moneda; el plan hereda la de la venta.
+        const reserva = v.reserva ? reservas.find((r) => r.key === v.reserva) : undefined;
+        const moneda: MonedaSeed = reserva ? (reserva.moneda ?? 'USD') : (v.moneda ?? 'USD');
+        const p = v.plan ? { ...v.plan(key, v.fechaVenta), moneda } : null;
         ventas.push({
-            key, numero: num('VTA', n), slot: key, compradores: v.compradores, inmo: v.inmo, monto: v.monto, fechaVenta: v.fechaVenta, estado: v.estado,
+            key, numero: num('VTA', n), slot: key, compradores: v.compradores, inmo: v.inmo, monto: v.monto, moneda, fechaVenta: v.fechaVenta, estado: v.estado,
             tipoPago: p && p.tipoFinanciacion !== 'CONTADO' ? 'FINANCIADO' : 'CONTADO',
             plazoEscritura: v.plazoEscritura ?? null, fechaEscrituraReal: v.fechaEscrituraReal ?? null,
             fechaCancelacion: v.fechaCancelacion ?? null, motivoCancelacion: v.motivoCancelacion ?? null,
@@ -296,10 +303,12 @@ export function buildDataset(now: Date): Dataset {
         ofertas: [of(-25, 49000, 'CCLF', 'Oferta Inicial')] });
     V(15, { compradores: ['C07'], inmo: null, monto: 49000, fechaVenta: d(-12), estado: 'INICIADA', reserva: 'R06', plazoEscritura: d(200),
         plan: mk('ANTICIPO_CUOTAS', 49000, 19000, 6, -10, [{ cuota: 1, desfase: 1 }]) });
-    V(16, { compradores: ['H02'], inmo: 'C', monto: 42000, fechaVenta: d(-8), estado: 'INICIADA', plazoEscritura: d(240),
-        plan: mk('CUOTAS_FIJAS', 42000, 0, 12, -5, []) });
+    // AI-067: venta directa pactada en ARS con su plan en ARS (el lote sigue publicado en USD).
+    V(16, { compradores: ['H02'], inmo: 'C', monto: 50400000, moneda: 'ARS', fechaVenta: d(-8), estado: 'INICIADA', plazoEscritura: d(240),
+        plan: mk('CUOTAS_FIJAS', 50400000, 0, 12, -5, []) });
     V(17, { compradores: ['A04'], inmo: 'A', monto: 51000, fechaVenta: d(-5), estado: 'INICIADA', plazoEscritura: d(210) });
-    V(18, { compradores: ['H07'], inmo: 'C', monto: 38000, fechaVenta: d(-3), estado: 'INICIADA', plazoEscritura: d(180) });
+    // AI-067: venta directa en ARS sin financiación (su moneda todavía se puede rectificar).
+    V(18, { compradores: ['H07'], inmo: 'C', monto: 45600000, moneda: 'ARS', fechaVenta: d(-3), estado: 'INICIADA', plazoEscritura: d(180) });
 
     // ---- Ventas canceladas (el lote vuelve a DISPONIBLE; los pagos registrados se conservan) ----
     V(19, { compradores: ['B05'], inmo: 'B', monto: 45000, fechaVenta: d(-160), estado: 'CANCELADA', fechaCancelacion: d(-120), motivoCancelacion: 'Desistimiento del comprador (dato ficticio de demostración)',
@@ -309,7 +318,8 @@ export function buildDataset(now: Date): Dataset {
     // ---- D. Reservas activas (lote RESERVADO) ----
     R(7, { slot: 'V20', cliente: 'C10', inmo: null, fechaReserva: d(-10), fechaFinReserva: d(20), sena: 2000, estado: 'ACTIVA', loteEstadoAlCrear: 'DISPONIBLE', ofertas: [of(-10, 40000, 'CCLF', 'Oferta Inicial')] });
     R(8, { slot: 'R08', cliente: 'C11', inmo: null, fechaReserva: d(-6), fechaFinReserva: d(24), sena: 1500, estado: 'ACTIVA', loteEstadoAlCrear: 'DISPONIBLE', ofertas: [of(-6, 44500, 'CCLF', 'Oferta Inicial')] });
-    R(9, { slot: 'R09', cliente: 'A05', inmo: 'A', fechaReserva: d(-15), fechaFinReserva: d(15), sena: null, estado: 'ACTIVA', loteEstadoAlCrear: 'DISPONIBLE', ofertas: [of(-15, 46000, 'INMOBILIARIA', 'Oferta Inicial')] });
+    // AI-067: reserva en ARS sin seña ni negociación (su moneda todavía se puede rectificar).
+    R(9, { slot: 'R09', cliente: 'A05', inmo: 'A', fechaReserva: d(-15), fechaFinReserva: d(15), sena: null, estado: 'ACTIVA', loteEstadoAlCrear: 'DISPONIBLE', moneda: 'ARS', ofertas: [of(-15, 55200000, 'INMOBILIARIA', 'Oferta Inicial')] });
     P(2, { slot: 'R10', owner: 'INMOBILIARIA', inmo: 'B', fechaInicio: d(-30), fechaFin: d(10), estado: 'FINALIZADA', consumidaPor: 'R10' });
     R(10, { slot: 'R10', cliente: 'B06', inmo: 'B', fechaReserva: d(-18), fechaFinReserva: d(12), sena: 2500, estado: 'ACTIVA', loteEstadoAlCrear: 'CON_PRIORIDAD', ofertas: [of(-18, 43000, 'INMOBILIARIA', 'Oferta Inicial')] });
     R(11, { slot: 'V19', cliente: 'H03', inmo: 'C', fechaReserva: d(-4), fechaFinReserva: d(26), sena: null, estado: 'ACTIVA', loteEstadoAlCrear: 'DISPONIBLE', ofertas: [of(-4, 44000, 'INMOBILIARIA', 'Oferta Inicial')] });

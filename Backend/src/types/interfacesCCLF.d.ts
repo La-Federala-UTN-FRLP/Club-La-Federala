@@ -256,6 +256,8 @@ export interface PostVentaRequest {
     lote: Lote;
     fechaVenta: DateTime;
     monto: number;
+    /** AI-067: USD por defecto en la venta directa; la venta desde una reserva usa la de la reserva. */
+    moneda?: 'ARS' | 'USD';
     estado?: EstadoVenta;
     estadoCobro?: 'PENDIENTE' | 'EN_CURSO' | 'PAGO_COMPLETO';
     plazoEscritura?: DateTime;
@@ -292,6 +294,8 @@ export interface PutVentaRequest {
     id: number;
     loteId?: number;
     monto?: number;
+    /** AI-067: rectificación de la moneda pactada; exige `monto` en la misma solicitud. */
+    moneda?: 'ARS' | 'USD';
     /** @deprecated Usar compradores[]. Se mantiene por compatibilidad legacy. */
     compradorId?: number;
     /** Etapa 4: si viene, reemplaza la lista completa de compradores. */

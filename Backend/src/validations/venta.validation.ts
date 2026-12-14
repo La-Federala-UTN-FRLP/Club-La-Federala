@@ -6,6 +6,8 @@ import { idDelBody, numeroDelBody, tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS } from
 const estadoVentaEnum = z.enum(['INICIADA', 'CON_BOLETO', 'ESCRITURADO', 'CANCELADA']);
 const estadoCobroEnum = z.enum(['PENDIENTE', 'EN_CURSO', 'PAGO_COMPLETO']);
 const estadoOperativoEnum = z.enum(['OPERATIVO', 'ELIMINADO']);
+// AI-067: moneda pactada de la venta (sin conversiones).
+const monedaEnum = z.enum(['ARS', 'USD']);
 
 const fechaISO = z.string().refine((date) => !isNaN(Date.parse(date)), { 
     message: 'Fecha inválida' 
@@ -24,6 +26,9 @@ export const createVentaSchema = z.object({
     loteId: idDelBody('del lote'),
     fechaVenta: fechaISO,
     monto: montoSchema,
+    // Opcional: USD por defecto en la venta directa; desde una reserva, la de la reserva (si viene,
+    // debe coincidir).
+    moneda: monedaEnum.optional(),
     estado: estadoVentaEnum.optional(),
     estadoCobro: estadoCobroEnum.optional(),
     plazoEscritura: fechaISO.optional(),
@@ -80,6 +85,8 @@ export const updateVentaSchema = z.object({
     loteId: z.unknown().optional(),
     fechaVenta: fechaISO.optional(),
     monto: montoSchema.optional(),
+    // Rectificación de la moneda (AI-067): el servicio exige el importe en la nueva moneda.
+    moneda: monedaEnum.optional(),
     estado: estadoVentaEnum.optional(),
     estadoCobro: estadoCobroEnum.optional(),
     plazoEscritura: fechaISO.optional(),

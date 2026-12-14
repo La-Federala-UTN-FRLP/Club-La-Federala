@@ -1,4 +1,4 @@
-// #348 (AI-066): día de negocio de Buenos Aires y día calendario de un vencimiento, independientes de la
+// #348 (AI-067): día de negocio de Buenos Aires y día calendario de un vencimiento, independientes de la
 // zona del proceso, y la misma regla de vencimiento en pagos (estaCuotaVencida) y en el reporte de cuotas
 // vencidas (fechaVencimiento < limiteVencimiento(fechaCorte(ahora))).
 jest.mock('../../../src/config/prisma', () => ({ __esModule: true, default: {} }));

@@ -31,12 +31,12 @@ async function venta(monto: string, sena?: string) {
     await prisma.lote.update({ where: { id: lote.id }, data: { precio: D(monto) } });
     const cliente = await crearPersona();
     if (sena !== undefined) {
-        await createReserva({
+        await createReserva({ moneda: 'ARS',
             fechaReserva: new Date().toISOString(), loteId: lote.id, clienteId: cliente.id, numero: `R-${siguiente()}`,
             fechaFinReserva: new Date(Date.now() + 15 * DIA).toISOString(), ofertaInicial: Number(monto), sena: Number(sena),
         }, ADMIN);
     }
-    const v = await createVenta({
+    const v = await createVenta({ moneda: 'ARS',
         loteId: lote.id, compradorId: cliente.id, numero: `V-${siguiente()}`, fechaVenta: new Date().toISOString(),
         monto: Number(monto), tipoPago: 'CUOTAS',
     } as any);
@@ -181,7 +181,8 @@ describe('conservación del saldo con centavos (guarda de D3.2A)', () => {
         ]);
         expect(D(pagos._sum.monto!).plus('1234.56').plus(saldo._sum.saldoPendiente!).toFixed(2))
             .toBe(D('100000').plus(recargos._sum.montoRecargoManual!).toFixed(2));
-        expect((await evaluarBaseFinanciacion(prisma, ventaId, D('100000'))).coherente).toBe(true);
+        const { moneda } = await prisma.venta.findUniqueOrThrow({ where: { id: ventaId } });
+        expect((await evaluarBaseFinanciacion(prisma, ventaId, D('100000'), moneda)).coherente).toBe(true);
     });
 });
 
@@ -197,8 +198,8 @@ describe('igualdad monetaria exacta (#401, G1)', () => {
     const vigente = (ventaId: number) =>
         prisma.planPago.findFirstOrThrow({ where: { ventaId, esVigente: true }, include: { cuotas: { orderBy: { numeroCuota: 'asc' } } } });
     const causa = async (ventaId: number) => {
-        const { monto } = await prisma.venta.findUniqueOrThrow({ where: { id: ventaId } });
-        return (await evaluarBaseFinanciacion(prisma, ventaId, monto)).causa;
+        const { monto, moneda } = await prisma.venta.findUniqueOrThrow({ where: { id: ventaId } });
+        return (await evaluarBaseFinanciacion(prisma, ventaId, monto, moneda)).causa;
     };
     const cantidadPlanes = (ventaId: number) => prisma.planPago.count({ where: { ventaId } });
 
@@ -226,15 +227,15 @@ describe('igualdad monetaria exacta (#401, G1)', () => {
     test('la venta desde una reserva tiene exactamente el monto de la oferta', async () => {
         const lote = await crearLote();
         const cliente = await crearPersona();
-        await createReserva({
+        await createReserva({ moneda: 'ARS',
             fechaReserva: new Date().toISOString(), loteId: lote.id, clienteId: cliente.id, numero: `R-${siguiente()}`,
             fechaFinReserva: new Date(Date.now() + 15 * DIA).toISOString(), ofertaInicial: 1000,
         }, ADMIN);
         const datos = { loteId: lote.id, compradorId: cliente.id, numero: `V-${siguiente()}`, fechaVenta: new Date().toISOString(), tipoPago: 'CUOTAS' };
         for (const monto of [999.99, 1000.01]) {
-            await expect(createVenta({ ...datos, monto } as any)).rejects.toMatchObject({ statusCode: 400 });
+            await expect(createVenta({ moneda: 'ARS', ...datos, monto } as any)).rejects.toMatchObject({ statusCode: 400 });
         }
-        await expect(createVenta({ ...datos, monto: 1000 } as any)).resolves.toMatchObject({ monto: expect.anything() });
+        await expect(createVenta({ moneda: 'ARS', ...datos, monto: 1000 } as any)).resolves.toMatchObject({ monto: expect.anything() });
     });
 
     test('reemplazo preparado sobre un saldo que cambió en un centavo: 409 sin escrituras (AI-061)', async () => {

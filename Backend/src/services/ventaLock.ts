@@ -13,12 +13,13 @@
 // FOR NO KEY UPDATE: la misma fuerza que un UPDATE que no cambia claves. Serializa con los cambios de
 // estado de la venta y entre operaciones financieras, sin bloquear los KEY SHARE que toman las FK al
 // insertar en otras tablas (archivos, reservas consumidas) que referencian la venta.
-import { EstadoOperativo, EstadoVenta, Prisma } from '../generated/prisma';
+import { EstadoOperativo, EstadoVenta, Moneda, Prisma } from '../generated/prisma';
 
-export type VentaBloqueada = { estado: EstadoVenta; estadoOperativo: EstadoOperativo; monto: Prisma.Decimal };
+// `moneda` (AI-067): la moneda pactada se decide con la venta bloqueada, igual que el monto.
+export type VentaBloqueada = { estado: EstadoVenta; estadoOperativo: EstadoOperativo; monto: Prisma.Decimal; moneda: Moneda };
 
 export async function bloquearVenta(tx: Prisma.TransactionClient, ventaId: number): Promise<VentaBloqueada | null> {
   const [venta] = await tx.$queryRaw<VentaBloqueada[]>`
-    SELECT "estado", "estadoOperativo", "monto" FROM "Venta" WHERE "id" = ${ventaId} FOR NO KEY UPDATE`;
+    SELECT "estado", "estadoOperativo", "monto", "moneda" FROM "Venta" WHERE "id" = ${ventaId} FOR NO KEY UPDATE`;
   return venta ?? null;
 }

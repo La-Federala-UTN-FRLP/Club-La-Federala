@@ -92,7 +92,7 @@ export function determinarEstadoCuota(
 
 /**
  * Vencida si saldoPendiente > 0 y el día calendario de vencimiento es anterior al día actual de
- * Buenos Aires (#348, AI-066). Una cuota que vence hoy no está vencida durante todo ese día.
+ * Buenos Aires (#348, AI-067). Una cuota que vence hoy no está vencida durante todo ese día.
  * Es la misma regla que el reporte de cuotas vencidas y no depende de la zona del proceso.
  * @param fechaReferencia - Instante de referencia; si no se pasa, usa new Date() (útil para testear con fechas fijas)
  */

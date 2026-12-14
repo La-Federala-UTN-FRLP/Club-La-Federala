@@ -247,7 +247,7 @@ export interface VentaFila {
     fechaEscritura: string | null;
     /** Día de negocio de Venta.fechaCancelacion, o null. */
     fechaCancelacion: string | null;
-    /** Moneda de la venta: la de su plan de pagos (USD si no tiene plan). */
+    /** Moneda pactada de la venta (Venta.moneda, AI-067). */
     moneda: Moneda;
     /** Venta.monto, decimal con 2 cifras, en `moneda`. */
     monto: string;
@@ -286,9 +286,6 @@ export { diaNegocio };
 
 export const enlaceVenta = (ventaId: number) => `/ventas?openId=${ventaId}`;
 
-/** Moneda en la que se informa una venta sin plan de pagos: la que usa el alta de ventas. */
-export const MONEDA_VENTA_SIN_PLAN = Moneda.USD;
-
 /** Métrica de cada tarjeta: qué fecha la cuenta y en qué estado tiene que estar la venta. */
 const METRICAS = [
     { tarjeta: 'iniciadas', fecha: 'fechaVenta', estado: undefined },
@@ -299,19 +296,19 @@ const METRICAS = [
 type Metrica = (typeof METRICAS)[number];
 type NombreTarjeta = Metrica['tarjeta'];
 
-// Select de la consulta del reporte. Trae la moneda del último plan (todas las versiones de un plan
-// comparten moneda: el reemplazo no permite cambiarla).
+// Select de la consulta del reporte. La moneda es la pactada de la venta (AI-067), con o sin plan: el
+// plan la hereda y una diferencia es una financiación en revisión (M3), no otra moneda de la venta.
 export const SELECT_VENTAS_REPORTE = {
     id: true,
     numero: true,
     loteId: true,
     monto: true,
+    moneda: true,
     estado: true,
     fechaVenta: true,
     fechaEscrituraReal: true,
     fechaCancelacion: true,
     lote: { select: { numero: true, fraccionId: true, fraccion: { select: { numero: true } } } },
-    planPagos: { select: { moneda: true }, orderBy: { version: 'desc' }, take: 1 },
 } satisfies Prisma.VentaSelect;
 
 export const ORDER_BY_VENTAS_REPORTE = [
@@ -378,8 +375,7 @@ export async function getReporteVentas(filtros: QueryReporteVentas): Promise<Rep
     const anterior = periodoAnterior(periodo);
 
     // Una sola consulta cubre los dos períodos (contiguos); la clasificación se hace acá porque
-    // cada venta cuenta en hasta 3 tarjetas por fechas distintas y la moneda sale de la relación
-    // con el plan, que groupBy no admite.
+    // cada venta cuenta en hasta 3 tarjetas por fechas distintas, cada una en la moneda de la venta.
     const ventas = await prisma.venta.findMany({
         where: whereVentasReporte(rangoNegocio({ desde: anterior.desde, hasta: periodo.hasta }), filtros.fraccion),
         select: SELECT_VENTAS_REPORTE,
@@ -390,7 +386,7 @@ export async function getReporteVentas(filtros: QueryReporteVentas): Promise<Rep
     const filas: VentaFila[] = [];
 
     for (const v of ventas) {
-        const moneda = v.planPagos[0]?.moneda ?? MONEDA_VENTA_SIN_PLAN;
+        const moneda = v.moneda;
         const acumulado = porMoneda.get(moneda) ?? acumuladoMonedaVacio();
         let entraEnPeriodo = false;
 

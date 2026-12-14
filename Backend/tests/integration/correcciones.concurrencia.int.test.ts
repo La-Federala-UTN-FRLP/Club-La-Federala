@@ -45,7 +45,7 @@ const correccion = (planVigenteEsperadoId: number, montos: string[]) => ({
 async function ventaConPlanSinPagos() {
     const lote = await crearLote();
     const comprador = await crearPersona();
-    const venta = await createVenta({
+    const venta = await createVenta({ moneda: 'ARS',
         loteId: lote.id, compradorId: comprador.id, numero: `VC-${siguiente()}`, fechaVenta: new Date().toISOString(),
         monto: 9000, tipoPago: 'CUOTAS',
     } as any);
@@ -208,11 +208,11 @@ describe('AI-063 — edición de una reserva concurrente con su consumo', () => 
         const lote = await crearLote();
         await prisma.lote.update({ where: { id: lote.id }, data: { precio: D('10000') } });
         const cliente = await crearPersona();
-        const reserva = await createReserva({
+        const reserva = await createReserva({ moneda: 'ARS',
             fechaReserva: new Date().toISOString(), loteId: lote.id, clienteId: cliente.id, numero: `RC-${siguiente()}`,
             fechaFinReserva: new Date(Date.now() + 15 * DIA).toISOString(), ofertaInicial: 10000, sena: 1000,
         }, ADMIN);
-        const vender = () => createVenta({
+        const vender = () => createVenta({ moneda: 'ARS',
             loteId: lote.id, compradorId: cliente.id, numero: `VC-${siguiente()}`, fechaVenta: new Date().toISOString(),
             monto: 10000, tipoPago: 'CUOTAS',
         } as any);

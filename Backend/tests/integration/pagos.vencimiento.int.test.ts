@@ -1,4 +1,4 @@
-// #348 (AI-066): vencimiento de cuotas con el día de Buenos Aires, contra PostgreSQL real y services reales.
+// #348 (AI-067): vencimiento de cuotas con el día de Buenos Aires, contra PostgreSQL real y services reales.
 //
 // El proceso corre en UTC, como Cloud Run. Con el reloj fijado en distintos horarios de Argentina, el
 // contexto de pagos (estaVencida y resumen.cuotasVencidas), la validación del recargo por mora y el

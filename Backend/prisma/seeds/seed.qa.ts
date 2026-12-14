@@ -261,6 +261,8 @@ type ReservaDef = {
   fechaFinReserva: Date;
   ofertaInicial: number;
   contraofertaCclf?: number;
+  /** AI-067: USD si no se indica. */
+  moneda?: Moneda;
 };
 
 async function upsertReserva(def: ReservaDef, dato: string, casos: string) {
@@ -276,6 +278,8 @@ async function upsertReserva(def: ReservaDef, dato: string, casos: string) {
     clienteId: def.clienteId,
     inmobiliariaId: def.inmobiliaria.id,
     sena: Math.round(def.ofertaInicial * 0.1),
+    // AI-067: se reescribe en cada corrida, así una rectificación hecha durante QA no persiste.
+    moneda: def.moneda ?? Moneda.USD,
     ofertaInicial: def.ofertaInicial,
     ofertaActual,
     fechaFinReserva: def.fechaFinReserva,
@@ -348,6 +352,8 @@ type VentaDef = {
   estadoCobro: EstadoCobro;
   monto: number;
   tipoPago: string;
+  /** AI-067: USD si no se indica (los planes de seedPagos son USD). */
+  moneda?: Moneda;
 };
 
 async function upsertVenta(def: VentaDef, dato: string, casos: string) {
@@ -356,6 +362,7 @@ async function upsertVenta(def: VentaDef, dato: string, casos: string) {
     loteId: def.loteId,
     fechaVenta: daysFromNow(-20),
     monto: def.monto,
+    moneda: def.moneda ?? Moneda.USD,
     estado: def.estado,
     estadoPrevio: null,
     estadoOperativo: EstadoOperativo.OPERATIVO,

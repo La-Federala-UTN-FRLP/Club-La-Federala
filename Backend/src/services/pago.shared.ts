@@ -1,6 +1,6 @@
 // Constantes y utilidades compartidas del submódulo Pagos (evita inflar pago.service.ts)
 import { Decimal } from '../generated/prisma/runtime/library';
-import type { EstadoCobro, Prisma } from '../generated/prisma';
+import type { EstadoCobro, Moneda, Prisma } from '../generated/prisma';
 import { determinarEstadoCobro, montoEsperadoCuotas } from '../domain/pagoState/pagoState.rules';
 
 export const VENTA_INCLUDE_PAGOS = {
@@ -46,7 +46,7 @@ export async function calcularEstadoCobroVenta(
 }
 
 export const MENSAJE_FINANCIACION_REQUIERE_REVISION =
-  'La financiación de esta venta requiere revisión: su historial de planes de pago no permite determinar con seguridad la deuda (los planes no coinciden con el monto de la venta menos la seña, con las correcciones de monto registradas o con el saldo refinanciado de la versión anterior, las cuotas de un plan no suman su importe, falta una versión o hay más de un plan vigente). No se hicieron cambios.';
+  'La financiación de esta venta requiere revisión: su historial de planes de pago no permite determinar con seguridad la deuda (los planes no coinciden con el monto de la venta menos la seña, con las correcciones de monto registradas o con el saldo refinanciado de la versión anterior, las cuotas de un plan no suman su importe, falta una versión, hay más de un plan vigente o un plan está en una moneda distinta de la de la venta). No se hicieron cambios.';
 
 /** Por qué una financiación requiere revisión (#315, AI-063). */
 export type CausaRevisionFinanciacion =
@@ -55,7 +55,8 @@ export type CausaRevisionFinanciacion =
   | 'PLAN_INICIAL_NO_COINCIDE'
   | 'CORRECCION_MONTO_INCONSISTENTE'
   | 'REEMPLAZO_NO_CONSERVA_SALDO'
-  | 'CUOTAS_NO_COINCIDEN_CON_PLAN';
+  | 'CUOTAS_NO_COINCIDEN_CON_PLAN'
+  | 'MONEDA_PLAN_NO_COINCIDE_CON_VENTA';
 
 /** Rechazo de M3 (409, sin escrituras). `causa` queda en el error para los tests y los logs. */
 export function errorFinanciacionEnRevision(causa: CausaRevisionFinanciacion | null): Error & { statusCode: number; causa: CausaRevisionFinanciacion | null } {
@@ -116,11 +117,17 @@ const igualMonto = (a: Decimal.Value, b: Decimal.Value) => new Decimal(a).equals
  * Una venta sin planes no requiere revisión (todavía no hay financiación). Que una versión histórica no
  * tenga origen ni motivo no la vuelve inconsistente: es anterior a la trazabilidad. No se infieren ni se
  * crean versiones faltantes.
+ *
+ * Moneda (AI-067): `Venta.moneda` es la fuente autoritativa y todo plan de la venta (vigente o
+ * histórico) está en esa moneda. Un plan en otra moneda → MONEDA_PLAN_NO_COINCIDE_CON_VENTA: sus
+ * importes no son comparables con el monto de la venta y no se convierten. Se evalúa antes que los
+ * importes.
  */
 export async function evaluarBaseFinanciacion(
   db: Prisma.TransactionClient,
   ventaId: number,
-  montoVenta: Decimal.Value
+  montoVenta: Decimal.Value,
+  monedaVenta: Moneda
 ): Promise<BaseFinanciacion> {
   const [planes, correcciones, reserva, exigiblePorPlan, pagosPorPlan] = await Promise.all([
     db.planPago.findMany({
@@ -156,6 +163,10 @@ export async function evaluarBaseFinanciacion(
   const versiones = planes.map((p) => p.version).sort((a, b) => a - b);
   if (!planInicial || versiones.some((v, i) => v !== i + 1)) {
     return { coherente: false, causa: 'CADENA_FINANCIACION_INCOMPLETA', ...base };
+  }
+  // `monedaVenta` es obligatoria en el tipo; el control de null solo tolera dobles de prueba sin moneda.
+  if (monedaVenta != null && planes.some((p) => p.moneda !== monedaVenta)) {
+    return { coherente: false, causa: 'MONEDA_PLAN_NO_COINCIDE_CON_VENTA', ...base };
   }
 
   const montoInicial = correcciones.length > 0 ? correcciones[0].montoAnterior : montoVenta;
@@ -212,9 +223,10 @@ export async function evaluarBaseFinanciacion(
 export async function assertFinanciacionSinRevision(
   db: Prisma.TransactionClient,
   ventaId: number,
-  montoVenta: Decimal.Value
+  montoVenta: Decimal.Value,
+  monedaVenta: Moneda
 ): Promise<BaseFinanciacion> {
-  const base = await evaluarBaseFinanciacion(db, ventaId, montoVenta);
+  const base = await evaluarBaseFinanciacion(db, ventaId, montoVenta, monedaVenta);
   if (!base.coherente) throw errorFinanciacionEnRevision(base.causa);
   return base;
 }

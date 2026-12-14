@@ -1,5 +1,5 @@
 // domain/fechaNegocio/fechaNegocio.rules.ts
-// Días calendario del negocio (#348, AI-066). Reglas puras: sin Prisma ni dependencias de la zona del proceso.
+// Días calendario del negocio (#348, AI-067). Reglas puras: sin Prisma ni dependencias de la zona del proceso.
 //
 // Dos clases de fecha, que no se mezclan:
 // - Instantes reales (createdAt, fechaPago, "ahora"): su día de negocio es el de Buenos Aires.

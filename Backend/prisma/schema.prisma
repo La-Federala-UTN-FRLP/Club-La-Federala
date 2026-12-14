@@ -267,6 +267,9 @@ model Reserva {
   clienteId         Int
   inmobiliariaId    Int?
   sena              Decimal?        @db.Decimal(12, 2)
+  // Moneda pactada de la reserva (AI-067): oferta inicial, ofertas, contraofertas y seña están en esta
+  // moneda. La venta que la consume la hereda.
+  moneda            Moneda          @default(USD)
   fechaFinReserva   DateTime        @default(now())
   loteEstadoAlCrear EstadoLote      @default(DISPONIBLE) // Guardamos el estado original del lote para restaurarlo al finalizar la reserva
   ventaId           Int?            @unique // ID de la venta que consumió esta reserva (nullable). Si no es null, la reserva está cerrada por venta
@@ -376,6 +379,9 @@ model Venta {
   lote                Lote            @relation(fields: [loteId], references: [id], onDelete: Restrict)
   fechaVenta          DateTime
   monto               Decimal         @db.Decimal(12, 2)
+  // Moneda pactada de la venta (AI-067), fuente autoritativa: su plan de pagos, cuotas, pagos y
+  // recargos están en esta moneda. No implica conversión desde el precio del lote (USD).
+  moneda              Moneda          @default(USD)
   estado              EstadoVenta     @default(INICIADA)
   estadoPrevio        EstadoVenta?
   estadoOperativo     EstadoOperativo @default(OPERATIVO)

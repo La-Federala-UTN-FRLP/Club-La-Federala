@@ -1,6 +1,6 @@
-// #355 (AI-066): la API de ventas informa la moneda del plan vigente, que es la del monto de la venta.
+// #355 (AI-067): la API de ventas informa la moneda del plan vigente, que es la pactada de la venta.
 // PostgreSQL real y services reales: alta en ARS y en USD, venta sin plan, reemplazo del plan (conserva la
-// moneda) y venta cancelada (conserva su plan y su moneda). Sin conversión ni moneda propia de la venta.
+// moneda) y venta cancelada (conserva su plan y su moneda). Sin conversión.
 import { createVenta, getAllVentas, getVentaById, updateVenta } from '../../src/services/venta.service';
 import { createPlanPagoInicial, reemplazarPlanPagoVigente } from '../../src/services/pago.service';
 import { fechaCorte, getReporteVentas } from '../../src/services/reporte.service';
@@ -14,7 +14,7 @@ async function ventaCon(moneda: 'ARS' | 'USD' | null, monto = 18000) {
     const comprador = await crearPersona();
     const venta = await createVenta({
         loteId: lote.id, compradorId: comprador.id, numero: `V-355-${++secuencia}`,
-        fechaVenta: new Date().toISOString(), monto, tipoPago: 'CUOTAS',
+        fechaVenta: new Date().toISOString(), monto, tipoPago: 'CUOTAS', moneda: moneda ?? 'USD',
     } as any);
     if (moneda) {
         await createPlanPagoInicial(venta.id, {

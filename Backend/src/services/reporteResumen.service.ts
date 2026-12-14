@@ -125,6 +125,7 @@ export async function armarEntradaResumen(filtros: BodyResumen): Promise<Resumen
             porEstado: Object.fromEntries(inventario.totales.porEstado.map((e) => [e.estado, e.cantidad])),
         },
         ventas: {
+            moneda: 'USD',
             iniciadas: {
                 cantidad: ventas.tarjetas.iniciadas.cantidad,
                 montoUSD: ventas.tarjetas.iniciadas.montoUSD,
@@ -133,6 +134,17 @@ export async function armarEntradaResumen(filtros: BodyResumen): Promise<Resumen
             escrituradas: { cantidad: ventas.tarjetas.escrituradas.cantidad },
             canceladas: { cantidad: ventas.tarjetas.canceladas.cantidad },
         },
+        // AI-067: las ventas en ARS van aparte, sin convertir ni sumarse a las de USD.
+        ventasOtrasMonedas: ventas.otrasMonedas.map((o) => ({
+            moneda: o.moneda,
+            iniciadas: {
+                cantidad: o.iniciadas.cantidad,
+                monto: o.iniciadas.monto,
+                cantidadAnterior: o.iniciadas.cantidadAnterior,
+            },
+            escrituradas: { cantidad: o.escrituradas.cantidad },
+            canceladas: { cantidad: o.canceladas.cantidad },
+        })),
         cuotasVencidas: {
             moneda: cuotas.moneda,
             saldo: cuotas.saldoVencido,

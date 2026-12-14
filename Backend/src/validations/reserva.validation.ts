@@ -13,6 +13,8 @@ import { idDelBody, numeroDelBody, tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS } from
 
 const dineroDelBody = numeroDelBody('El monto debe ser un número').pipe(z.number().min(0, 'El monto no puede ser negativo')); // permite 0
 const dineroPositivoDelBody = numeroDelBody('El monto debe ser un número').pipe(z.number().positive('El monto debe ser mayor a 0')); // estricto > 0
+// AI-067: moneda pactada de la reserva (oferta, contraofertas y seña), sin conversiones.
+const monedaEnum = z.enum(['ARS', 'USD']);
 
 // Acepto que venga tipo Date o string y lo normalizo a ISO que es la forma estandarizada .
 const isoDate = z
@@ -36,6 +38,7 @@ export const createReservaSchema = z.object({
   sena: dineroDelBody.optional().nullable(),
   numero: z.string().min(3, 'El número de reserva es obligatorio').max(30, 'El número de reserva es demasiado largo').trim(),
   ofertaInicial: dineroPositivoDelBody, // Oferta inicial obligatoria
+  moneda: monedaEnum.optional(), // USD por defecto
   fechaFinReserva: isoDate, // Fecha de fin de la reserva
 });
 
@@ -54,6 +57,9 @@ export const updateReservaSchema = z.object({
   estado: z.enum(['ACTIVA', 'CANCELADA', 'ACEPTADA', 'RECHAZADA', 'CONTRAOFERTA', 'EXPIRADA']).optional(),
   numero: z.string().min(3, 'El número de reserva es obligatorio').max(30, 'El número de reserva es demasiado largo').trim().optional(),
   fechaFinReserva: isoDate.optional(), // Fecha de fin de la reserva
+  // Rectificación de la moneda (AI-067): van juntas; el servicio decide si la reserva la admite.
+  moneda: monedaEnum.optional(),
+  ofertaInicial: dineroPositivoDelBody.optional(),
 }).refine(tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS);
 
 /*  Parametros comunes (/:id)
@@ -82,5 +88,7 @@ export const queryReservasSchema = z.object({
 export const createOfertaSchema = z.object({
   monto: dineroPositivoDelBody,
   motivo: z.string().optional(),
-  action: z.enum(['CONTRAOFERTAR', 'ACEPTAR', 'RECHAZAR']).optional()
+  action: z.enum(['CONTRAOFERTAR', 'ACEPTAR', 'RECHAZAR']).optional(),
+  // AI-067: moneda con la que se preparó la oferta; si viene, debe ser la de la reserva.
+  moneda: monedaEnum.optional(),
 });

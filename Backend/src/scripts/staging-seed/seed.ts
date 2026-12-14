@@ -220,6 +220,7 @@ export async function applyPlan(ctx: Ctx, plan: Plan, opts: { publicKeyB64?: str
             numero: r.numero, fechaReserva: r.fechaReserva, estado: r.estado, estadoOperativo: 'OPERATIVO', loteId: loteId(r.slot),
             clienteId: ids.personas.get(r.cliente)!, inmobiliariaId: inmo?.id ?? null, sena: r.sena, fechaFinReserva: r.fechaFinReserva,
             loteEstadoAlCrear: r.loteEstadoAlCrear, ofertaInicial: r.ofertas[0].monto, ofertaActual: r.ofertas[r.ofertas.length - 1].monto,
+            moneda: r.moneda ?? 'USD',
             ventaId, createdAt: r.fechaReserva,
             ofertas: { create: r.ofertas.map((o) => ({
                 monto: o.monto, motivo: o.motivo, ownerType: o.owner, createdAt: o.fecha,
@@ -289,7 +290,7 @@ async function applyVenta(v: VentaSeed, ids: Ids, loteId: (slot: string) => numb
     if (!venta) {
         venta = await prisma.$transaction(async (tx) => {
             const created = await tx.venta.create({ data: {
-                numero: v.numero, loteId: loteId(v.slot), fechaVenta: v.fechaVenta, monto: v.monto,
+                numero: v.numero, loteId: loteId(v.slot), fechaVenta: v.fechaVenta, monto: v.monto, moneda: v.moneda,
                 // Una venta cancelada nace activa: los pagos se registran antes de cancelarla (pago.service rechaza pagos sobre CANCELADA).
                 estado: v.estado === 'CANCELADA' ? 'INICIADA' : v.estado, estadoCobro: 'PENDIENTE',
                 plazoEscritura: v.plazoEscritura, fechaEscrituraReal: v.fechaEscrituraReal, tipoPago: v.tipoPago,

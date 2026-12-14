@@ -44,11 +44,23 @@ export interface ResumenEntrada {
         /** Cantidad de lotes por EstadoLote (DISPONIBLE, EN_PROMOCION, RESERVADO, VENDIDO...). */
         porEstado: Record<string, number>;
     };
+    /** Ventas pactadas en USD (Venta.moneda, AI-067). */
     ventas: {
+        moneda: 'USD';
         iniciadas: { cantidad: number; montoUSD: MontoDecimal; cantidadAnterior: number };
         escrituradas: { cantidad: number };
         canceladas: { cantidad: number };
     };
+    /**
+     * Ventas pactadas en otra moneda (hoy ARS), cada una aparte y sin convertir (AI-067). Solo las
+     * monedas con movimiento en el período o en el anterior; vacío si no hay.
+     */
+    ventasOtrasMonedas: Array<{
+        moneda: 'ARS' | 'USD';
+        iniciadas: { cantidad: number; monto: MontoDecimal; cantidadAnterior: number };
+        escrituradas: { cantidad: number };
+        canceladas: { cantidad: number };
+    }>;
     cuotasVencidas: {
         moneda: 'ARS' | 'USD';
         saldo: MontoDecimal;
@@ -93,6 +105,7 @@ export const AI_SUMMARY_SYSTEM_INSTRUCTION = [
     '- Usá solo cifras que aparezcan en la entrada, escritas tal cual. No calcules cifras nuevas (porcentajes, diferencias, promedios ni sumas) ni redondees.',
     '- ofrecibles son únicamente los lotes en los estados de ofreciblesDefinicion. Reservados, vendidos y los demás estados no son ofrecibles ni forman parte de ellos.',
     "- No presentes una cifra como parte de otra (por ejemplo con 'de los cuales', 'entre ellos' o 'incluyendo') salvo que la entrada indique esa relación.",
+    '- ventas son las ventas en USD y ventasOtrasMonedas las de cada otra moneda: informalas por separado, cada monto con su moneda, y no sumes cantidades ni montos de monedas distintas.',
     '- No infieras causas ni hagas predicciones: describí lo que muestran los datos, no por qué pasa.',
     '- Si falta un dato para describir algo, no lo inventes: indicá en datosFaltantes qué dato falta.',
     '- Escribí en español rioplatense, con tono neutro y profesional.',
