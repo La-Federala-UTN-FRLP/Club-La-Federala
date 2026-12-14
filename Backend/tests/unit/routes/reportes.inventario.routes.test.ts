@@ -70,7 +70,7 @@ describe('GET /api/reportes/inventario — contrato con datos', () => {
             expect(ENTERO_POSITIVO(s.cantidad)).toBe(true);
         }
         for (const fila of data.filas) {
-            expectClaves(fila, ['loteId', 'numero', 'fraccionId', 'fraccion', 'estado', 'subestado', 'precio', 'enlace']);
+            expectClaves(fila, ['loteId', 'numero', 'partida', 'fraccionId', 'fraccion', 'estado', 'subestado', 'precio', 'enlace']);
             expect(ENTERO_POSITIVO(fila.loteId)).toBe(true);
             expect(fila.numero === null || Number.isInteger(fila.numero)).toBe(true);
             expect(ENTERO_POSITIVO(fila.fraccionId)).toBe(true);
@@ -87,6 +87,7 @@ describe('GET /api/reportes/inventario — contrato con datos', () => {
         expect(res.body.data.filas).toContainEqual({
             loteId: 101,
             numero: 5,
+            partida: '062-000101-4',
             fraccionId: 10,
             fraccion: 2,
             estado: 'DISPONIBLE',

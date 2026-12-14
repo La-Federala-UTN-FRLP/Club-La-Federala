@@ -149,7 +149,7 @@ function expectEncabezadoFormateado(ws: Worksheet) {
 // ------------------------------------------------------------ Inventario
 
 describe('GET /api/reportes/inventario.xlsx', () => {
-    const COLUMNAS = ['ID de lote', 'Fracción', 'N.º de lote', 'Estado', 'Subestado constructivo', 'Precio (USD)'];
+    const COLUMNAS = ['ID de lote', 'Fracción', 'N.º de lote', 'N.º de partida', 'Estado', 'Subestado constructivo', 'Precio (USD)'];
 
     test('headers HTTP: tipo xlsx y descarga con nombre del reporte y fecha de corte', async () => {
         const res = await descargar('/api/reportes/inventario.xlsx');
@@ -178,6 +178,7 @@ describe('GET /api/reportes/inventario.xlsx', () => {
             expect(f['ID de lote']).toBe(j.loteId);
             expect(f['Fracción']).toBe(j.fraccion);
             expect(f['N.º de lote']).toBe(j.numero);
+            expect(f['N.º de partida']).toBe(j.partida);
             expect(f['Precio (USD)']).toBe(j.precio === null ? null : Number(j.precio));
         });
     });
@@ -203,6 +204,10 @@ describe('GET /api/reportes/inventario.xlsx', () => {
         expect(celda(ws, i104, 'Precio (USD)').value).toBeNull();
         const i105 = filas.findIndex((f) => f['ID de lote'] === 105) + 1;
         expect(celda(ws, i105, 'N.º de lote').value).toBeNull();
+
+        // Partida (#429): texto (conserva los ceros a la izquierda) y vacía si no se cargó.
+        expect(celda(ws, i101, 'N.º de partida').value).toBe('062-000101-4');
+        expect(celda(ws, i105, 'N.º de partida').value).toBeNull();
 
         // Ningún valor crudo del enum ni dato que el JSON no tenga (enlace, ids internos de fracción).
         for (const f of filas) {

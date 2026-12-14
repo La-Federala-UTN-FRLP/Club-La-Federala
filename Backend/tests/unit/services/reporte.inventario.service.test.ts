@@ -94,6 +94,7 @@ describe('getReporteInventario — sin filtros', () => {
         expect(filas.find((f) => f.loteId === 101)).toEqual({
             loteId: 101,
             numero: 5,
+            partida: '062-000101-4',
             fraccionId: FRACCION_A.id,
             fraccion: 2,
             estado: 'DISPONIBLE',
@@ -102,6 +103,7 @@ describe('getReporteInventario — sin filtros', () => {
             enlace: '/?lote=101',
         });
         expect(filas.find((f) => f.loteId === 105)!.numero).toBeNull();
+        expect(filas.find((f) => f.loteId === 105)!.partida).toBeNull();
     });
 
     test('corte es la fecha actual en formato YYYY-MM-DD', async () => {

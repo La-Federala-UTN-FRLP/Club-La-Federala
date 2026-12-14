@@ -1,4 +1,4 @@
-import { createLoteSchema, updateLoteSchema, queryLoteSchema } from '../../../src/validations/lote.validation';
+import { createLoteSchema, updateLoteSchema, queryLoteSchema, PARTIDA_MAX, MENSAJE_PARTIDA_CARACTERES, MENSAJE_PARTIDA_LARGA } from '../../../src/validations/lote.validation';
 
 const baseLote = {
     numero: 1,
@@ -133,6 +133,46 @@ describe('copropietarioIds (#427)', () => {
     test('solo uno de los dos en el update: lo valida el service contra el lote vigente', () => {
         expect(updateLoteSchema.safeParse({ propietarioId: 2 }).success).toBe(true);
         expect(updateLoteSchema.safeParse({ copropietarioIds: [2] }).success).toBe(true);
+    });
+});
+
+describe('partida inmobiliaria (#429)', () => {
+    const errores = (partida: unknown) =>
+        [createLoteSchema.safeParse({ ...baseLote, partida }), updateLoteSchema.safeParse({ partida })]
+            .map((r) => r.error?.issues.map((i) => `${i.path.join('.')}: ${i.message}`));
+
+    test.each(['062-012345-6', '0001234', '62/12345', '1'.repeat(PARTIDA_MAX)])('válida: %s se conserva como texto', (partida) => {
+        expect(createLoteSchema.parse({ ...baseLote, partida }).partida).toBe(partida);
+        expect(updateLoteSchema.parse({ partida })).toEqual({ partida });
+    });
+
+    test('es opcional y no tiene default: lo no enviado no se toca', () => {
+        expect(createLoteSchema.parse(baseLote)).not.toHaveProperty('partida');
+        expect(updateLoteSchema.parse({ precio: 10 })).toEqual({ precio: 10 });
+    });
+
+    test.each([[''], ['   '], [null]])('vacía (%j) es null: crea sin partida y al editar la borra', (partida) => {
+        expect(createLoteSchema.parse({ ...baseLote, partida }).partida).toBeNull();
+        expect(updateLoteSchema.parse({ partida })).toEqual({ partida: null });
+    });
+
+    test('recorta los espacios externos', () => {
+        expect(updateLoteSchema.parse({ partida: ' 062-1 ' })).toEqual({ partida: '062-1' });
+    });
+
+    test.each(['12A', '1 2', '12.3', '12_3', 'Partida ARBA 123', '1\n2', '１２'])('caracteres inválidos: %j', (partida) => {
+        const esperado = [`partida: ${MENSAJE_PARTIDA_CARACTERES}`];
+        expect(errores(partida)).toEqual([esperado, esperado]);
+    });
+
+    test('largo excedido', () => {
+        const esperado = [`partida: ${MENSAJE_PARTIDA_LARGA}`];
+        expect(errores('1'.repeat(PARTIDA_MAX + 1))).toEqual([esperado, esperado]);
+    });
+
+    test.each([[12345], [true], [['1']]])('no se convierte a texto: %j se rechaza (un número ya perdió los ceros)', (partida) => {
+        const esperado = ['partida: El número de partida debe ser un texto'];
+        expect(errores(partida)).toEqual([esperado, esperado]);
     });
 });
 

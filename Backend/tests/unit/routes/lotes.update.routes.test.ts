@@ -25,6 +25,19 @@ describe('PUT /api/lotes/:id', () => {
         expect(updatedLoteMock).toHaveBeenCalledWith(1, { precio: 10 }, 'ADMINISTRADOR');
     });
 
+    test.each([['062-012345-6', '062-012345-6'], ['', null], [null, null]])('#429: partida %j llega al service como %j', async (enviada, esperada) => {
+        const res = await request(app).put('/api/lotes/1').set(authHeader('GESTOR')).send({ partida: enviada });
+        expect(res.status).toBe(200);
+        expect(updatedLoteMock).toHaveBeenCalledWith(1, { partida: esperada }, 'GESTOR');
+    });
+
+    test('#429: partida inválida responde 400 con el mensaje del campo, sin llamar al service', async () => {
+        const res = await request(app).put('/api/lotes/1').set(authHeader('GESTOR')).send({ partida: '12A' });
+        expect(res.status).toBe(400);
+        expect(res.body.errors).toEqual([{ field: 'partida', message: 'El número de partida solo puede tener dígitos, guiones y barras' }]);
+        expect(updatedLoteMock).not.toHaveBeenCalled();
+    });
+
     test('deuda como string responde 400 sin llamar al service', async () => {
         const res = await request(app).put('/api/lotes/1').set(authHeader('GESTOR')).send({ deuda: 'false' });
         expect(res.status).toBe(400);
