@@ -148,9 +148,45 @@ export const createPlanPagoSchema = planPagoCuotasBaseSchema
  * reemplazo. Si otra operación lo reemplazó entre tanto, el servidor responde 409 en lugar de
  * reemplazar un plan distinto.
  */
+export const MOTIVO_MAX = 500;
+
+/** Motivo de una versión nueva del plan (AI-063): texto libre recortado, obligatorio y acotado. */
+const motivoSchema = z
+  .string({ message: 'El motivo es obligatorio: indicá por qué se crea la nueva versión del plan' })
+  .trim()
+  .min(1, 'El motivo es obligatorio: indicá por qué se crea la nueva versión del plan')
+  .max(MOTIVO_MAX, `El motivo no puede superar los ${MOTIVO_MAX} caracteres`);
+
+/**
+ * Origen elegido por el operador al reemplazar el plan (AI-063). INICIAL lo asigna solo el alta y
+ * CORRECCION_MONTO solo la corrección de monto: el reemplazo genérico no los acepta. Un cliente que
+ * no envía origen ni motivo (frontend anterior) recibe 400 sin escrituras.
+ */
+const origenReemplazoEnum = z.enum(['CORRECCION', 'REFINANCIACION'], {
+  message: 'Indicá si la nueva versión es una corrección del plan o una refinanciación (si no ves esa opción, actualizá la página)',
+});
+
 export const reemplazarPlanPagoSchema = planPagoCuotasBaseSchema.safeExtend({
   moneda: monedaEnum.optional(),
   planVigenteEsperadoId: idDelBody('del plan vigente que se reemplaza'),
+  origen: origenReemplazoEnum,
+  motivo: motivoSchema,
+});
+
+/**
+ * Corrección del monto de una venta INICIADA sin pagos ni recargos (AI-063, RN-008). El operador
+ * confirma el monto y el plan que estaba viendo (`montoEsperado`, `planVigenteEsperadoId`): si
+ * cambiaron, 409. El servidor calcula el capital (monto nuevo − seña de la reserva) y valida el
+ * cronograma contra él; la moneda es la del plan vigente.
+ */
+export const corregirMontoVentaSchema = planPagoCuotasBaseSchema.safeExtend({
+  montoEsperado: dineroPositivo,
+  // Decimal(12,2): un monto con más de dos decimales se redondearía al guardarlo; se rechaza.
+  montoNuevo: dineroPositivo
+    .pipe(z.number().max(9_999_999_999.99, 'El monto es demasiado grande'))
+    .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'El monto admite hasta dos decimales'),
+  planVigenteEsperadoId: idDelBody('del plan vigente que se corrige'),
+  motivo: motivoSchema,
 });
 
 // Body: registrar pago sobre una cuota

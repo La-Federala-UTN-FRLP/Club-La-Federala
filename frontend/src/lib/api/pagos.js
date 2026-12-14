@@ -51,9 +51,10 @@ export async function createPlanPagoInicial(ventaId, payload) {
 }
 
 /**
- * Reemplaza el plan vigente (con pagos ya registrados) por uno nuevo sobre el saldo pendiente real.
+ * Reemplaza el plan vigente por una versión nueva sobre el saldo pendiente real (corrección o
+ * refinanciación, con motivo: AI-063).
  * @param {number} ventaId
- * @param {object} payload - Mismo cuerpo que creación salvo que el servidor no usa montoTotalPlanificado (usa saldo real).
+ * @param {object} payload - Mismo cuerpo que creación salvo montoTotalPlanificado (el servidor usa el saldo real), más origen y motivo.
  */
 export async function reemplazarPlanPago(ventaId, payload) {
   const res = await http(`${BASE}/${ventaId}/pagos/plan/reemplazar`, {
@@ -64,6 +65,30 @@ export async function reemplazarPlanPago(ventaId, payload) {
 
   if (!res.ok) {
     const msg = data?.message || "Error al reemplazar el plan de pago";
+    const err = new Error(msg);
+    err.statusCode = res.status;
+    err.response = data;
+    throw err;
+  }
+
+  return data?.data ?? data;
+}
+
+/**
+ * Corrige el monto de una venta INICIADA sin pagos ni recargos y genera una nueva versión del plan
+ * (AI-063). El servidor decide con la venta bloqueada; si el monto o el plan esperados cambiaron, 409.
+ * @param {number} ventaId
+ * @param {object} payload - { montoEsperado, montoNuevo, planVigenteEsperadoId, motivo, nombre, tipoFinanciacion, cantidadCuotas, fechaInicio, cuotas, montoAnticipo?, observaciones?, descripcion? }
+ */
+export async function corregirMontoVenta(ventaId, payload) {
+  const res = await http(`${BASE}/${ventaId}/pagos/plan/corregir-monto`, {
+    method: "POST",
+    body: payload,
+  });
+  const data = await res.json().catch(() => ({}));
+
+  if (!res.ok) {
+    const msg = data?.message || "Error al corregir el monto de la venta";
     const err = new Error(msg);
     err.statusCode = res.status;
     err.response = data;

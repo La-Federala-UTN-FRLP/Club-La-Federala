@@ -785,7 +785,7 @@ describe('updateReserva', () => {
         await expectStatus(() => updateReserva(999, { sena: 1 }, buildUser('ADMINISTRADOR')), 404);
     });
 
-    test('reserva consumida por Venta no puede cambiar estado', async () => {
+    test('reserva consumida por Venta no puede cambiar estado (400, sin escrituras)', async () => {
         prismaMock.reserva.findUnique.mockResolvedValue(
             buildReservaRow({ ventaId: 44, estado: 'ACEPTADA' }),
         );
@@ -793,39 +793,109 @@ describe('updateReserva', () => {
             () => updateReserva(1, { estado: 'CANCELADA' }, buildUser('ADMINISTRADOR')),
             400,
         );
-        expect(prismaMock.reserva.update).not.toHaveBeenCalled();
+        expect(prismaMock.$transaction).not.toHaveBeenCalled();
+        expect(txMock.reserva.update).not.toHaveBeenCalled();
     });
 
-    test('reserva consumida sí puede actualizar campos que no son estado', async () => {
-        prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow({ ventaId: 44 }));
-        prismaMock.reserva.update.mockResolvedValue(buildReservaRow({ sena: 1 }));
+    // AI-063: la reserva consumida conserva seña, cliente, fechas y estado. Un cambio efectivo de
+    // cualquiera rechaza la solicitud completa; el mismo valor reenviado no es un cambio.
+    test.each([
+        ['seña', { sena: 1 }],
+        ['seña eliminada', { sena: null }],
+        ['cliente', { clienteId: 16 }],
+        ['fecha de reserva', { fechaReserva: '2026-03-02T18:00:00.000Z' }],
+        ['plazo', { fechaFinReserva: '2026-03-20T18:00:00.000Z' }],
+    ])('reserva consumida: cambio de %s → 409 sin escribir nada', async (_campo, body) => {
+        const consumida = buildReservaRow({
+            ventaId: 44,
+            estado: 'ACEPTADA',
+            fechaReserva: new Date(FECHA),
+            fechaFinReserva: new Date(FECHA_FIN),
+        });
+        prismaMock.reserva.findUnique.mockResolvedValue(consumida);
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(consumida);
+
+        await expectStatus(
+            () => updateReserva(1, { numero: 'RES-NUEVO', ...body } as any, buildUser('ADMINISTRADOR')),
+            409,
+        );
+        expect(txMock.reserva.update).not.toHaveBeenCalled();
+    });
+
+    test('reserva consumida: valores protegidos reenviados sin cambios se ignoran y el número se actualiza', async () => {
+        const consumida = buildReservaRow({
+            ventaId: 44,
+            estado: 'ACEPTADA',
+            sena: new Prisma.Decimal('10000.00'),
+            fechaReserva: new Date(FECHA),
+            fechaFinReserva: new Date(FECHA_FIN),
+        });
+        prismaMock.reserva.findUnique.mockResolvedValue(consumida);
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(consumida);
+        txMock.reserva.update.mockResolvedValue(buildReservaRow({ numero: 'RES-NUEVO' }));
+
+        await updateReserva(
+            1,
+            {
+                numero: 'RES-NUEVO',
+                sena: 10000,
+                clienteId: 15,
+                estado: 'ACEPTADA' as any,
+                fechaReserva: FECHA,
+                fechaFinReserva: FECHA_FIN,
+            },
+            buildUser('ADMINISTRADOR'),
+        );
+
+        expect(txMock.reserva.update).toHaveBeenCalledTimes(1);
+        expect(txMock.reserva.update.mock.calls[0][0].data).toEqual({ numero: 'RES-NUEVO' });
+        // La edición toma el lock del lote antes de decidir (mismo orden que createVenta).
+        expect(txMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+            txMock.reserva.findUniqueOrThrow.mock.invocationCallOrder[0],
+        );
+    });
+
+    test('reserva no consumida al validar pero consumida al tomar el lock: la seña no cambia (409)', async () => {
+        prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow({ ventaId: null }));
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow({ ventaId: 44, estado: 'ACEPTADA' }));
+
+        await expectStatus(() => updateReserva(1, { sena: 2 }, buildUser('ADMINISTRADOR')), 409);
+        expect(txMock.reserva.update).not.toHaveBeenCalled();
+    });
+
+    test('reserva no consumida: la seña se sigue pudiendo modificar', async () => {
+        prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow());
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow());
+        txMock.reserva.update.mockResolvedValue(buildReservaRow({ sena: 1 }));
         await updateReserva(1, { sena: 1 }, buildUser('ADMINISTRADOR'));
-        expect(prismaMock.reserva.update).toHaveBeenCalled();
+        expect(txMock.reserva.update.mock.calls[0][0].data).toEqual({ sena: 1 });
     });
 
     // D1: la reserva histórica conserva su inmobiliaria aunque esté ELIMINADO; un update que no la
     // reasigna (reasignar no está permitido) no consulta su estado ni se bloquea.
     test('reserva histórica de una inmobiliaria ELIMINADO: update sin reasignar se aplica', async () => {
         prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow({ inmobiliariaId: 7 }));
-        prismaMock.reserva.update.mockResolvedValue(buildReservaRow({ inmobiliariaId: 7, sena: 500 }));
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow({ inmobiliariaId: 7 }));
+        txMock.reserva.update.mockResolvedValue(buildReservaRow({ inmobiliariaId: 7, sena: 500 }));
         prismaMock.inmobiliaria.findUnique.mockResolvedValue({ id: 7, estadoOperativo: 'ELIMINADO' });
 
         await updateReserva(1, { sena: 500, inmobiliariaId: 7 }, buildUser('ADMINISTRADOR'));
 
-        expect(prismaMock.reserva.update).toHaveBeenCalled();
+        expect(txMock.reserva.update).toHaveBeenCalled();
         expect(prismaMock.inmobiliaria.findUnique).not.toHaveBeenCalled();
     });
 
     test('update parcial convierte fechas a Date y no toca loteId', async () => {
         prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow());
-        prismaMock.reserva.update.mockResolvedValue(buildReservaRow());
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow());
+        txMock.reserva.update.mockResolvedValue(buildReservaRow());
 
         await updateReserva(
             1,
             { fechaReserva: FECHA, sena: 15000, fechaFinReserva: FECHA_FIN },
             buildUser('GESTOR'),
         );
-        const data = prismaMock.reserva.update.mock.calls[0][0].data;
+        const data = txMock.reserva.update.mock.calls[0][0].data;
         expect(data.fechaReserva).toEqual(new Date(FECHA));
         expect(data.fechaFinReserva).toEqual(new Date(FECHA_FIN));
         expect(data.sena).toBe(15000);
@@ -1014,7 +1084,8 @@ describe('updateReserva', () => {
 
     test('P2025 en update se mapea a 404', async () => {
         prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow());
-        prismaMock.reserva.update.mockRejectedValue(prismaError('P2025'));
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow());
+        txMock.reserva.update.mockRejectedValue(prismaError('P2025'));
         await expectStatus(
             () => updateReserva(1, { sena: 2 }, buildUser('ADMINISTRADOR')),
             404,

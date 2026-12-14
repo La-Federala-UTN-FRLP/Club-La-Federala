@@ -183,7 +183,85 @@ git diff --name-only --diff-filter=A <commit-destino> <commit-desplegado> -- 'Ba
 
 - Si no hay migraciones nuevas, el rollback es compatible con el esquema.
 - Si las hay, revisar que sean aditivas y que el código anterior las tolere. El detector de `check-migrations.sh` ayuda, pero no demuestra compatibilidad.
+- `20261211130000_trazabilidad_planes_correccion_monto` (AI-063): una imagen anterior funciona sobre el esquema, pero no puede reemplazar planes (el trigger lo impide) ni aplica las reglas de D3.2A. No desactivar el trigger ni los CHECKs ni borrar columnas, tablas o correcciones para habilitarla. Estrategia y restricciones: AI-063, "Comprobaciones de cierre", punto 2; procedimiento: [8.1](#81-despliegue-coordinado-y-rollback-de-la-trazabilidad-financiera-ai-063).
 - Hoy no hay migraciones entre los commits de las imágenes anteriores (`6db0d42`, `b671914`, `a1f458e`) y `0228d6a`.
+
+#### 8.1 Despliegue coordinado y rollback de la trazabilidad financiera (AI-063)
+
+Este procedimiento aplica a `20261211130000_trazabilidad_planes_correccion_monto` y al backend que la acompaña: D3.2A, con la revisión del PR #434. Son pasos operativos sobre el CD existente: no agregan ni cambian infraestructura. Las consultas de detección 1 a 6 están en AI-063, "Limitaciones". Todas son de solo lectura.
+
+**Por qué la transición es incompatible.** El CD sigue este orden:
+
+1. aplica la migración (Job `migrate`);
+2. despliega la API (sin tráfico → smoke → 100 %);
+3. despliega los Jobs;
+4. despliega Hosting.
+
+Mientras tanto conviven versiones que no están hechas para funcionar juntas:
+
+- **Esquema nuevo con la API anterior:**
+  - no puede reemplazar planes (el trigger rechaza la versión sin origen, sin escrituras);
+  - no aplica M3, así que acepta pagos y recargos sobre financiaciones en revisión. Con más de un plan vigente elige uno;
+  - permite editar reservas consumidas;
+  - recalcula `estadoCobro` contando solo el plan vigente.
+- **API nueva con el frontend anterior:** en una venta con más de un plan vigente, la pantalla muestra saldo $0 y ofrece "Crear plan". El alta igual se rechaza con 409, sin escrituras.
+
+**Antes de desplegar.**
+
+1. Con la autorización correspondiente, correr las consultas 1 a 6 sobre una copia de los datos del entorno y guardar el resultado. Las ventas que aparezcan quedarán en revisión después del despliegue: M3 las bloquea. No se concilian automáticamente (#315).
+2. Comprobar con el paso [8](#8-validar-el-esquema-antes-de-un-rollback-de-código) que las migraciones nuevas son solo las esperadas.
+3. Elegir una ventana de baja actividad y avisar a los operadores.
+
+**Durante la transición: restringir las escrituras afectadas.** La restricción va desde que arranca el Job `migrate` hasta que la API nueva tiene el 100 % del tráfico y Hosting está actualizado. En ese lapso no se debe:
+
+- registrar pagos ni recargos;
+- crear, corregir ni reemplazar planes;
+- corregir montos;
+- editar reservas consumidas.
+
+La aplicación no tiene modo de mantenimiento, así que la restricción es operativa: se aplica avisando a los operadores. Las consultas siguen disponibles.
+
+**Antes de habilitar las operaciones financieras.**
+
+1. `prisma migrate status` al día. No ejecutar `migrate` desde otra imagen.
+2. Comprobar que las protecciones existen:
+
+   ```sql
+   SELECT tgname FROM pg_trigger WHERE tgname = 'PlanPago_exigir_origen' AND NOT tgisinternal;      -- 1 fila
+   SELECT conname FROM pg_constraint
+   WHERE conname IN ('PlanPago_origen_version_check', 'PlanPago_motivo_requerido_check',
+                     'CorreccionMontoVenta_versiones_check', 'CorreccionMontoVenta_montos_check'); -- 4 filas
+   ```
+
+3. Comprobar que T-10 está en el estado esperado. Mientras no se activen sus índices, esta consulta devuelve 0 filas:
+
+   ```sql
+   SELECT indexname FROM pg_indexes
+   WHERE indexname IN ('PlanPago_ventaId_vigente_key', 'Reserva_loteId_vigente_key', 'Alquiler_loteId_activo_key');
+   ```
+
+4. Repetir las consultas 1 a 6 y compararlas con el resultado guardado. Una venta que no estaba antes es una diferencia que se revisa (#315).
+5. Correr las verificaciones del paso [10](#10-verificar-el-sistema-después-de-una-recuperación).
+6. En la pantalla de pagos, abrir una venta coherente: tiene que mostrar plan y saldo. Si las consultas listaron alguna venta, abrir una de ellas: tiene que mostrar el aviso de revisión, sin acciones.
+
+Recién después de estos pasos se avisa a los operadores que pueden retomar las operaciones.
+
+**Si hay que volver a un backend anterior incompatible.**
+
+- **Preferir corregir hacia adelante:** publicar una imagen nueva con el arreglo, por el CD normal.
+- **Si igual hay que volver** (pasos [5](#5-volver-a-una-revisión-anterior-de-cloud-run) y [6](#6-recuperar-la-imagen-anterior-de-los-jobs)):
+  1. Validar el esquema (paso [8](#8-validar-el-esquema-antes-de-un-rollback-de-código)). No ejecutar el Job `migrate` con la imagen anterior.
+  2. Antes de mover el tráfico, correr las consultas 1 a 6 y guardar el resultado.
+  3. Mientras la imagen anterior esté activa:
+     - no registrar pagos ni recargos en las ventas listadas;
+     - no editar reservas consumidas;
+     - no forzar reemplazos de planes, que esa imagen no puede crear.
+  4. Al volver a la imagen nueva, repetir las validaciones del punto anterior y revisar las diferencias con el resultado guardado (#315).
+- **Conservar el esquema y el historial:**
+  - no revertir la migración ni ejecutar `migrate reset` o `db push`;
+  - no desactivar ni borrar el trigger o los CHECKs;
+  - no borrar columnas, tablas, correcciones, planes, cuotas ni pagos;
+  - no restaurar un backup anterior a la migración sobre datos con correcciones sin conciliarlas antes.
 
 ### 9. Recuperar la coherencia entre PostgreSQL, Cloud Storage y las referencias
 
