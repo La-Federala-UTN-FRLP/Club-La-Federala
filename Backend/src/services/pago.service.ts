@@ -21,6 +21,7 @@ import {
   evaluarBaseFinanciacion,
   assertFinanciacionSinRevision,
   MENSAJE_FINANCIACION_REQUIERE_REVISION,
+  planVigenteUnico,
 } from './pago.shared';
 import { motivoNoCorregibleMonto } from './pagoCorreccionMonto.service';
 import { MONTO_VENTA_RESERVA_TOLERANCIA } from '../domain/reserva/reservaMontoVenta.utils';
@@ -78,8 +79,30 @@ function normalizarCuotaPlanPagoContext(
   };
 }
 
+/**
+ * Contexto de pagos de la venta (consulta). Revisión de #434:
+ * - Una sola instantánea: todas las lecturas corren en una transacción REPEATABLE READ de solo lectura,
+ *   así la respuesta corresponde a un único estado confirmado aunque una corrección de monto, un
+ *   reemplazo o un pago confirmen en el medio (antes eran consultas sueltas: podía combinar el monto
+ *   anterior con el plan nuevo o mostrar el plan reemplazado como vigente e histórico a la vez). No toma
+ *   locks de escritura ni cambia el aislamiento global; las escrituras siguen decidiendo con la venta
+ *   bloqueada.
+ * - Con más de un plan vigente no se elige ninguno: `planVigente` es null, el historial lista todas las
+ *   versiones (las vigentes con `esVigente: true`), no hay cuotas operables y el resumen no presenta un
+ *   saldo (`saldoPendienteTotal` y `montoTotalPlanificado` en null). La causa la informa la planificación.
+ */
 export async function getPagosContextByVentaId(ventaId: number) {
-  const venta = await prisma.venta.findUnique({
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+      return armarContextoPagos(tx, ventaId);
+    },
+    { isolationLevel: 'RepeatableRead' }
+  );
+}
+
+async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number) {
+  const venta = await db.venta.findUnique({
     where: { id: ventaId },
     include: VENTA_INCLUDE_PAGOS,
   });
@@ -98,13 +121,17 @@ export async function getPagosContextByVentaId(ventaId: number) {
 
   const ahora = new Date();
 
-  const planVigente = await prisma.planPago.findFirst({
+  const vigentes = await db.planPago.findMany({
     where: { ventaId, esVigente: true },
+    orderBy: { version: 'desc' },
     include: PLAN_INCLUDE,
   });
+  // Más de un plan vigente: ninguno se presenta como el vigente (revisión de #434).
+  const vigenteAmbiguo = vigentes.length > 1;
+  const planVigente = vigenteAmbiguo ? null : (vigentes[0] ?? null);
 
   const cuotas = planVigente?.cuotas ?? [];
-  const pagos = (await prisma.pagoRegistrado.findMany({
+  const pagos = (await db.pagoRegistrado.findMany({
     where: { ventaId },
     orderBy: { fechaPago: 'desc' },
     include: {
@@ -120,8 +147,8 @@ export async function getPagosContextByVentaId(ventaId: number) {
     },
   })) as PagoConCuotaHistorica[];
 
-  const planesHistoricosRaw = await prisma.planPago.findMany({
-    where: { ventaId, esVigente: false },
+  const planesHistoricosRaw = await db.planPago.findMany({
+    where: vigenteAmbiguo ? { ventaId } : { ventaId, esVigente: false },
     orderBy: { version: 'desc' },
     include: PLAN_INCLUDE,
   });
@@ -151,7 +178,7 @@ export async function getPagosContextByVentaId(ventaId: number) {
     cuotas: ph.cuotas.map((c) => normalizarCuotaPlanPagoContext(c, ahora)),
   }));
 
-  let saldoPendienteTotal = 0;
+  let saldoPendienteTotal: number | null = 0;
   let cuotasPagas = 0;
   let cuotasPendientes = 0;
   let cuotasVencidas = 0;
@@ -183,7 +210,10 @@ export async function getPagosContextByVentaId(ventaId: number) {
   const montoTotalPagado = roundMoney2(sumPagosRegistrados + montoSena);
   const montoVentaNum = toNum(venta.monto);
 
-  if (planVigente) {
+  if (vigenteAmbiguo) {
+    // Sin un plan vigente único no hay saldo confirmado: no se elige uno ni se suman.
+    saldoPendienteTotal = null;
+  } else if (planVigente) {
     const planTotal = toNum(planVigente.montoTotalPlanificado);
     const cierraNetoConSeña =
       Math.abs(planTotal + montoSena - montoVentaNum) <= MONTO_VENTA_RESERVA_TOLERANCIA;
@@ -279,15 +309,15 @@ export async function getPagosContextByVentaId(ventaId: number) {
   );
 
   // Visión global de la venta: planificado = pagado (incl. seña) + saldo pendiente coherente.
-  const montoTotalPlanificadoResumen = roundMoney2(montoTotalPagado + saldoPendienteTotal);
+  const montoTotalPlanificadoResumen = saldoPendienteTotal == null ? null : roundMoney2(montoTotalPagado + saldoPendienteTotal);
 
   // Importe que refinanciaría un reemplazo, con la misma fórmula que valida el servidor (AI-063). En
   // un plan heredado con la seña incluida puede diferir de `resumen.saldoPendienteTotal`: el frontend
   // no ofrece el reemplazo en ese caso, porque cuál de los dos es correcto depende de #315.
-  const saldoReemplazo = planVigente ? await calcularSaldoPendienteRealPlan(planVigente.id, prisma) : null;
+  const saldoReemplazo = planVigente ? await calcularSaldoPendienteRealPlan(planVigente.id, db) : null;
   // Misma evaluación que bloquea el reemplazo en el servidor: si el plan inicial no coincide con
   // monto − seña, el saldo a refinanciar no es determinable y el frontend muestra el aviso.
-  const baseFinanciacion = await evaluarBaseFinanciacion(prisma, ventaId, venta.monto);
+  const baseFinanciacion = await evaluarBaseFinanciacion(db, ventaId, venta.monto);
   const pagosPlanVigente = planVigente
     ? roundMoney2(pagos.filter((p) => p.planPagoId === planVigente.id).reduce((acc, p) => acc + toNum(p.monto), 0))
     : null;
@@ -298,8 +328,8 @@ export async function getPagosContextByVentaId(ventaId: number) {
   // frontend no repite fórmulas). Con la financiación en revisión no se habilita ninguna escritura.
   const motivoSinCorreccionMonto = !baseFinanciacion.coherente
     ? MENSAJE_FINANCIACION_REQUIERE_REVISION
-    : await motivoNoCorregibleMonto(prisma, ventaId, venta);
-  const correccionesMontoRaw = await prisma.correccionMontoVenta.findMany({
+    : await motivoNoCorregibleMonto(db, ventaId, venta);
+  const correccionesMontoRaw = await db.correccionMontoVenta.findMany({
     where: { ventaId },
     orderBy: { versionNueva: 'asc' },
     include: {
@@ -503,6 +533,10 @@ export async function createPlanPagoInicial(
       error.statusCode = 409;
       throw error;
     }
+    // Revisión de #434: sin plan vigente pero con versiones anteriores (por ejemplo, una cadena sin la
+    // versión 1), el alta no crea la versión faltante: la financiación requiere revisión. Sin planes,
+    // la regla no objeta nada.
+    await assertFinanciacionSinRevision(tx, ventaId, ventaBloqueada.monto);
 
     const reservaVigente = await tx.reserva.findUnique({ where: { ventaId }, select: { sena: true } });
     const senaVigente =
@@ -613,10 +647,7 @@ async function releerCuotaDelPlanVigente(
   // M3 (AI-063): sin una base de financiación coherente no se registran pagos ni recargos.
   await assertFinanciacionSinRevision(tx, ventaId, venta.monto);
 
-  const plan = await tx.planPago.findFirst({
-    where: { ventaId, esVigente: true },
-    include: PLAN_INCLUDE,
-  });
+  const plan = await planVigenteUnico(tx, ventaId, { include: PLAN_INCLUDE });
   if (!plan) {
     const error = new Error('La venta no tiene un plan de pago vigente') as any;
     error.statusCode = 409;
@@ -665,10 +696,7 @@ export async function registrarPagoEnVenta(
 
   assertVentaAdmitePagos(venta);
 
-  const plan = await prisma.planPago.findFirst({
-    where: { ventaId, esVigente: true },
-    include: PLAN_INCLUDE,
-  });
+  const plan = await planVigenteUnico(prisma, ventaId, { include: PLAN_INCLUDE });
 
   if (!plan) {
     const error = new Error('La venta no tiene un plan de pago vigente') as any;
@@ -890,10 +918,7 @@ export async function aplicarRecargoManualEnVenta(
 
   assertVentaAdmitePagos(venta);
 
-  const plan = await prisma.planPago.findFirst({
-    where: { ventaId, esVigente: true },
-    include: PLAN_INCLUDE,
-  });
+  const plan = await planVigenteUnico(prisma, ventaId, { include: PLAN_INCLUDE });
 
   if (!plan) {
     const error = new Error('La venta no tiene un plan de pago vigente') as any;

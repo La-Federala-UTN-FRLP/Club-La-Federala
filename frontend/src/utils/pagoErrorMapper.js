@@ -34,15 +34,17 @@ export function mapPagoBackendError(error, options = {}) {
 const HINT_ACTUALIZAR = " Cerrá este formulario o actualizá la página y volvé a intentar.";
 
 // AI-063 (M3): con la base de la financiación en revisión el servidor rechaza pagos, recargos,
-// reemplazos y correcciones de monto sin escribir nada. Mensaje del backend actual y del anterior.
+// reemplazos y correcciones de monto sin escribir nada. Mensaje del backend actual y de los anteriores
+// (revisión de #434: incluye cadenas incompletas y más de un plan vigente).
 const MENSAJES_BACKEND_REVISION = [
+  "La financiación de esta venta requiere revisión: su historial de planes de pago no permite determinar con seguridad la deuda (los planes no coinciden con el monto de la venta menos la seña, con las correcciones de monto registradas o con el saldo refinanciado de la versión anterior, falta una versión o hay más de un plan vigente). No se hicieron cambios.",
   "La financiación de esta venta requiere revisión: sus planes de pago no coinciden con el monto de la venta menos la seña de la reserva, con sus correcciones de monto registradas o con el saldo refinanciado de la versión anterior, así que no se puede determinar con seguridad la deuda. No se hicieron cambios.",
   "La financiación de esta venta requiere revisión: el plan de pagos no coincide con el monto de la venta menos la seña de la reserva ni con sus correcciones de monto registradas, así que no se puede determinar con seguridad la deuda. No se hicieron cambios.",
   "La financiación de esta venta requiere revisión: el plan inicial no coincide con el monto de la venta menos la seña de la reserva, así que no se puede determinar con seguridad el saldo a refinanciar. No se hicieron cambios.",
 ];
 
 export const MENSAJE_FINANCIACION_REVISION_UI =
-  "La financiación de esta venta requiere revisión: el plan de pagos no coincide con el monto de la venta y la seña. " +
+  "La financiación de esta venta requiere revisión: su historial de planes de pago no permite determinar la deuda. " +
   "Hasta conciliarla no se pueden registrar pagos ni recargos, corregir el monto ni reemplazar el plan. No se hicieron cambios.";
 
 const esRevision = (msg) => MENSAJES_BACKEND_REVISION.includes(msg);

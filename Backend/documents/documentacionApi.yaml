@@ -951,7 +951,12 @@ paths:
       tags: [Pagos]
       operationId: obtenerContextoPagos
       summary: Contexto de pagos de una venta
-      description: Plan vigente, cuotas, pagos, planes históricos y resumen. Montos como number. Venta eliminada → 409.
+      description: >-
+        Plan vigente, cuotas, pagos, planes históricos y resumen. Montos como number. Venta eliminada →
+        409. Todas las lecturas corresponden a un único estado confirmado (transacción REPEATABLE READ de
+        solo lectura): una corrección de monto, un reemplazo o un pago que confirman durante la consulta
+        no se mezclan con el estado anterior. Con más de un plan vigente no se elige ninguno: ver
+        `ContextoPagos`.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       responses:
@@ -980,7 +985,8 @@ paths:
         conservan). Los pagos concurrentes sobre la misma cuota se registran de a uno: cada uno ve el
         saldo actualizado y, si lo supera, responde 409. Pagos, recargos, alta y reemplazo de plan de
         una misma venta se serializan (#399): si el plan se reemplazó mientras se registraba el pago,
-        responde 409 sin registrarlo; el pago no se traslada a una cuota del plan nuevo.
+        responde 409 sin registrarlo; el pago no se traslada a una cuota del plan nuevo. Con la financiación en revisión (`planificacion.requiereRevision`, también con más de un plan
+        vigente o una cadena de versiones incompleta) responde 409 sin escrituras (M3, AI-063).
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -1018,7 +1024,8 @@ paths:
         Venta eliminada o cancelada → 409. Se aplica de a uno con los pagos de la misma cuota, sobre
         el saldo actualizado. Si el plan se reemplazó mientras se aplicaba, 409 sin aplicarlo (#399).
         Recalcula el estado de cobro con el saldo del plan vigente y todos los pagos de la venta,
-        también los imputados a planes reemplazados.
+        también los imputados a planes reemplazados. Con la financiación en revisión (`planificacion.requiereRevision`, también con más de un plan
+        vigente o una cadena de versiones incompleta) responde 409 sin escrituras (M3, AI-063).
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -1048,7 +1055,9 @@ paths:
       summary: Crear el plan de pago inicial
       description: >-
         La suma de las cuotas debe coincidir con el monto esperado según el tipo de financiación (400).
-        Venta eliminada, cancelada o con plan vigente → 409. Dos altas simultáneas se serializan en la
+        Venta eliminada, cancelada o con plan vigente → 409. Si la venta no tiene plan vigente pero sí
+        versiones anteriores que no forman una cadena completa (por ejemplo, sin la versión 1), la
+        financiación requiere revisión: 409 sin crear la versión faltante. Dos altas simultáneas se serializan en la
         venta: la segunda responde 409 (también si la restricción de un único plan vigente por venta,
         cuando esté activa, rechaza la inserción). Si el monto de la venta o la seña cambiaron
         mientras se creaba el plan, o la venta se canceló, 409 sin crearlo (#399). La respuesta es el
@@ -1096,9 +1105,10 @@ paths:
         coincide con el saldo real recalculado por el servidor (409, sin escrituras). Esa comparación
         tolera hasta 0,01 por redondeo (#401). También corrige un plan vigente sin pagos (R-14,
         AI-063): el saldo incluye los recargos aplicados, que no se pueden perdonar con la corrección.
-        Si el plan inicial (versión 1) no cierra con monto de la venta − seña de la reserva consumida,
-        el saldo a refinanciar no es determinable y responde 409 sin escrituras
-        (`planificacion.requiereRevision`). El responsable (`createdBy`) es el usuario autenticado.
+        Si la financiación requiere revisión (`planificacion.requiereRevision`: por ejemplo, el plan
+        inicial no cierra con monto de la venta − seña, falta una versión o hay más de un plan
+        vigente), el saldo a refinanciar no es determinable y responde 409 sin escrituras; con más de
+        un plan vigente no se elige cuál reemplazar. El responsable (`createdBy`) es el usuario autenticado.
         El estado de cobro resultante considera todos los pagos de la venta y el saldo del plan nuevo.
         Trazabilidad (AI-063): `origen` (CORRECCION o REFINANCIACION) y `motivo` son obligatorios; un
         cliente que no los envía recibe 400 sin escrituras. Con pagos registrados en la venta (en
@@ -3719,7 +3729,13 @@ components:
         planVigente:
           allOf: [{ $ref: '#/components/schemas/PlanPagoResumen' }]
           nullable: true
-        cuotas: { type: array, items: { $ref: '#/components/schemas/CuotaPago' } }
+          description: >-
+            null si la venta no tiene plan vigente o si tiene más de uno
+            (`causaRevision: MULTIPLES_PLANES_VIGENTES`): en ese caso no se elige ninguno.
+        cuotas:
+          type: array
+          items: { $ref: '#/components/schemas/CuotaPago' }
+          description: Cuotas del plan vigente. Vacío sin un plan vigente único.
         pagos:
           type: array
           description: Pagos registrados y la seña de la reserva de origen, del más reciente al más antiguo.
@@ -3729,7 +3745,13 @@ components:
               monto: { type: number }
               fechaPago: { type: string, format: date-time }
               esPagoPrevioReserva: { type: boolean }
-        planesHistoricos: { type: array, items: { type: object } }
+        planesHistoricos:
+          type: array
+          items: { type: object }
+          description: >-
+            Versiones no vigentes, de la más reciente a la más antigua, con sus cuotas. Con más de un
+            plan vigente incluye todas las versiones (las vigentes con `esVigente: true`) para que el
+            historial se pueda consultar.
         correccionesMonto:
           type: array
           description: Correcciones de monto de la venta, de la más antigua a la más reciente.
@@ -3737,9 +3759,17 @@ components:
         resumen:
           type: object
           properties:
-            montoTotalPlanificado: { type: number }
+            montoTotalPlanificado:
+              type: number
+              nullable: true
+              description: Pagado + saldo pendiente. null cuando el saldo no se puede determinar (más de un plan vigente).
             montoTotalPagado: { type: number }
-            saldoPendienteTotal: { type: number }
+            saldoPendienteTotal:
+              type: number
+              nullable: true
+              description: >-
+                Saldo del plan vigente. null con más de un plan vigente: no se elige un plan ni se suman
+                (la deuda no está confirmada).
             cantidadCuotas: { type: integer }
             cuotasPagas: { type: integer }
             cuotasPendientes: { type: integer }
@@ -3769,16 +3799,26 @@ components:
             requiereRevision:
               type: boolean
               description: >-
-                true si el plan inicial (versión 1) no coincide con monto de la venta − seña de la
-                reserva consumida, si una corrección de monto registrada no encadena con sus planes o
-                con el monto actual, o si una versión que no es corrección de monto no financia el
-                saldo de la anterior (Σ exigible − Σ pagos de esa versión) (#315, AI-063). Pago,
-                recargo, reemplazo y corrección de monto responden 409 sin escrituras; la consulta no
-                se restringe.
+                true si la venta tiene más de un plan vigente, si sus versiones no forman una cadena
+                completa 1..n (falta la versión 1 o hay un salto), si el plan inicial (versión 1) no
+                coincide con monto de la venta − seña de la reserva consumida, si una corrección de
+                monto registrada no encadena con sus planes o con el monto actual, o si una versión que
+                no es corrección de monto no financia el saldo de la anterior (Σ exigible − Σ pagos de
+                esa versión) (#315, AI-063). Pago, recargo, reemplazo, corrección de monto y alta sobre
+                una cadena incompleta responden 409 sin escrituras; la consulta no se restringe. Una
+                venta sin planes no requiere revisión; una versión histórica sin origen ni motivo
+                tampoco, por sí sola.
             causaRevision:
               type: string
               nullable: true
-              enum: [PLAN_INICIAL_NO_COINCIDE, CORRECCION_MONTO_INCONSISTENTE, REEMPLAZO_NO_CONSERVA_SALDO, null]
+              description: Primera causa encontrada, en el orden del enum.
+              enum:
+                - MULTIPLES_PLANES_VIGENTES
+                - CADENA_FINANCIACION_INCOMPLETA
+                - PLAN_INICIAL_NO_COINCIDE
+                - CORRECCION_MONTO_INCONSISTENTE
+                - REEMPLAZO_NO_CONSERVA_SALDO
+                - null
             montoPlanInicial:
               type: number
               nullable: true

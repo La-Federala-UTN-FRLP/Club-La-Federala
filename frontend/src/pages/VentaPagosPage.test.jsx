@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import VentaPagosPage, { TEXTO_OPERACION_HISTORICA } from "./VentaPagosPage";
+import VentaPagosPage, { TEXTO_NO_DETERMINABLE, TEXTO_OPERACION_HISTORICA } from "./VentaPagosPage";
 import { getPagosContextByVentaId } from "../lib/api/pagos";
 
 vi.mock("../app/providers/AuthProvider", () => ({
@@ -237,6 +237,7 @@ describe("VentaPagosPage — corrección y reemplazo del plan", () => {
   it.each([
     ["CORRECCION_MONTO_INCONSISTENTE", "una corrección de monto registrada no coincide con sus planes o con el monto actual de la venta"],
     ["REEMPLAZO_NO_CONSERVA_SALDO", "una versión del plan no coincide con el saldo que quedaba en la versión anterior"],
+    ["CADENA_FINANCIACION_INCOMPLETA", "falta una versión en su historial de planes de pago"],
   ])("informa la causa de la revisión: %s", async (causaRevision, texto) => {
     getPagosContextByVentaId.mockResolvedValue({
       ...contexto,
@@ -362,5 +363,106 @@ describe("VentaPagosPage — historial de versiones del plan", () => {
     expect(await screen.findByTestId("plan-origen")).toHaveTextContent(TEXTO_OPERACION_HISTORICA);
     expect(TEXTO_OPERACION_HISTORICA).toBe("Operación histórica — motivo no registrado");
     expect(screen.queryByTestId("plan-correccion-monto")).not.toBeInTheDocument();
+  });
+});
+
+// PR #434 (AI-063): sin un plan vigente único el servidor no elige uno ni informa un saldo. La pantalla
+// muestra la inconsistencia, no ofrece crear un plan ni operar y deja consultar cada versión.
+describe("VentaPagosPage — financiación sin plan vigente único", () => {
+  const version = (id, numero, esVigente, cuotas) => ({
+    id, nombre: `Plan v${numero}`, estadoPlan: "VIGENTE", tipoFinanciacion: "CUOTAS_FIJAS", moneda: "ARS",
+    cantidadCuotas: cuotas.length, montoTotalPlanificado: 9000, montoFinanciado: 9000, montoAnticipo: 0,
+    fechaInicio: "2030-01-01T00:00:00.000Z", version: numero, esVigente, origen: null, motivo: null, cuotas,
+  });
+  const revisionSinVigente = (causaRevision, resumen) => ({
+    ...contexto,
+    planVigente: null,
+    cuotas: [],
+    resumen: { ...contexto.resumen, ...resumen, cantidadCuotas: 0, cuotasPagas: 0, cuotasPendientes: 0 },
+    planificacion: {
+      ...contexto.planificacion, saldoReemplazo: null, pagosPlanVigente: null, recargosPlanVigente: null,
+      requiereRevision: true, causaRevision, correccionMonto: { habilitada: false },
+    },
+  });
+  const dosVigentes = {
+    ...revisionSinVigente("MULTIPLES_PLANES_VIGENTES", { montoTotalPlanificado: null, saldoPendienteTotal: null }),
+    planesHistoricos: [
+      version(8, 2, true, [{ ...cuota(1, 9000), id: 81, planPagoId: 8, montoOriginal: 9000, montoTotalExigible: 9000 }]),
+      version(7, 1, true, [cuota(1, 2000)]),
+    ],
+  };
+
+  function expectSinOperaciones() {
+    expect(screen.queryByRole("button", { name: "Crear plan" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("plan-form-crear")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Registrar pago|Aplicar recargo/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Reemplazar plan|Corregir plan|Corregir monto/ })).not.toBeInTheDocument();
+  }
+
+  it("con más de un plan vigente informa la causa, no muestra saldo ni ofrece operar o crear un plan", async () => {
+    getPagosContextByVentaId.mockResolvedValue(dosVigentes);
+    renderPagina();
+
+    const aviso = await screen.findByRole("note");
+    expect(aviso).toHaveTextContent(
+      "La financiación de esta venta requiere revisión: hay más de un plan de pago marcado como vigente"
+    );
+    expect(aviso).toHaveTextContent("El saldo pendiente no se puede determinar.");
+    expect(aviso).toHaveTextContent("La consulta y el historial siguen disponibles");
+    // El saldo y el monto planificado no se presentan como confirmados (ni como 0).
+    expect(screen.getAllByText(TEXTO_NO_DETERMINABLE)).toHaveLength(2);
+    expect(screen.getByText("Saldo pendiente (sin confirmar)")).toBeInTheDocument();
+    expect(screen.getByText("Financiación en revisión: no se pueden registrar pagos ni recargos.")).toBeInTheDocument();
+    // No se elige un plan por defecto.
+    expect(screen.getByText("Ninguna versión seleccionada.")).toBeInTheDocument();
+    expect(screen.getByText("No hay cuotas para mostrar.")).toBeInTheDocument();
+    expectSinOperaciones();
+  });
+
+  it("permite consultar cada versión marcada como vigente, sin acciones de cobro", async () => {
+    const user = userEvent.setup();
+    getPagosContextByVentaId.mockResolvedValue(dosVigentes);
+    renderPagina();
+
+    await user.click(await screen.findByRole("button", { name: "Versión" }));
+    expect(screen.getByRole("option", { name: "v2 (marcada vigente)" })).toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: "v1 (marcada vigente)" }));
+
+    expect(screen.getByTestId("plan-origen")).toHaveTextContent(TEXTO_OPERACION_HISTORICA);
+    expect(screen.getByText("Marcada como vigente (en revisión)")).toBeInTheDocument();
+    expect(
+      screen.getByText("Vista de consulta — financiación en revisión (sin acciones de cobro).")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Reemplazado el")).not.toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "CUOTA" })).toBeInTheDocument();
+    expectSinOperaciones();
+  });
+
+  it("con la cadena de versiones incompleta y sin plan vigente no ofrece crear la versión que falta", async () => {
+    getPagosContextByVentaId.mockResolvedValue({
+      ...revisionSinVigente("CADENA_FINANCIACION_INCOMPLETA", {}),
+      planesHistoricos: [{ ...version(9, 2, false, [cuota(1, 3000)]) }],
+    });
+    renderPagina();
+
+    const aviso = await screen.findByRole("note");
+    expect(aviso).toHaveTextContent("falta una versión en su historial de planes de pago");
+    expect(aviso).toHaveTextContent("El saldo pendiente no está confirmado.");
+    expect(screen.getByText("Saldo pendiente (sin confirmar)")).toBeInTheDocument();
+    expect(screen.queryByText(TEXTO_NO_DETERMINABLE)).not.toBeInTheDocument();
+    expectSinOperaciones();
+  });
+
+  it("una venta sin planes y sin revisión sigue ofreciendo crear el plan", async () => {
+    getPagosContextByVentaId.mockResolvedValue({
+      ...contexto,
+      planVigente: null,
+      cuotas: [],
+      planificacion: { ...contexto.planificacion, saldoReemplazo: null, requiereRevision: false, causaRevision: null },
+    });
+    renderPagina();
+
+    expect(await screen.findByRole("button", { name: "Crear plan" })).toBeInTheDocument();
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 });

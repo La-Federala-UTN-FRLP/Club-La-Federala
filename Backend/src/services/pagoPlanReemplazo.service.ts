@@ -15,6 +15,7 @@ import {
   calcularEstadoCobroVenta,
   conConflictoDeUnicidad,
   assertFinanciacionSinRevision,
+  planVigenteUnico,
 } from './pago.shared';
 import { bloquearVenta } from './ventaLock';
 
@@ -228,8 +229,8 @@ export async function reemplazarPlanPagoVigente(
   }
   assertVentaAdmitePlanes(venta);
 
-  const planVigente = await prisma.planPago.findFirst({
-    where: { ventaId, esVigente: true },
+  // Con más de un plan vigente no se elige cuál reemplazar: M3 (revisión de #434).
+  const planVigente = await planVigenteUnico(prisma, ventaId, {
     select: {
       id: true,
       version: true,
@@ -316,10 +317,7 @@ export async function reemplazarPlanPagoVigente(
     // Una cancelación confirmada mientras se esperaba el lock también impide el reemplazo.
     assertVentaAdmitePlanes(ventaBloqueada);
 
-    const vigenteBloqueado = await tx.planPago.findFirst({
-      where: { ventaId, esVigente: true },
-      select: { id: true },
-    });
+    const vigenteBloqueado = await planVigenteUnico(tx, ventaId, { select: { id: true } });
     if (vigenteBloqueado?.id !== planAnteriorId) {
       throw conflicto(MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO);
     }

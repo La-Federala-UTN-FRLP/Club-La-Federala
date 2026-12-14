@@ -38,9 +38,15 @@ const ORIGEN_PLAN_LABEL = {
   CORRECCION_MONTO: "Corrección de monto",
 };
 export const TEXTO_OPERACION_HISTORICA = "Operación histórica — motivo no registrado";
+/** Importe que el servidor no puede determinar (más de un plan vigente, AI-063). */
+export const TEXTO_NO_DETERMINABLE = "No determinable";
 
 /** Causa de la revisión que informa el servidor (#315, AI-063). */
 const CAUSA_REVISION_TEXTO = {
+  MULTIPLES_PLANES_VIGENTES:
+    "hay más de un plan de pago marcado como vigente y no se puede determinar cuál rige la deuda",
+  CADENA_FINANCIACION_INCOMPLETA:
+    "falta una versión en su historial de planes de pago (no está la versión inicial o hay un salto entre versiones)",
   PLAN_INICIAL_NO_COINCIDE: "el plan inicial no coincide con el monto de la venta menos la seña de la reserva",
   CORRECCION_MONTO_INCONSISTENTE:
     "una corrección de monto registrada no coincide con sus planes o con el monto actual de la venta",
@@ -212,10 +218,15 @@ export default function VentaPagosPage() {
 
   const planVista = useMemo(() => {
     const pv = data?.planVigente;
+    const hist = data?.planesHistoricos ?? [];
     if (!pv) {
+      // Sin un plan vigente único (p. ej. más de un plan vigente, AI-063) el servidor manda todas las
+      // versiones en el historial: se consulta la que se elija, sin acciones; no se elige una por defecto.
+      const elegida =
+        selectedPlanId == null ? null : hist.find((p) => Number(p.id) === Number(selectedPlanId));
+      if (elegida) return { plan: elegida, cuotas: elegida.cuotas ?? [], esHistorico: true };
       return { plan: null, cuotas: [], esHistorico: false };
     }
-    const hist = data?.planesHistoricos ?? [];
     const effectiveId = selectedPlanId ?? pv.id;
     if (Number(effectiveId) === Number(pv.id)) {
       return { plan: pv, cuotas: data?.cuotas ?? [], esHistorico: false };
@@ -229,10 +240,15 @@ export default function VentaPagosPage() {
 
   const versionOptions = useMemo(() => {
     const pv = data?.planVigente;
-    if (!pv) return [];
     const hist = [...(data?.planesHistoricos ?? [])].sort(
       (a, b) => (b.version ?? 0) - (a.version ?? 0)
     );
+    if (!pv) {
+      return hist.map((p) => ({
+        id: p.id,
+        label: p.esVigente ? `v${p.version} (marcada vigente)` : `v${p.version}`,
+      }));
+    }
     return [
       { id: pv.id, label: `Vigente (v${pv.version})` },
       ...hist.map((p) => ({ id: p.id, label: `v${p.version}` })),
@@ -267,9 +283,13 @@ export default function VentaPagosPage() {
     const s = Number(r.saldoPendienteTotal);
     const pagado = Number.isFinite(p) ? p : 0;
     const saldo = Number.isFinite(s) ? s : 0;
+    // El servidor manda null cuando el saldo no es determinable (más de un plan vigente, AI-063):
+    // no se muestra 0 ni un saldo armado en la pantalla.
+    const saldoDeterminable = r.saldoPendienteTotal !== null;
     return {
       ...r,
-      montoPlanificado: Math.round((pagado + saldo) * 100) / 100,
+      saldoDeterminable,
+      montoPlanificado: saldoDeterminable ? Math.round((pagado + saldo) * 100) / 100 : null,
     };
   }, [
     data?.resumen?.montoTotalPagado,
@@ -329,7 +349,11 @@ export default function VentaPagosPage() {
 
   // M3 (AI-063): con la financiación en revisión el servidor rechaza pagos, recargos, reemplazos y
   // correcciones de monto; la pantalla no los ofrece y no presenta el saldo como deuda confirmada.
-  const financiacionEnRevision = Boolean(data?.planVigente?.id) && saldoReemplazo.requiereRevision;
+  // Sin plan vigente único (más de un vigente o cadena de versiones incompleta) decide el servidor.
+  const financiacionEnRevision = data?.planVigente?.id
+    ? saldoReemplazo.requiereRevision
+    : data?.planificacion?.requiereRevision === true;
+  const revisionSinPlanVigente = !data?.planVigente && financiacionEnRevision;
   const avisoFinanciacionRevision = financiacionEnRevision && !modoConsultaCancelada;
   const causaRevisionTexto =
     CAUSA_REVISION_TEXTO[data?.planificacion?.causaRevision] ?? CAUSA_REVISION_TEXTO.PLAN_INICIAL_NO_COINCIDE;
@@ -366,6 +390,8 @@ export default function VentaPagosPage() {
 
   const mostrarAccionesCronograma =
     Boolean(data?.planVigente) && !planVista.esHistorico && !modoConsultaCancelada;
+  const mostrarAvisoCobrosRevision =
+    financiacionEnRevision && !planVista.esHistorico && !modoConsultaCancelada;
   const planVersionNiceSelectValue = selectedPlanId ?? data?.planVigente?.id ?? "";
 
   const volverAVentas = () => navigate("/ventas");
@@ -474,7 +500,9 @@ export default function VentaPagosPage() {
           <div className="vp-summary-card vp-summary-card--highlight">
             <div className="vp-summary-label">Monto planificado</div>
             <div className="vp-summary-value">
-              {fmtMonto(resumenCoherente.montoPlanificado, moneda)}
+              {resumenCoherente.saldoDeterminable
+                ? fmtMonto(resumenCoherente.montoPlanificado, moneda)
+                : TEXTO_NO_DETERMINABLE}
             </div>
           </div>
         </div>
@@ -492,7 +520,9 @@ export default function VentaPagosPage() {
               {financiacionEnRevision ? "Saldo pendiente (sin confirmar)" : "Saldo pendiente"}
             </div>
             <div className="vp-summary-value vp-summary-value--warn">
-              {fmtMonto(resumenCoherente.saldoPendienteTotal, moneda)}
+              {resumenCoherente.saldoDeterminable
+                ? fmtMonto(resumenCoherente.saldoPendienteTotal, moneda)
+                : TEXTO_NO_DETERMINABLE}
             </div>
           </div>
         </div>
@@ -522,8 +552,9 @@ export default function VentaPagosPage() {
         </div>
       </div>
 
-      {/* C. Plan de pago (visor por versión) o formulario de creación */}
-      {planVigente ? (
+      {/* C. Plan de pago (visor por versión) o formulario de creación. Con la financiación en revisión
+          y sin plan vigente único no se ofrece crear un plan: queda la consulta de las versiones. */}
+      {planVigente || revisionSinPlanVigente ? (
         <div
           className={`vp-summary-card vp-section-block mb-4${planVista.esHistorico ? " vp-summary-card--historico" : ""}`}
         >
@@ -533,7 +564,7 @@ export default function VentaPagosPage() {
               Plan de pago
             </h5>
             <div className="vp-plan-header-actions">
-              {versionOptions.length > 1 ? (
+              {versionOptions.length > (planVigente ? 1 : 0) ? (
                 <div
                   className="vp-plan-version-ns"
                   role="group"
@@ -570,7 +601,7 @@ export default function VentaPagosPage() {
               ) : null}
             </div>
           </div>
-          {avisoFinanciacionRevision ? (
+          {avisoFinanciacionRevision && planVigente ? (
             <p className="text-muted small mb-2" role="note">
               La financiación de esta venta requiere revisión: {causaRevisionTexto}. Hasta conciliarla no se
               pueden registrar pagos ni recargos, corregir el monto ni corregir o reemplazar el plan. Los
@@ -579,102 +610,122 @@ export default function VentaPagosPage() {
               disponibles.
             </p>
           ) : null}
-          <div className="vp-plan-grid">
-            <div className="vp-plan-field">
-              <div className="vp-plan-field__label">Nombre</div>
-              <div className="vp-plan-field__value">{planVista.plan?.nombre ?? "—"}</div>
-            </div>
-            <div className="vp-plan-field">
-              <div className="vp-plan-field__label">Tipo financiación</div>
-              <div className="vp-plan-field__value">{planVista.plan?.tipoFinanciacion ?? "—"}</div>
-            </div>
-            <div className="vp-plan-field">
-              <div className="vp-plan-field__label">Moneda</div>
-              <div className="vp-plan-field__value">{planVista.plan?.moneda ?? "—"}</div>
-            </div>
-            <div className="vp-plan-field">
-              <div className="vp-plan-field__label">Cantidad de cuotas</div>
-              <div className="vp-plan-field__value">{planVista.plan?.cantidadCuotas ?? "—"}</div>
-            </div>
-            <div className="vp-plan-field">
-              <div className="vp-plan-field__label">Anticipo</div>
-              <div className="vp-plan-field__value">
-                {fmtMonto(planVista.plan?.montoAnticipo, monedaVistaPlan)}
-              </div>
-            </div>
-            <div className="vp-plan-field">
-              <div className="vp-plan-field__label">Monto financiado</div>
-              <div className="vp-plan-field__value">
-                {fmtMonto(planVista.plan?.montoFinanciado, monedaVistaPlan)}
-              </div>
-            </div>
-            <div className="vp-plan-field">
-              <div className="vp-plan-field__label">Fecha inicio</div>
-              <div className="vp-plan-field__value">{fmtFecha(planVista.plan?.fechaInicio)}</div>
-            </div>
-            <div className="vp-plan-field">
-              <div className="vp-plan-field__label">Importe del plan</div>
-              <div className="vp-plan-field__value">
-                {fmtMonto(planVista.plan?.montoTotalPlanificado, monedaVistaPlan)}
-              </div>
-            </div>
-            <div className="vp-plan-field">
-              <div className="vp-plan-field__label">Origen</div>
-              <div className="vp-plan-field__value" data-testid="plan-origen">
-                {planVista.plan?.origen
-                  ? `${ORIGEN_PLAN_LABEL[planVista.plan.origen] ?? planVista.plan.origen} (v${planVista.plan?.version})`
-                  : TEXTO_OPERACION_HISTORICA}
-              </div>
-            </div>
-            <div className="vp-plan-field">
-              <div className="vp-plan-field__label">Vigencia</div>
-              <div className="vp-plan-field__value">{planVista.esHistorico ? "Reemplazado" : "Vigente"}</div>
-            </div>
-            <div className="vp-plan-field">
-              <div className="vp-plan-field__label">Registrado</div>
-              <div className="vp-plan-field__value">
-                {fmtFecha(planVista.plan?.createdAt)}
-                {planVista.plan?.createdBy ? ` · ${planVista.plan.createdBy}` : ""}
-              </div>
-            </div>
-            {planVista.esHistorico ? (
+          {avisoFinanciacionRevision && !planVigente ? (
+            <p className="text-muted small mb-2" role="note">
+              La financiación de esta venta requiere revisión: {causaRevisionTexto}. Hasta conciliarla no se
+              pueden registrar pagos ni recargos, corregir el monto ni crear, corregir o reemplazar el plan.
+              {resumenCoherente.saldoDeterminable
+                ? " El saldo pendiente no está confirmado."
+                : " El saldo pendiente no se puede determinar."}{" "}
+              La consulta y el historial siguen disponibles: elegí una versión para ver su cronograma.
+            </p>
+          ) : null}
+          {planVista.plan ? (
+            <div className="vp-plan-grid">
               <div className="vp-plan-field">
-                <div className="vp-plan-field__label">Reemplazado el</div>
-                <div className="vp-plan-field__value">{fmtFecha(planVista.plan?.updateAt)}</div>
+                <div className="vp-plan-field__label">Nombre</div>
+                <div className="vp-plan-field__value">{planVista.plan?.nombre ?? "—"}</div>
               </div>
-            ) : null}
-            {planVista.plan?.origen && planVista.plan.origen !== "INICIAL" ? (
-              <div className="vp-plan-field" style={{ gridColumn: "1 / -1" }}>
-                <div className="vp-plan-field__label">Motivo</div>
-                <div className="vp-plan-field__value" data-testid="plan-motivo">
-                  {planVista.plan.motivo ?? "—"}
-                </div>
+              <div className="vp-plan-field">
+                <div className="vp-plan-field__label">Tipo financiación</div>
+                <div className="vp-plan-field__value">{planVista.plan?.tipoFinanciacion ?? "—"}</div>
               </div>
-            ) : null}
-            {correccionDeLaVersion ? (
-              <div className="vp-plan-field" style={{ gridColumn: "1 / -1" }} data-testid="plan-correccion-monto">
-                <div className="vp-plan-field__label">Corrección de monto</div>
+              <div className="vp-plan-field">
+                <div className="vp-plan-field__label">Moneda</div>
+                <div className="vp-plan-field__value">{planVista.plan?.moneda ?? "—"}</div>
+              </div>
+              <div className="vp-plan-field">
+                <div className="vp-plan-field__label">Cantidad de cuotas</div>
+                <div className="vp-plan-field__value">{planVista.plan?.cantidadCuotas ?? "—"}</div>
+              </div>
+              <div className="vp-plan-field">
+                <div className="vp-plan-field__label">Anticipo</div>
                 <div className="vp-plan-field__value">
-                  Monto {fmtMonto(correccionDeLaVersion.montoAnterior, correccionDeLaVersion.moneda)} →{" "}
-                  {fmtMonto(correccionDeLaVersion.montoNuevo, correccionDeLaVersion.moneda)} · seña{" "}
-                  {fmtMonto(correccionDeLaVersion.senaConsiderada, correccionDeLaVersion.moneda)} · v
-                  {correccionDeLaVersion.versionAnterior} → v{correccionDeLaVersion.versionNueva}
+                  {fmtMonto(planVista.plan?.montoAnticipo, monedaVistaPlan)}
                 </div>
               </div>
-            ) : null}
-            {planVista.plan?.descripcion ? (
-              <div className="vp-plan-field" style={{ gridColumn: "1 / -1" }}>
-                <div className="vp-plan-field__label">Descripción</div>
-                <div className="vp-plan-field__value">{planVista.plan.descripcion}</div>
+              <div className="vp-plan-field">
+                <div className="vp-plan-field__label">Monto financiado</div>
+                <div className="vp-plan-field__value">
+                  {fmtMonto(planVista.plan?.montoFinanciado, monedaVistaPlan)}
+                </div>
               </div>
-            ) : null}
-            {planVista.plan?.observaciones ? (
-              <div className="vp-plan-field" style={{ gridColumn: "1 / -1" }}>
-                <div className="vp-plan-field__label">Observaciones</div>
-                <div className="vp-plan-field__value">{planVista.plan.observaciones}</div>
+              <div className="vp-plan-field">
+                <div className="vp-plan-field__label">Fecha inicio</div>
+                <div className="vp-plan-field__value">{fmtFecha(planVista.plan?.fechaInicio)}</div>
               </div>
-            ) : null}
-          </div>
+              <div className="vp-plan-field">
+                <div className="vp-plan-field__label">Importe del plan</div>
+                <div className="vp-plan-field__value">
+                  {fmtMonto(planVista.plan?.montoTotalPlanificado, monedaVistaPlan)}
+                </div>
+              </div>
+              <div className="vp-plan-field">
+                <div className="vp-plan-field__label">Origen</div>
+                <div className="vp-plan-field__value" data-testid="plan-origen">
+                  {planVista.plan?.origen
+                    ? `${ORIGEN_PLAN_LABEL[planVista.plan.origen] ?? planVista.plan.origen} (v${planVista.plan?.version})`
+                    : TEXTO_OPERACION_HISTORICA}
+                </div>
+              </div>
+              <div className="vp-plan-field">
+                <div className="vp-plan-field__label">Vigencia</div>
+                <div className="vp-plan-field__value">
+                  {!planVista.esHistorico
+                    ? "Vigente"
+                    : planVista.plan?.esVigente
+                      ? "Marcada como vigente (en revisión)"
+                      : "Reemplazado"}
+                </div>
+              </div>
+              <div className="vp-plan-field">
+                <div className="vp-plan-field__label">Registrado</div>
+                <div className="vp-plan-field__value">
+                  {fmtFecha(planVista.plan?.createdAt)}
+                  {planVista.plan?.createdBy ? ` · ${planVista.plan.createdBy}` : ""}
+                </div>
+              </div>
+              {planVista.esHistorico && !planVista.plan?.esVigente ? (
+                <div className="vp-plan-field">
+                  <div className="vp-plan-field__label">Reemplazado el</div>
+                  <div className="vp-plan-field__value">{fmtFecha(planVista.plan?.updateAt)}</div>
+                </div>
+              ) : null}
+              {planVista.plan?.origen && planVista.plan.origen !== "INICIAL" ? (
+                <div className="vp-plan-field" style={{ gridColumn: "1 / -1" }}>
+                  <div className="vp-plan-field__label">Motivo</div>
+                  <div className="vp-plan-field__value" data-testid="plan-motivo">
+                    {planVista.plan.motivo ?? "—"}
+                  </div>
+                </div>
+              ) : null}
+              {correccionDeLaVersion ? (
+                <div className="vp-plan-field" style={{ gridColumn: "1 / -1" }} data-testid="plan-correccion-monto">
+                  <div className="vp-plan-field__label">Corrección de monto</div>
+                  <div className="vp-plan-field__value">
+                    Monto {fmtMonto(correccionDeLaVersion.montoAnterior, correccionDeLaVersion.moneda)} →{" "}
+                    {fmtMonto(correccionDeLaVersion.montoNuevo, correccionDeLaVersion.moneda)} · seña{" "}
+                    {fmtMonto(correccionDeLaVersion.senaConsiderada, correccionDeLaVersion.moneda)} · v
+                    {correccionDeLaVersion.versionAnterior} → v{correccionDeLaVersion.versionNueva}
+                  </div>
+                </div>
+              ) : null}
+              {planVista.plan?.descripcion ? (
+                <div className="vp-plan-field" style={{ gridColumn: "1 / -1" }}>
+                  <div className="vp-plan-field__label">Descripción</div>
+                  <div className="vp-plan-field__value">{planVista.plan.descripcion}</div>
+                </div>
+              ) : null}
+              {planVista.plan?.observaciones ? (
+                <div className="vp-plan-field" style={{ gridColumn: "1 / -1" }}>
+                  <div className="vp-plan-field__label">Observaciones</div>
+                  <div className="vp-plan-field__value">{planVista.plan.observaciones}</div>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="vp-empty vp-empty--plan">Ninguna versión seleccionada.</div>
+          )}
         </div>
       ) : (
         <div className="vp-summary-card vp-plan-empty-card mb-4">
@@ -706,9 +757,11 @@ export default function VentaPagosPage() {
               <CalendarRange className="vp-section-title__icon" size={18} strokeWidth={2} aria-hidden />
               Cronograma de cuotas
             </h5>
-            {planVigente && planVista.esHistorico ? (
+            {planVista.esHistorico ? (
               <p className="vp-cronograma-hint text-muted small mb-0">
-                Vista de consulta — versión reemplazada (sin acciones de cobro).
+                {planVista.plan?.esVigente
+                  ? "Vista de consulta — financiación en revisión (sin acciones de cobro)."
+                  : "Vista de consulta — versión reemplazada (sin acciones de cobro)."}
               </p>
             ) : null}
             {planVigente && modoConsultaCancelada && !planVista.esHistorico ? (
@@ -717,7 +770,7 @@ export default function VentaPagosPage() {
               </p>
             ) : null}
           </div>
-          {mostrarAccionesCronograma && financiacionEnRevision ? (
+          {mostrarAvisoCobrosRevision ? (
             <span className="vp-no-cuotas-msg text-muted">
               Financiación en revisión: no se pueden registrar pagos ni recargos.
             </span>
@@ -875,7 +928,7 @@ export default function VentaPagosPage() {
       </div>
 
       {/* Modal flotante: Crear plan de pago */}
-      {!planVigente && !modoConsultaCancelada && (
+      {!planVigente && !revisionSinPlanVigente && !modoConsultaCancelada && (
         <PlanCrearForm
           open={showFormPlan}
           ventaId={parseInt(ventaId, 10)}

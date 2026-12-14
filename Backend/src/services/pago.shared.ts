@@ -47,13 +47,23 @@ export async function calcularEstadoCobroVenta(
 }
 
 export const MENSAJE_FINANCIACION_REQUIERE_REVISION =
-  'La financiación de esta venta requiere revisión: sus planes de pago no coinciden con el monto de la venta menos la seña de la reserva, con sus correcciones de monto registradas o con el saldo refinanciado de la versión anterior, así que no se puede determinar con seguridad la deuda. No se hicieron cambios.';
+  'La financiación de esta venta requiere revisión: su historial de planes de pago no permite determinar con seguridad la deuda (los planes no coinciden con el monto de la venta menos la seña, con las correcciones de monto registradas o con el saldo refinanciado de la versión anterior, falta una versión o hay más de un plan vigente). No se hicieron cambios.';
 
 /** Por qué una financiación requiere revisión (#315, AI-063). */
 export type CausaRevisionFinanciacion =
+  | 'MULTIPLES_PLANES_VIGENTES'
+  | 'CADENA_FINANCIACION_INCOMPLETA'
   | 'PLAN_INICIAL_NO_COINCIDE'
   | 'CORRECCION_MONTO_INCONSISTENTE'
   | 'REEMPLAZO_NO_CONSERVA_SALDO';
+
+/** Rechazo de M3 (409, sin escrituras). `causa` queda en el error para los tests y los logs. */
+export function errorFinanciacionEnRevision(causa: CausaRevisionFinanciacion | null): Error & { statusCode: number; causa: CausaRevisionFinanciacion | null } {
+  const error = new Error(MENSAJE_FINANCIACION_REQUIERE_REVISION) as Error & { statusCode: number; causa: CausaRevisionFinanciacion | null };
+  error.statusCode = 409;
+  error.causa = causa;
+  return error;
+}
 
 export type BaseFinanciacion = {
   /** El plan inicial cierra con monto − seña y cada corrección de monto registrada encadena con él. */
@@ -90,8 +100,16 @@ const igualMonto = (a: Decimal.Value, b: Decimal.Value) =>
  * evidencia queda fija. Si no coincide (tolerancia existente), la deuda vigente no surge del historial:
  * por ejemplo, una refinanciación por más que el saldo sin recargos que lo expliquen, o un pago
  * imputado al plan anterior después de reemplazarlo. Los recargos del plan anterior se cuentan una sola
- * vez (en su exigible); los del plan nuevo no intervienen. Con una versión faltante no hay evidencia
- * y no se compara.
+ * vez (en su exigible); los del plan nuevo no intervienen.
+ *
+ * Antes que todo eso (revisión de #434), la cadena tiene que ser reconstruible:
+ * - más de un plan vigente → MULTIPLES_PLANES_VIGENTES: no hay un plan sobre el cual operar ni una
+ *   deuda determinable (no se elige uno ni se suman);
+ * - versiones que no son exactamente 1..n (falta la versión 1 o hay un salto) →
+ *   CADENA_FINANCIACION_INCOMPLETA: falta evidencia para comparar el plan inicial o la conservación.
+ * Una venta sin planes no requiere revisión (todavía no hay financiación). Que una versión histórica no
+ * tenga origen ni motivo no la vuelve inconsistente: es anterior a la trazabilidad. No se infieren ni se
+ * crean versiones faltantes.
  */
 export async function evaluarBaseFinanciacion(
   db: Prisma.TransactionClient,
@@ -101,7 +119,7 @@ export async function evaluarBaseFinanciacion(
   const [planes, correcciones, reserva, exigiblePorPlan, pagosPorPlan] = await Promise.all([
     db.planPago.findMany({
       where: { ventaId },
-      select: { id: true, version: true, montoTotalPlanificado: true, moneda: true, origen: true },
+      select: { id: true, version: true, montoTotalPlanificado: true, moneda: true, origen: true, esVigente: true },
     }),
     db.correccionMontoVenta.findMany({
       where: { ventaId },
@@ -119,7 +137,15 @@ export async function evaluarBaseFinanciacion(
   const porVersion = new Map(planes.map((p) => [p.version, p]));
   const planInicial = porVersion.get(1);
   const base = { montoPlanInicial: planInicial ? toNum(planInicial.montoTotalPlanificado) : null, senaConsiderada: sena.toNumber() };
-  if (!planInicial) return { coherente: true, causa: null, ...base };
+  if (planes.length === 0) return { coherente: true, causa: null, ...base };
+  if (planes.filter((p) => p.esVigente).length > 1) {
+    return { coherente: false, causa: 'MULTIPLES_PLANES_VIGENTES', ...base };
+  }
+  // @@unique([ventaId, version]): sin repetidas, la cadena es 1..n si cada posición tiene su versión.
+  const versiones = planes.map((p) => p.version).sort((a, b) => a - b);
+  if (!planInicial || versiones.some((v, i) => v !== i + 1)) {
+    return { coherente: false, causa: 'CADENA_FINANCIACION_INCOMPLETA', ...base };
+  }
 
   const montoInicial = correcciones.length > 0 ? correcciones[0].montoAnterior : montoVenta;
   if (!igualMonto(new Decimal(planInicial.montoTotalPlanificado).plus(sena), montoInicial)) {
@@ -150,8 +176,7 @@ export async function evaluarBaseFinanciacion(
   const pagado = new Map(pagosPorPlan.map((g) => [g.planPagoId, new Decimal(g._sum.monto ?? 0)]));
   for (const p of planes) {
     if (p.version <= 1 || registradas.has(p.version)) continue;
-    const anterior = porVersion.get(p.version - 1);
-    if (!anterior) continue;
+    const anterior = porVersion.get(p.version - 1)!; // la cadena ya se verificó completa
     const saldoAnterior = (exigible.get(anterior.id) ?? new Decimal(0)).minus(pagado.get(anterior.id) ?? new Decimal(0));
     if (!igualMonto(p.montoTotalPlanificado, saldoAnterior)) {
       return { coherente: false, causa: 'REEMPLAZO_NO_CONSERVA_SALDO', ...base };
@@ -171,13 +196,24 @@ export async function assertFinanciacionSinRevision(
   montoVenta: Decimal.Value
 ): Promise<BaseFinanciacion> {
   const base = await evaluarBaseFinanciacion(db, ventaId, montoVenta);
-  if (!base.coherente) {
-    const error = new Error(MENSAJE_FINANCIACION_REQUIERE_REVISION) as any;
-    error.statusCode = 409;
-    error.causa = base.causa;
-    throw error;
-  }
+  if (!base.coherente) throw errorFinanciacionEnRevision(base.causa);
   return base;
+}
+
+/**
+ * Plan vigente de la venta para una escritura financiera (revisión de #434). Con más de un plan vigente
+ * no se elige ninguno (ni el de mayor versión): 409 de M3 con MULTIPLES_PLANES_VIGENTES, sin escrituras.
+ * Lo usan las validaciones previas y las relecturas con la venta bloqueada; el índice único parcial
+ * `PlanPago_ventaId_vigente_key` sigue pendiente de activación (T-10) y no se presupone.
+ */
+export async function planVigenteUnico<A extends { select?: Prisma.PlanPagoSelect; include?: Prisma.PlanPagoInclude }>(
+  db: Prisma.TransactionClient,
+  ventaId: number,
+  args: A
+): Promise<Prisma.PlanPagoGetPayload<A> | null> {
+  const vigentes = await db.planPago.findMany({ ...(args as object), where: { ventaId, esVigente: true }, take: 2 });
+  if (vigentes.length > 1) throw errorFinanciacionEnRevision('MULTIPLES_PLANES_VIGENTES');
+  return (vigentes[0] ?? null) as Prisma.PlanPagoGetPayload<A> | null;
 }
 
 export const MENSAJE_VENTA_CANCELADA_SIN_PLANES ='No se pueden crear ni reemplazar planes de pago sobre una venta cancelada';

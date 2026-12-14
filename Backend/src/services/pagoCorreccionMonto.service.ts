@@ -10,6 +10,7 @@ import {
   PLAN_INCLUDE,
   type PagoUserContext,
   assertFinanciacionSinRevision,
+  planVigenteUnico,
   calcularEstadoCobroVenta,
   conConflictoDeUnicidad,
   toNum,
@@ -95,10 +96,8 @@ export async function corregirMontoVenta(ventaId: number, payload: CorregirMonto
     }
 
     const montoAnterior = new Decimal(venta.monto);
-    const planVigente = await tx.planPago.findFirst({
-      where: { ventaId, esVigente: true },
-      select: { id: true, version: true, moneda: true },
-    });
+    // Con más de un plan vigente no se elige cuál corregir: M3 (revisión de #434).
+    const planVigente = await planVigenteUnico(tx, ventaId, { select: { id: true, version: true, moneda: true } });
     if (planVigente && (planVigente.id !== payload.planVigenteEsperadoId || !montoAnterior.equals(new Decimal(payload.montoEsperado)))) {
       throw conflicto(MENSAJE_CORRECCION_MONTO_DESACTUALIZADA);
     }

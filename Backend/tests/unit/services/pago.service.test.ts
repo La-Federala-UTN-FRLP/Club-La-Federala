@@ -9,7 +9,7 @@
 //   PostgreSQL en tests/integration/pagos.concurrencia.int.test.ts.
 const mockTx = {
     $queryRaw: jest.fn(),
-    planPago: { findFirst: jest.fn(), findMany: jest.fn() },
+    planPago: { findMany: jest.fn(), vigente: jest.fn() },
     // groupBy: sumas por plan de la conservación del saldo entre versiones (evaluarBaseFinanciacion).
     cuotaPlanPago: { update: jest.fn(), findMany: jest.fn(), groupBy: jest.fn(async () => []) },
     pagoRegistrado: { create: jest.fn(), aggregate: jest.fn(), groupBy: jest.fn(async () => []) },
@@ -22,7 +22,7 @@ jest.mock('../../../src/config/prisma', () => ({
     __esModule: true,
     default: {
         venta: { findUnique: jest.fn() },
-        planPago: { findFirst: jest.fn() },
+        planPago: { findMany: jest.fn(), vigente: jest.fn() },
         cuotaPlanPago: { findUnique: jest.fn() },
         $transaction: jest.fn(async (cb: (tx: unknown) => unknown) => cb(mockTx)),
     },
@@ -40,7 +40,7 @@ import { MENSAJE_FINANCIACION_REQUIERE_REVISION } from '../../../src/services/pa
 type Mock = jest.Mock;
 const prisma = prismaReal as unknown as {
     venta: { findUnique: Mock };
-    planPago: { findFirst: Mock };
+    planPago: { findMany: Mock; vigente: Mock };
     cuotaPlanPago: { findUnique: Mock };
     $transaction: Mock;
 };
@@ -50,6 +50,18 @@ const VENCIDA = new Date('2026-01-10T12:00:00.000Z');
 const FUTURA = new Date('2099-01-10T12:00:00.000Z');
 
 type CuotaRow = Record<string, unknown>;
+
+/**
+ * El plan vigente se lee con `planVigenteUnico` (findMany sobre esVigente, take 2: con dos vigentes, M3).
+ * `vigente` representa ese plan en el mock; el resto de findMany son los planes de la base de M3.
+ */
+function despacharFindMany(delegado: { findMany: Mock; vigente: Mock }, planesBase: () => unknown[]) {
+    delegado.findMany.mockImplementation(async (args: { where?: { esVigente?: boolean } }) => {
+        if (args?.where?.esVigente !== true) return planesBase();
+        const plan = await delegado.vigente(args);
+        return plan == null ? [] : Array.isArray(plan) ? plan : [plan];
+    });
+}
 
 function buildCuota(overrides: CuotaRow = {}): CuotaRow {
     return {
@@ -75,10 +87,12 @@ let cuotaBloqueada: CuotaRow;
 let planEnTransaccion: { id: number; cuotas: CuotaRow[] } | null;
 /** Pagos de la venta imputados a planes ya reemplazados (no aparecen en las cuotas del plan vigente). */
 let pagosAnteriores: number;
+/** Planes de la venta para la base de M3 (evaluarBaseFinanciacion). */
+let planesBase: unknown[];
 
 function stubCuota(previa: CuotaRow, enTransaccion: CuotaRow = previa) {
     prisma.cuotaPlanPago.findUnique.mockResolvedValue(previa);
-    prisma.planPago.findFirst.mockResolvedValue({ id: 7, cuotas: [previa] });
+    prisma.planPago.vigente.mockResolvedValue({ id: 7, cuotas: [previa] });
     cuotaBloqueada = enTransaccion;
 }
 
@@ -89,7 +103,7 @@ beforeEach(() => {
     planEnTransaccion = null;
     stubCuota(buildCuota());
     mockTx.$queryRaw.mockImplementation(async () => [ventaBloqueada]);
-    mockTx.planPago.findFirst.mockImplementation(async () => planEnTransaccion ?? { id: 7, cuotas: [cuotaBloqueada] });
+    mockTx.planPago.vigente.mockImplementation(async () => planEnTransaccion ?? { id: 7, cuotas: [cuotaBloqueada] });
     // El update persiste en la "fila": el findMany posterior (resumen) ve la cuota actualizada.
     mockTx.cuotaPlanPago.update.mockImplementation(async ({ data }: { data: CuotaRow }) => {
         cuotaBloqueada = { ...cuotaBloqueada, ...data };
@@ -104,7 +118,9 @@ beforeEach(() => {
     }));
     mockTx.venta.update.mockResolvedValue({});
     // Base de la financiación (M3): venta de 10000 sin seña, plan inicial de 10000 → coherente.
-    mockTx.planPago.findMany.mockResolvedValue([{ version: 1, montoTotalPlanificado: 10000, moneda: 'ARS', origen: 'INICIAL' }]);
+    planesBase = [{ version: 1, montoTotalPlanificado: 10000, moneda: 'ARS', origen: 'INICIAL', esVigente: true }];
+    despacharFindMany(mockTx.planPago, () => planesBase);
+    despacharFindMany(prisma.planPago, () => planesBase);
     mockTx.correccionMontoVenta.findMany.mockResolvedValue([]);
     mockTx.reserva.findUnique.mockResolvedValue(null);
 });
@@ -126,12 +142,12 @@ describe('registrarPagoEnVenta — concurrencia (bug QA 22, #399)', () => {
         expect(sql[0]).toMatch(/FROM "Venta" WHERE "id" = \? FOR NO KEY UPDATE/);
         expect(mockTx.$queryRaw.mock.calls[0][1]).toBe(1);
         expect(mockTx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
-            mockTx.planPago.findFirst.mock.invocationCallOrder[0],
+            mockTx.planPago.vigente.mock.invocationCallOrder[0],
         );
-        expect(mockTx.planPago.findFirst.mock.invocationCallOrder[0]).toBeLessThan(
+        expect(mockTx.planPago.vigente.mock.invocationCallOrder[0]).toBeLessThan(
             mockTx.pagoRegistrado.create.mock.invocationCallOrder[0],
         );
-        expect(mockTx.planPago.findFirst).toHaveBeenCalledWith(
+        expect(mockTx.planPago.vigente).toHaveBeenCalledWith(
             expect.objectContaining({ where: { ventaId: 1, esVigente: true } }),
         );
     });
@@ -236,9 +252,9 @@ describe('aplicarRecargoManualEnVenta — concurrencia (bug QA 22, #399) y venta
         expect(sql).toHaveLength(1);
         expect(sql[0]).toMatch(/"Venta".*FOR NO KEY UPDATE/);
         expect(mockTx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
-            mockTx.planPago.findFirst.mock.invocationCallOrder[0],
+            mockTx.planPago.vigente.mock.invocationCallOrder[0],
         );
-        expect(mockTx.planPago.findFirst.mock.invocationCallOrder[0]).toBeLessThan(
+        expect(mockTx.planPago.vigente.mock.invocationCallOrder[0]).toBeLessThan(
             mockTx.cuotaPlanPago.update.mock.invocationCallOrder[0],
         );
     });
@@ -331,5 +347,45 @@ describe('financiación que requiere revisión (M3)', () => {
         expect(mockTx.cuotaPlanPago.update).not.toHaveBeenCalled();
         expect(mockTx.venta.update).not.toHaveBeenCalled();
         expect(mockTx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(mockTx.planPago.findMany.mock.invocationCallOrder[0]);
+    });
+});
+
+// Revisión de #434: con más de un plan vigente no se elige ninguno, ni antes ni con la venta bloqueada.
+describe('más de un plan vigente (M3, MULTIPLES_PLANES_VIGENTES)', () => {
+    const dos = [{ id: 7, cuotas: [buildCuota({ fechaVencimiento: VENCIDA })] }, { id: 8, cuotas: [] }];
+
+    test.each([
+        ['pago', () => pagar(1000)],
+        ['recargo', () => recargar(500)],
+    ])('%s: la validación previa no elige un plan → 409 sin abrir la transacción', async (_op, operar) => {
+        stubCuota(buildCuota({ fechaVencimiento: VENCIDA }));
+        prisma.planPago.vigente.mockResolvedValue(dos);
+
+        await expect(operar()).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_FINANCIACION_REQUIERE_REVISION, causa: 'MULTIPLES_PLANES_VIGENTES' });
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ['pago', () => pagar(1000)],
+        ['recargo', () => recargar(500)],
+    ])('%s: si aparece un segundo vigente al tomar el lock → 409 sin escrituras', async (_op, operar) => {
+        stubCuota(buildCuota({ fechaVencimiento: VENCIDA }));
+        planesBase = [
+            { version: 1, montoTotalPlanificado: 10000, moneda: 'ARS', origen: 'INICIAL', esVigente: true },
+            { version: 2, montoTotalPlanificado: 10000, moneda: 'ARS', origen: 'REFINANCIACION', esVigente: true },
+        ];
+
+        await expect(operar()).rejects.toMatchObject({ statusCode: 409, causa: 'MULTIPLES_PLANES_VIGENTES' });
+        expect(mockTx.pagoRegistrado.create).not.toHaveBeenCalled();
+        expect(mockTx.cuotaPlanPago.update).not.toHaveBeenCalled();
+        expect(mockTx.venta.update).not.toHaveBeenCalled();
+    });
+
+    test('cadena sin versión 1 al tomar el lock → 409 CADENA_FINANCIACION_INCOMPLETA sin escrituras', async () => {
+        planesBase = [{ version: 2, montoTotalPlanificado: 10000, moneda: 'ARS', origen: 'REFINANCIACION', esVigente: true }];
+
+        await expect(pagar(1000)).rejects.toMatchObject({ statusCode: 409, causa: 'CADENA_FINANCIACION_INCOMPLETA' });
+        expect(mockTx.pagoRegistrado.create).not.toHaveBeenCalled();
+        expect(mockTx.cuotaPlanPago.update).not.toHaveBeenCalled();
     });
 });
