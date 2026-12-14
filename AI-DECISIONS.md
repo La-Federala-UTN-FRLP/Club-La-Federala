@@ -5103,6 +5103,36 @@ Referencias: AI-039 (servicio aiSummary sobre Vertex AI), AI-046 (endpoint, arma
 - `Backend/tests/unit/routes/reportes.resumen.routes.test.ts` — entrada enviada al modelo y respuesta del endpoint de punta a punta.
 - `Backend/documents/documentacionApi.yaml` — descripción y `example` de `POST /reportes/resumen`.
 
+### AI-066 — Correcciones menores del diagnóstico v1.0 (#413)
+
+**Fecha** 2026-12-14
+
+**Área** Listado de inmobiliarias, archivos y mantenimiento
+
+**Herramienta** Codex
+
+#### Problema y decisión
+
+El conteo de inmobiliarias abarcaba todos los estados y el adaptador leía el total de un
+nivel incorrecto de la respuesta. Se toma el total del conjunto completo devuelto por el
+servicio y se usa `estadoOperativo` en los consumidores. La interfaz aplica búsqueda y
+filtros adicionales antes de paginar. La búsqueda aplicada se conserva al cambiar
+de estado y la tabla vuelve a una página válida si el conjunto se achica.
+
+La subida de archivos valida el lote antes de escribir el objeto. La FK sigue
+protegiendo el registro si el lote se borra durante la subida. En ese caso se traduce
+solo la FK del lote a `404` y se compensa el objeto escrito con el mecanismo vigente.
+
+Se conserva el catálogo según la decisión D5 y el mapa canónico. Se retiran componentes
+y funciones sin consumidores y el conteo descartado del listado de lotes. El endpoint
+heredado de reservas por inmobiliaria conserva su contrato específico.
+
+#### Validación
+
+Codex contrastó el diagnóstico con el código vigente y reprodujo los defectos con
+regresiones de servicio, interfaz y HTTP sobre PostgreSQL 17 descartable con almacenamiento
+simulado. La revisión humana queda pendiente. Véase la [evidencia de #413](docs/qa/issue-413-correcciones-menores.md).
+
 ## Plantilla para entradas nuevas
 
 Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.

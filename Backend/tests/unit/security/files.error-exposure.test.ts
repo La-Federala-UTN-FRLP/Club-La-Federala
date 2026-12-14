@@ -19,6 +19,7 @@ jest.mock('../../../src/services/file.service', () => ({
     restoreFileById: jest.fn(),
     updateAprobacionPlano: jest.fn(),
     purgeFileById: jest.fn(),
+    ensureLoteForUpload: jest.fn(),
     uploadObject: jest.fn(),
     compensateUploadedObject: jest.fn(),
     saveFileMetadata: jest.fn(),

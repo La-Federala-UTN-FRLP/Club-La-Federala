@@ -2,13 +2,7 @@
 // Utilidades para formatear chips de filtros de inmobiliarias
 // Sigue el patrón de Visibilidad igual que Prioridades/Reservas/Ventas
 
-export const nice = (s) =>
-  (s ?? "")
-    .replace(/_/g, " ")
-    .toLowerCase()
-    .replace(/\b\w/g, (c) => c.toUpperCase());
-
-export function inmobiliariasChipsFrom(applied, catalogs) {
+export function inmobiliariasChipsFrom(applied) {
   const arr = [];
   
   // Búsqueda general

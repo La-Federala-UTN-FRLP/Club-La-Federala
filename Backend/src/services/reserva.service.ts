@@ -379,13 +379,7 @@ export async function getReservaByImmobiliariaId(id: number, user: ReservaActor 
       throw forbidReserva('No tienes permiso para ver las reservas de esta inmobiliaria');
     }
   }
-  const row = await prisma.reserva.findMany({ where: { inmobiliariaId: id } });
-  if (!row) {
-    const err: any = new Error('Inmobialiaria no existe');
-    err.status = 404;
-    throw err;
-  }
-  return row; // devolvemos el registro tal cual viene de Prisma
+  return prisma.reserva.findMany({ where: { inmobiliariaId: id } });
 }
 
 // ==============================

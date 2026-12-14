@@ -28,7 +28,7 @@ export default function FilterBarPersonas({
   useEffect(() => {
     if (userRole === "ADMINISTRADOR" || userRole === "GESTOR") {
       setLoadingInmobiliarias(true);
-      getAllInmobiliarias({ estado: "OPERATIVO" })
+      getAllInmobiliarias({ estadoOperativo: "OPERATIVO" })
         .then((res) => {
           const inmobiliariasList = (res.data || []).map((inm) => ({
             value: inm.id,

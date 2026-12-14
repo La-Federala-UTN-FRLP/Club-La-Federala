@@ -8,7 +8,7 @@ import {
     PostInmobiliariaRequest,
     PostInmobiliariaResponse,
 } from '../types/interfacesCCLF';
-import { Inmobiliaria as PrismaInmobiliaria, EstadoVenta, EstadoReserva, EstadoPrioridad, OwnerPrioridad } from '../generated/prisma';
+import { Inmobiliaria as PrismaInmobiliaria, EstadoVenta, EstadoReserva, EstadoPrioridad, EstadoOperativo, OwnerPrioridad } from '../generated/prisma';
 import prisma from '../config/prisma';
 import { Prisma } from '../generated/prisma';
 
@@ -194,22 +194,14 @@ const toInmobiliaria = (i: PrismaInmobiliaria & { _count?: { ventas?: number; re
 // ==============================
 // Obtener todas las Inmobiliarias
 // ==============================
-export async function getAllInmobiliarias(filters?: { estadoOperativo?: string }): Promise<GetInmobiliariasResponse> {
-  const whereClause: any = {};
-  
-  // Filtro estadoOperativo: default OPERATIVO si no viene
-  if (filters?.estadoOperativo) {
-    whereClause.estadoOperativo = filters.estadoOperativo;
-  } else {
-    whereClause.estadoOperativo = 'OPERATIVO'; // Default: solo operativas
-  }
-  
-  const [rows, total, metricsMap] = await Promise.all([
+export async function getAllInmobiliarias(
+  { estadoOperativo = 'OPERATIVO' }: { estadoOperativo?: EstadoOperativo } = {},
+): Promise<GetInmobiliariasResponse> {
+  const [rows, metricsMap] = await Promise.all([
     prisma.inmobiliaria.findMany({
-      where: whereClause,
+      where: { estadoOperativo },
       orderBy: { id: 'asc' },
     }),
-    prisma.inmobiliaria.count(),
     calcularMetricasInmobiliarias()
   ]);
   
@@ -241,7 +233,7 @@ export async function getAllInmobiliarias(filters?: { estadoOperativo?: string }
     };
   });
   
-  return { inmobiliarias, total };
+  return { inmobiliarias, total: inmobiliarias.length };
 }
 
 // ==============================
