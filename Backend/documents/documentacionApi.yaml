@@ -1198,6 +1198,7 @@ paths:
         `multipart/form-data` con el archivo en el campo `file` (PDF, JPG/JPEG, PNG o WebP; máx. 20 MB).
         BOLETO, ESCRITURA y OTRO requieren `ventaId` de una venta del mismo lote; PLANO e IMAGEN no lo
         admiten. TECNICO solo puede subir PLANO e IMAGEN (403).
+        Un lote inexistente devuelve 404 (`Lote no encontrado`) antes de escribir en storage.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -1981,8 +1982,8 @@ paths:
       summary: Listar inmobiliarias
       description: >-
         Sin `estadoOperativo` devuelve solo las OPERATIVO (uso operativo: selects de asignación). La
-        administración consulta las dadas de baja con `estadoOperativo=ELIMINADO`. `total` cuenta todas
-        las inmobiliarias, sin aplicar el filtro.
+        administración consulta las dadas de baja con `estadoOperativo=ELIMINADO`. El listado devuelve
+        todas las inmobiliarias del estado solicitado y `total` cuenta esas mismas filas.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       parameters:
@@ -2002,7 +2003,7 @@ paths:
                     required: [inmobiliarias, total]
                     properties:
                       inmobiliarias: { type: array, items: { $ref: '#/components/schemas/InmobiliariaConMetricas' } }
-                      total: { type: integer, description: Total de inmobiliarias (sin filtro) }
+                      total: { type: integer, description: Total de inmobiliarias del estado solicitado }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }

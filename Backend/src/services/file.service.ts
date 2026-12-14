@@ -9,7 +9,7 @@ import {
 } from "../utils/file.auth.utils";
 import { ensureVentaPerteneceALote } from "../utils/file.validation.utils";
 import prisma from "../config/prisma";
-import type { Prisma } from "../generated/prisma";
+import { Prisma } from "../generated/prisma";
 import { bloquearVenta } from "./ventaLock";
 import { getObjectStorage } from "../storage";
 import { safeErrorForLog } from '../utils/safeErrorLog';
@@ -150,23 +150,38 @@ async function conVentaBloqueadaSiContractual<T>(
   });
 }
 
+export async function ensureLoteForUpload(loteId: number): Promise<void> {
+  const lote = await prisma.lote.findUnique({ where: { id: loteId }, select: { id: true } });
+  if (!lote) throw errorHttp("Lote no encontrado", 404);
+}
+
 export async function saveFileMetadata(metadata: NewFileMetadata): Promise<FileMetadata> {
   const isPlano = metadata.tipo === "PLANO";
-  const newFile = await conVentaBloqueadaSiContractual(metadata.tipo, metadata.ventaId, (db) => db.archivos.create({
-    data: {
-      nombreArchivo: metadata.filename,
-      linkArchivo: metadata.url,
-      tipo: metadata.tipo,
-      idLoteAsociado: metadata.idLoteAsociado,
-      ventaId: metadata.ventaId ?? null,
-      uploadedBy: metadata.uploadedBy || null,
-      ...(isPlano && {
-        estadoAprobacionComision: "PENDIENTE",
-        estadoAprobacionMunicipio: "PENDIENTE",
-      }),
-    },
-  }));
-  return toFileMetadata(newFile);
+  try {
+    const newFile = await conVentaBloqueadaSiContractual(metadata.tipo, metadata.ventaId, (db) => db.archivos.create({
+      data: {
+        nombreArchivo: metadata.filename,
+        linkArchivo: metadata.url,
+        tipo: metadata.tipo,
+        idLoteAsociado: metadata.idLoteAsociado,
+        ventaId: metadata.ventaId ?? null,
+        uploadedBy: metadata.uploadedBy || null,
+        ...(isPlano && {
+          estadoAprobacionComision: "PENDIENTE",
+          estadoAprobacionMunicipio: "PENDIENTE",
+        }),
+      },
+    }));
+    return toFileMetadata(newFile);
+  } catch (error) {
+    // El lote puede borrarse entre la validación inicial y el INSERT.
+    if (error instanceof Prisma.PrismaClientKnownRequestError
+        && error.code === "P2003"
+        && error.meta?.constraint === "Archivos_idLoteAsociado_fkey") {
+      throw errorHttp("Lote no encontrado", 404);
+    }
+    throw error;
+  }
 }
 
 /**

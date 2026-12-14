@@ -420,45 +420,42 @@ function conOcupacion<L extends { alquileres: AlquilerActivoIncluido[]; inquilin
 export async function getAllLotes(query: any = {}, role?: string, inmobiliariaId?: number | null) {
   const where = buildWhereFromQueryDTO(query, role);
 
-  const [lotes, total] = await Promise.all([
-    prisma.lote.findMany({
-      where,
-      orderBy: { id: 'asc' },
-      include: {
-        ubicacion: { select: { calle: true, numero: true} },
-        propietario: { select: PERSONA_DEL_LOTE_SELECT },
-        ...INCLUDE_COPROPIETARIOS,
-        fraccion: { select: { numero: true } },
-        inquilino: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
-        ...INCLUDE_ALQUILER_ACTIVO,
-        promociones: {
-          where: { activa: true },
-          select: {
-            id: true,
-            precioPromocional: true,
-            precioAnterior: true,
-            inicio: true,
-            fin: true,
-            explicacion: true,
-          },
-          take: 1,
+  const lotes = await prisma.lote.findMany({
+    where,
+    orderBy: { id: 'asc' },
+    include: {
+      ubicacion: { select: { calle: true, numero: true} },
+      propietario: { select: PERSONA_DEL_LOTE_SELECT },
+      ...INCLUDE_COPROPIETARIOS,
+      fraccion: { select: { numero: true } },
+      inquilino: { select: { id: true, nombre: true, apellido: true, razonSocial: true, identificadorTipo: true, identificadorValor: true } },
+      ...INCLUDE_ALQUILER_ACTIVO,
+      promociones: {
+        where: { activa: true },
+        select: {
+          id: true,
+          precioPromocional: true,
+          precioAnterior: true,
+          inicio: true,
+          fin: true,
+          explicacion: true,
         },
-        prioridad: {
-          where: { estado: 'ACTIVA' },
-          select: {
-            id: true,
-            inmobiliariaId: true,
-            ownerType: true,
-            inmobiliaria: {
-              select: { id: true, nombre: true }
-            }
-          },
-          take: 1,
-        },
+        take: 1,
       },
-    }),
-    prisma.lote.count({ where }),
-  ]);
+      prioridad: {
+        where: { estado: 'ACTIVA' },
+        select: {
+          id: true,
+          inmobiliariaId: true,
+          ownerType: true,
+          inmobiliaria: {
+            select: { id: true, nombre: true }
+          }
+        },
+        take: 1,
+      },
+    },
+  });
 
   // Enriquecer lotes con alquilerActivo y ocupacion
   const lotesEnriquecidos = lotes.map(conOcupacion);

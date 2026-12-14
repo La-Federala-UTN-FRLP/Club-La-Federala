@@ -11,7 +11,12 @@ jest.mock('../../../src/services/pago.service', () => ({
 }));
 jest.mock('../../../src/services/inmobiliaria.service', () => ({ createInmobiliaria: jest.fn(), updateInmobiliaria: jest.fn() }));
 jest.mock('../../../src/services/venta.service', () => ({ createVenta: jest.fn(), updateVenta: jest.fn() }));
-jest.mock('../../../src/services/file.service', () => ({ uploadObject: jest.fn(), saveFileMetadata: jest.fn(), compensateUploadedObject: jest.fn() }));
+jest.mock('../../../src/services/file.service', () => ({
+    ensureLoteForUpload: jest.fn(),
+    uploadObject: jest.fn(),
+    saveFileMetadata: jest.fn(),
+    compensateUploadedObject: jest.fn(),
+}));
 jest.mock('../../../src/utils/file.validation.utils', () => ({ ensureVentaPerteneceALote: jest.fn() }));
 
 import request from 'supertest';
