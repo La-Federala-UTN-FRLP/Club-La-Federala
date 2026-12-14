@@ -5040,6 +5040,69 @@ Compatibilidad con D3.2A: versiones, origen y motivo, corrección de monto, rese
 - Validación local con Node v22.23.4 (no Node 24, sin CI), PostgreSQL 17.12 descartable en loopback, sin cambios de esquema (no se repitieron pruebas de migración): typecheck de app y tests y build del backend OK; unit 128 suites y 4564/4564 (incluye OpenAPI); integración 19 suites y 387/387; seed de staging aplicado en la base descartable con `verify` sin fallas; frontend 27 archivos y 220/220, build OK, línea base de lint 12/12; `git diff --check` sin observaciones.
 
 
+### AI-065 — Resumen de IA: oración de inventario determinista y composición de ofrecibles
+
+**Fecha:** 2026-12-14
+**Área:** Backend / Resumen con IA de Reportes (entrada al modelo, prompt y armado de la respuesta); Documentación
+**Herramientas:** Claude Code
+
+#### Problema
+
+El panel "Resumen para la reunión" (AI-047) mostró en una auditoría la frase "271 ofrecibles, de los cuales 268 disponibles y 20 vendidos". Las tres cifras eran correctas y estaban en la entrada; lo falso era la relación: los vendidos no son ofrecibles ni un subconjunto de ellos. La regla de negocio es que ofrecible = lote en estado DISPONIBLE o EN_PROMOCION (`ESTADOS_OFRECIBLES`, `reporte.service.ts`); RESERVADO, VENDIDO y los demás estados quedan afuera. Se verificó que el cálculo de `ofrecibles` del reporte respeta esa regla: el defecto no estaba en el dato sino en cómo se lo presentaba.
+
+La causa era doble:
+
+| Capa | Qué fallaba | Evidencia |
+|---|---|---|
+| Entrada al modelo | `ofrecibles` y `porEstado` viajaban como campos hermanos, sin declarar la relación entre ellos ni el total de lotes: el modelo tenía que deducirla | `aiSummary.service.ts` (`ResumenEntrada.inventario`) y `reporteResumen.service.ts` (`armarEntradaResumen`) |
+| Validación de salida | la regla fijada en AI-046 ("cada número del texto presente en la entrada") verifica cifras sueltas, una por una, y no la relación entre ellas: con 271, 268 y 20 todas en la entrada, `cifrasRechazadas` daba 0 y la salida pasaba | `reporteResumen.salida.ts` (`validarSalidaResumen`, `contarCifrasAjenas`) |
+
+#### Prompt / intención
+
+Corregir el resumen sin cambiar el contrato del endpoint ni el frontend: que la cifra del inventario deje de depender de que el modelo acierte la relación, y que la entrada y el prompt le impidan inventar una composición que la entrada no indica.
+
+#### Propuesta generada por IA
+
+Dos etapas sobre `fix/resumen-ia-ofrecibles`:
+
+1. La entrada declara la semántica: `inventario.ofreciblesDefinicion` (derivado de `ESTADOS_OFRECIBLES`, sin duplicar la lista) y `inventario.total` (suma de `porEstado`; el reporte omite los estados en 0 y su universo ya excluye ELIMINADO). El system instruction suma dos reglas: que ofrecibles son únicamente los estados de `ofreciblesDefinicion`, y que no se presente una cifra como parte de otra ("de los cuales", "entre ellos", "incluyendo") salvo que la entrada indique esa relación.
+2. El backend redacta la oración del inventario (`oracionInventario`, pura y determinista) y la antepone al `texto` validado del modelo, después de la validación de salida. Al modelo se le baja `texto` a 3-5 oraciones y se le indica que no describa el inventario.
+
+#### Validación humana
+
+Revisado el cálculo de `ofrecibles` contra la regla de negocio antes de aceptar la propuesta: coincide, así que el arreglo va en la presentación y no en el agregado. Verificado que el contrato no cambia: `data` sigue con exactamente `texto`, `puntos`, `datosFaltantes`, `modelo` y `corte`, los mismos códigos HTTP y la misma semántica del cupo diario; `frontend/src/components/Reportes/` no se tocó.
+
+`oracionInventario` se probó con la entrada canónica, con `porEstado` sin RESERVADO ni VENDIDO, con uno solo de los dos, con `ofrecibles` en 0, con el inventario vacío, con los singulares (1 ofrecible, 1 reservado, 1 vendido, total 1) y con separador de miles; se comprueba además que la frase no contiene ningún nombre del enum ni "de los cuales", y que la misma entrada da siempre la misma frase. El caso 271/268/20 quedó como test: la salida final presenta reservados y vendidos como cantidades hermanas, no como parte de los ofrecibles. `npx tsc --noEmit` sin errores y toda la suite unitaria del backend en verde, incluidos los tests de contrato de la OpenAPI.
+
+Queda anotado como limitación que agregar `total` a la entrada amplía el conjunto de cifras que el validador acepta, y que la regla de AI-046 sigue sin cubrir relaciones entre cifras en `puntos[].detalle`: eso se trata aparte.
+
+#### Decisión adoptada
+
+Se adopta la propuesta en sus dos etapas. La oración del inventario la escribe el backend y el modelo redacta solo el resto; la entrada le declara al modelo qué compone los ofrecibles y cuántos lotes hay en total.
+
+Alternativas descartadas:
+
+- **Solo cambiar el prompt.** Deja la garantía en manos de un modelo: sigue siendo probabilístico y la cifra más sensible del resumen quedaría dependiendo de que acierte en cada pedido.
+- **Devolver el inventario en un campo nuevo de la respuesta.** Cambia el contrato del endpoint y obliga a tocar el frontend para mostrarlo; anteponerlo a `texto` logra lo mismo sin cambiar ni el esquema ni el panel, que ya pinta `texto` en un solo párrafo.
+
+La OpenAPI cambia solo en prosa (descripción del endpoint y del campo `texto`) y en el `example` de la respuesta, que ahora arranca con la forma determinista y ya no presenta una cifra como parte de otra en ningún `puntos[].detalle`. Ningún cambio en `required`, `type`, `enum` ni en el esquema.
+
+Como red secundaria se agregó `presentaSubconjuntoFalso` (`reporteResumen.salida.ts`), que rechaza con motivo `relacion` la salida que presenta vendidos o reservados como parte de los ofrecibles. Cubre lo que la oración determinista no alcanza: sobre todo `puntos[].detalle`, donde el modelo sigue redactando libremente. La regla es angosta a propósito —pide una cifra presentada como ofrecibles, un conector de subconjunto ("de los cuales", "de las cuales", "de los que", "entre ellos", "entre los cuales", "incluyendo", "incluidos") y después "vendid" o "reservad", los tres dentro de una misma oración— porque un falso positivo no degrada el resumen sino que lo cancela: devuelve 502 y consume uno de los 20 pedidos diarios. Por eso "Hay 271 ofrecibles y 20 vendidos." (cifras hermanas) y "271 ofrecibles, de los cuales 268 disponibles." (subconjunto real) no la disparan. Queda asumido que no detecta todas las formas de escribir la relación falsa: no es la garantía, es una malla fina sobre un caso conocido. Está contenida en una sola función exportada y en una sola línea de `validarSalidaResumen`, así que si en staging resulta ruidosa se puede retirar sin tocar el resto del validador.
+
+Referencias: AI-039 (servicio aiSummary sobre Vertex AI), AI-046 (endpoint, armado de la entrada, validación de cifras y límite diario) y AI-047 (panel del resumen en Reportes).
+
+#### Evidencia / archivos relacionados
+
+- `Backend/src/services/aiSummary.service.ts` — `ResumenEntrada.inventario` con `ofreciblesDefinicion` y `total`; reglas nuevas del system instruction; descripción de `texto` en el `responseSchema`.
+- `Backend/src/services/reporteResumen.service.ts` — `ofreciblesDefinicion()`, `totalLotes()`, `oracionInventario()` y el armado de la respuesta.
+- `Backend/src/services/reporte.service.ts` — `ESTADOS_OFRECIBLES`, origen único de la definición.
+- `Backend/src/services/reporteResumen.salida.ts` — `presentaSubconjuntoFalso` y el motivo `relacion`.
+- `Backend/tests/unit/services/reporteResumen.service.test.ts` — tests de `oracionInventario`, de la definición y del total.
+- `Backend/tests/unit/services/reporteResumen.salida.test.ts` — tests del chequeo de relación, con los casos que no debe disparar.
+- `Backend/tests/unit/services/aiSummary.service.test.ts` — reglas del system instruction.
+- `Backend/tests/unit/routes/reportes.resumen.routes.test.ts` — entrada enviada al modelo y respuesta del endpoint de punta a punta.
+- `Backend/documents/documentacionApi.yaml` — descripción y `example` de `POST /reportes/resumen`.
+
 ## Plantilla para entradas nuevas
 
 Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.

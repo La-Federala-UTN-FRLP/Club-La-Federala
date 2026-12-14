@@ -5,9 +5,14 @@ import type { ResumenEntrada, ResumenGenerado } from '../../../src/services/aiSu
 import { AiUnavailableError } from '../../../src/services/aiSummary.errors';
 import {
     createReporteResumenService,
+    enteroEsAr,
+    ofreciblesDefinicion,
+    oracionInventario,
     saldoPorFraccion,
+    totalLotes,
     type ResumenLog,
 } from '../../../src/services/reporteResumen.service';
+import { ESTADOS_OFRECIBLES } from '../../../src/services/reporte.service';
 
 // Marcas para comprobar que ni la entrada ni la salida llegan al log.
 const MARCA_ENTRADA = '987654.32';
@@ -16,7 +21,12 @@ const MARCA_SALIDA = 'MARCA-TEXTO-GENERADO';
 const ENTRADA: ResumenEntrada = {
     corte: '2026-11-20',
     periodo: { desde: '2026-11-01', hasta: '2026-11-20' },
-    inventario: { ofrecibles: 41, porEstado: { DISPONIBLE: 38, EN_PROMOCION: 3 } },
+    inventario: {
+        ofrecibles: 41,
+        ofreciblesDefinicion: ['DISPONIBLE', 'EN_PROMOCION'],
+        total: 41,
+        porEstado: { DISPONIBLE: 38, EN_PROMOCION: 3 },
+    },
     ventas: {
         iniciadas: { cantidad: 3, montoUSD: MARCA_ENTRADA, cantidadAnterior: 5 },
         escrituradas: { cantidad: 2 },
@@ -57,6 +67,126 @@ function expectLogSinContenido(logs: ResumenLog[]) {
     expect(json).not.toContain('2026-11');
 }
 
+describe('inventario de la entrada: definición y total', () => {
+    test('ofreciblesDefinicion sale de ESTADOS_OFRECIBLES, sin duplicar la lista', () => {
+        expect(ofreciblesDefinicion()).toEqual([...ESTADOS_OFRECIBLES]);
+        expect(ofreciblesDefinicion()).toEqual(['DISPONIBLE', 'EN_PROMOCION']);
+    });
+
+    // `estado` queda como documentación del caso: totalLotes solo lee `cantidad`. El arreglo se
+    // declara aparte y sin cast porque el chequeo de propiedades de más solo aplica al literal.
+    test('total es la suma de porEstado', () => {
+        const porEstado = [
+            { estado: 'DISPONIBLE', cantidad: 38 },
+            { estado: 'EN_PROMOCION', cantidad: 3 },
+            { estado: 'RESERVADO', cantidad: 7 },
+            { estado: 'VENDIDO', cantidad: 112 },
+        ];
+        expect(totalLotes(porEstado)).toBe(160);
+    });
+
+    test('total con porEstado sin RESERVADO ni VENDIDO: solo suma lo que viene', () => {
+        // El reporte omite los estados en 0: una clave ausente vale 0, no rompe la suma.
+        const porEstado = [
+            { estado: 'DISPONIBLE', cantidad: 38 },
+            { estado: 'EN_PROMOCION', cantidad: 3 },
+        ];
+        expect(totalLotes(porEstado)).toBe(41);
+        expect(totalLotes([])).toBe(0);
+    });
+});
+
+describe('oracionInventario', () => {
+    /** ENTRADA con otro inventario; el resto (corte incluido) no cambia. */
+    const conInventario = (inventario: Partial<ResumenEntrada['inventario']>): ResumenEntrada => ({
+        ...ENTRADA,
+        inventario: { ...ENTRADA.inventario, ...inventario },
+    });
+
+    test('entrada canónica: frase exacta', () => {
+        expect(oracionInventario(ENTRADA)).toBe(
+            'Al 20/11/2026 hay 41 lotes ofrecibles (disponibles o en promoción) sobre un total de 41 lotes.',
+        );
+    });
+
+    test('con reservados y vendidos: los presenta como cifras hermanas, no como parte de ofrecibles', () => {
+        const entrada = conInventario({
+            ofrecibles: 271,
+            total: 298,
+            porEstado: { DISPONIBLE: 268, EN_PROMOCION: 3, RESERVADO: 7, VENDIDO: 20 },
+        });
+        expect(oracionInventario(entrada)).toBe(
+            'Al 20/11/2026 hay 271 lotes ofrecibles (disponibles o en promoción) sobre un total de 298 lotes. ' +
+                'Además hay 7 reservados y 20 vendidos.',
+        );
+    });
+
+    test('misma entrada → misma frase', () => {
+        expect(oracionInventario(ENTRADA)).toBe(oracionInventario(ENTRADA));
+        // Y con un objeto equivalente pero distinto: no depende de identidad ni de estado previo.
+        expect(oracionInventario(conInventario({}))).toBe(oracionInventario(ENTRADA));
+    });
+
+    test('porEstado sin RESERVADO ni VENDIDO: no hay segunda oración', () => {
+        const frase = oracionInventario(conInventario({ porEstado: { DISPONIBLE: 38, EN_PROMOCION: 3 } }));
+        expect(frase).toBe('Al 20/11/2026 hay 41 lotes ofrecibles (disponibles o en promoción) sobre un total de 41 lotes.');
+        expect(frase).not.toContain('Además');
+    });
+
+    test('solo reservados, o solo vendidos', () => {
+        expect(oracionInventario(conInventario({ porEstado: { DISPONIBLE: 41, RESERVADO: 7 } }))).toContain('Además hay 7 reservados.');
+        expect(oracionInventario(conInventario({ porEstado: { DISPONIBLE: 41, VENDIDO: 20 } }))).toContain('Además hay 20 vendidos.');
+    });
+
+    test('ofrecibles 0: lo dice sin inventar una relación', () => {
+        expect(oracionInventario(conInventario({ ofrecibles: 0, total: 27, porEstado: { RESERVADO: 7, VENDIDO: 20 } }))).toBe(
+            'Al 20/11/2026 no hay lotes ofrecibles (disponibles o en promoción) sobre un total de 27 lotes. ' +
+                'Además hay 7 reservados y 20 vendidos.',
+        );
+    });
+
+    test('total 0: una sola oración, sin totales ni estados', () => {
+        expect(oracionInventario(conInventario({ ofrecibles: 0, total: 0, porEstado: {} }))).toBe(
+            'Al 20/11/2026 no hay lotes en el inventario.',
+        );
+    });
+
+    test('singulares: 1 ofrecible, 1 reservado, 1 vendido y total 1', () => {
+        expect(oracionInventario(conInventario({ ofrecibles: 1, total: 1, porEstado: { DISPONIBLE: 1 } }))).toBe(
+            'Al 20/11/2026 hay 1 lote ofrecible (disponible o en promoción) sobre un total de 1 lote.',
+        );
+        expect(oracionInventario(conInventario({ ofrecibles: 1, total: 3, porEstado: { DISPONIBLE: 1, RESERVADO: 1, VENDIDO: 1 } }))).toBe(
+            'Al 20/11/2026 hay 1 lote ofrecible (disponible o en promoción) sobre un total de 3 lotes. Además hay 1 reservado y 1 vendido.',
+        );
+    });
+
+    test('separador de miles es-AR', () => {
+        expect(enteroEsAr(1234)).toBe('1.234');
+        expect(enteroEsAr(999)).toBe('999');
+        expect(enteroEsAr(1234567)).toBe('1.234.567');
+        expect(enteroEsAr(0)).toBe('0');
+        expect(oracionInventario(conInventario({ ofrecibles: 1234, total: 12345, porEstado: { DISPONIBLE: 1234, VENDIDO: 1000 } }))).toBe(
+            'Al 20/11/2026 hay 1.234 lotes ofrecibles (disponibles o en promoción) sobre un total de 12.345 lotes. ' +
+                'Además hay 1.000 vendidos.',
+        );
+    });
+
+    test('nunca nombra estados del enum ni presenta una cifra como parte de otra', () => {
+        const entradas = [
+            ENTRADA,
+            conInventario({ ofrecibles: 0, total: 27, porEstado: { RESERVADO: 7, VENDIDO: 20 } }),
+            conInventario({ ofrecibles: 0, total: 0, porEstado: {} }),
+            conInventario({ ofrecibles: 271, total: 298, porEstado: { DISPONIBLE: 268, EN_PROMOCION: 3, RESERVADO: 7, VENDIDO: 20 } }),
+        ];
+        for (const entrada of entradas) {
+            const frase = oracionInventario(entrada);
+            for (const prohibido of ['DISPONIBLE', 'EN_PROMOCION', 'RESERVADO', 'VENDIDO', 'de los cuales']) {
+                expect(frase).not.toContain(prohibido);
+            }
+        }
+    });
+});
+
 describe('saldoPorFraccion', () => {
     test('suma por número visible de fracción en Decimal, con 2 decimales y en orden', () => {
         const filas = [
@@ -93,7 +223,15 @@ describe('resumirParaReunion', () => {
         const data = await service.resumirParaReunion(FILTROS, { rol: 'GESTOR' });
 
         expect(generar).toHaveBeenCalledWith(ENTRADA);
-        expect(data).toEqual({ ...SALIDA_OK, modelo: 'gemini-3.5-flash-lite', corte: '2026-11-20' });
+        expect(data).toEqual({
+            ...SALIDA_OK,
+            texto: `${oracionInventario(ENTRADA)} ${SALIDA_OK.texto}`,
+            modelo: 'gemini-3.5-flash-lite',
+            corte: '2026-11-20',
+        });
+        // El contrato no cambia: las mismas 5 claves de siempre.
+        expect(Object.keys(data).sort()).toEqual(['corte', 'datosFaltantes', 'modelo', 'puntos', 'texto']);
+        expect(data.texto.startsWith(oracionInventario(ENTRADA))).toBe(true);
         expect(logs).toEqual([
             {
                 severity: 'INFO',
