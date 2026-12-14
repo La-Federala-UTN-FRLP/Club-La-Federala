@@ -189,6 +189,28 @@ export async function getVentasByInmobiliaria(
     return ventas;
 }
 
+/**
+ * Venta.numero es @unique: guardar un número ya tomado hace que Prisma lance P2002. Sin traducir,
+ * el handler global responde el genérico "Violación de unicidad." (CONFLICT_UNIQUE), que no le dice
+ * al usuario qué campo corregir ni lo reconoce el mapper del frontend (#411). Se traduce a un 409 de
+ * dominio con el número que se intentó guardar; cualquier otro error vuelve tal cual para que lo
+ * siga manejando quien corresponda.
+ *
+ * El texto es el que el mapper del frontend ya marca sobre el campo `numero`
+ * (frontend/src/utils/ventaErrorMapper.js: /n[uú]mero.*existe/i, que exige "número" ANTES de
+ * "existe"): cambiarlo vuelve a dejar el error sin campo en la UI.
+ */
+function mapNumeroDuplicado(e: unknown, numero: unknown): unknown {
+    if (numero === undefined || numero === null) return e;
+    if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== 'P2002') return e;
+    const target = e.meta?.target;
+    const campos = Array.isArray(target) ? target : typeof target === 'string' ? [target] : [];
+    if (!campos.includes('numero')) return e;
+    const error: any = new Error(`El número de venta ${numero} ya existe`);
+    error.statusCode = 409;
+    return error;
+}
+
 export async function createVenta(data: PostVentaRequest): Promise<Venta> {
     const loteExists = await prisma.lote.findUnique({
         where: { id: data.loteId },
@@ -379,6 +401,10 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
         }
 
         return venta;
+    }).catch((e) => {
+        // Solo traduce el P2002 de `numero`; el resto del manejo (incluida la reversión de la
+        // transacción, que ya ocurrió) queda igual.
+        throw mapNumeroDuplicado(e, data.numero);
     });
 
     return newVenta;
@@ -511,6 +537,10 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
         }
     }
 
+    // `numero` está en el contrato del body (venta.validation.ts) y buildVentaUpdateData lo escribe,
+    // pero PutVentaRequest no lo declara: se lee igual que ahí, sin tocar la interfaz.
+    const numeroActualizado = (updateData as unknown as Record<string, unknown>).numero;
+
     try {
         const prismaUpdateData: any = buildVentaUpdateData(updateData);
 
@@ -570,6 +600,11 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
                     await liberarLoteDeVentaCancelada(tx, ventaActual.loteId, id);
                 }
                 return updatedVenta;
+            }).catch((e) => {
+                // El `return` de la transacción devuelve la promesa sin await, así que su rechazo no
+                // pasa por el catch de abajo: acá se traduce el P2002 de `numero` igual que en el
+                // camino directo. El resto del manejo de este camino queda como estaba.
+                throw mapNumeroDuplicado(e, numeroActualizado);
             });
         }
 
@@ -586,7 +621,9 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
             (error as any).statusCode = 404;
             throw error;
         }
-        throw e;
+        // Camino directo (prisma.venta.update). El transaccional traduce el mismo error en su
+        // propio .catch, porque su promesa no pasa por acá.
+        throw mapNumeroDuplicado(e, numeroActualizado);
     }
 }
 
