@@ -54,7 +54,8 @@ const CALLES_OPTIONS = [
 
 const LABELS = [
   "NÚMERO",
-  "NÚMERO PARTIDA",
+  "N° DE PARTIDO",
+  "N° DE PARTIDA",
   "TIPO",
   "ESTADO",
   "SUB-ESTADO",
@@ -70,7 +71,8 @@ const buildInitialForm = () => {
     tipo: "",
     estado: "",
     subestado: "",
-    numPartido: "",
+    numPartido: 62, // Partido del Club (mismo default que el backend); se puede cambiar
+    partida: "",
     fraccionId: "",
     fraccionNumero: "",
     propietarioId: "",
@@ -261,6 +263,9 @@ export default function LoteCrearCard({
       }
 
       // Campos opcionales
+      if (data.partida) {
+        payload.partida = data.partida;
+      }
       if (data.superficie != null && data.superficie !== "") {
         payload.superficie = Number(data.superficie);
       }
@@ -333,6 +338,13 @@ export default function LoteCrearCard({
       
       // Si es un error de conflicto (lote duplicado), mostrar mensaje más claro
       if (err?.statusCode === 409 || err?.response?.status === 409) {
+        // Partida ya usada por otro lote del mismo partido (#429)
+        if (err?.message?.toLowerCase().includes("partida")) {
+          setFormError("partida", { type: "manual", message: err.message });
+          setError(null);
+          setSaving(false);
+          return;
+        }
         setFormError("numero", {
           type: "manual",
           message: "El lote creado ya existe con ese N° de parcela y fracción.",
@@ -349,6 +361,12 @@ export default function LoteCrearCard({
         // Si el mensaje menciona campos específicos, intentar asignarlo al campo correcto
         if (errorMsg.toLowerCase().includes("copropietario")) {
           setErrorCopropietarios(errorMsg);
+        }
+        if (errorMsg.toLowerCase().includes("partida")) {
+          setFormError("partida", {
+            type: "manual",
+            message: errorMsg,
+          });
         }
         if (errorMsg.toLowerCase().includes("precio")) {
           setFormError("precio", {
@@ -416,19 +434,36 @@ export default function LoteCrearCard({
 
             <div className={`fieldRow ${errors.numPartido ? "hasError" : ""}`}>
               <div className="field-row">
-                <div className="field-label">N° de Partida *</div>
+                <div className="field-label">N° de Partido *</div>
                 <div className="field-value p0">
                   <input
                     {...register("numPartido", { valueAsNumber: true })}
                     className={`field-input ${errors.numPartido ? "is-invalid" : ""}`}
                     type="number"
                     inputMode="numeric"
-                    placeholder="N° de partida"
+                    placeholder="N° de partido"
                   />
                 </div>
               </div>
               {errors.numPartido && (
                 <div className="fieldError">{errors.numPartido.message}</div>
+              )}
+            </div>
+
+            <div className={`fieldRow ${errors.partida ? "hasError" : ""}`}>
+              <div className="field-row">
+                <div className="field-label">N° de Partida</div>
+                <div className="field-value p0">
+                  <input
+                    {...register("partida")}
+                    className={`field-input ${errors.partida ? "is-invalid" : ""}`}
+                    type="text"
+                    placeholder="N° de partida"
+                  />
+                </div>
+              </div>
+              {errors.partida && (
+                <div className="fieldError">{errors.partida.message}</div>
               )}
             </div>
 

@@ -67,10 +67,9 @@ export function getOcupacion(l) {
   return ocupacionFinal;
 }
 
+/** Partida inmobiliaria (ARBA, #429), vacía si no se cargó. No es numPartido, que es el partido. */
 export function getNumPartida(l) {
-  const num = l?.numPartido ?? l?.numPartida;
-  if (num == null) return '—';
-  return String(num);
+  return l?.partida ?? '';
 }
 
 export function getLoteIdFormatted(l) {

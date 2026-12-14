@@ -12,6 +12,7 @@ import { useToast } from "../../../app/providers/ToastProvider.jsx";
 import { useAuth } from "../../../app/providers/AuthProvider.jsx";
 import { canSeeDeuda, canEditLoteComercial, canDeleteArchivo } from "../../../lib/auth/rbac.ui.js";
 import { getLoteIdFormatted } from "../../Table/TablaLotes/utils/getters.js";
+import { validarPartida } from "../../../lib/validations/loteCreate.schema.js";
 import PersonaSearchSelect from "./PersonaSearchSelect.jsx";
 import CompradoresMultiSelect from "../Ventas/CompradoresMultiSelect.jsx";
 import LoteImageUploader from "./LoteImageUploader.jsx";
@@ -56,7 +57,8 @@ const CALLES_OPTIONS = [
 
 const LABELS = [
   "ID",
-  "NÚMERO PARTIDA",
+  "N° DE PARTIDO",
+  "N° DE PARTIDA",
   "TIPO",
   "ESTADO",
   "SUB-ESTADO",
@@ -102,6 +104,7 @@ const buildInitialForm = (lot) => {
       estado: "",
       subestado: "",
       numPartido: "",
+      partida: "",
       propietarioId: "",
       copropietarioIds: [],
       superficie: "",
@@ -137,7 +140,8 @@ const buildInitialForm = (lot) => {
     tipo: toFriendly(lot?.tipo),
     estado: toFriendly(lot?.estado ?? lot?.status),
     subestado: toFriendly(lot?.subestado ?? lot?.subStatus),
-    numPartido: lot?.numPartido ?? lot?.numeroPartida ?? "",
+    numPartido: lot?.numPartido ?? "",
+    partida: lot?.partida ?? "",
     propietarioId: lot?.propietarioId ?? propietario?.id ?? "",
     // #427: null si el lote cargado no informa sus copropietarios (el selector queda deshabilitado y
     // el payload no los envía: el backend reemplaza el conjunto completo).
@@ -462,6 +466,13 @@ export default function LoteEditarCard({
   const handleSave = async () => {
     if (!detalle?.id) return;
     
+    // Partida (#429): solo si se va a enviar; una que ya estaba guardada no impide editar lo demás.
+    const errorPartida = validarPartida(buildPayload().partida);
+    if (errorPartida) {
+      setErrors({ partida: errorPartida });
+      return;
+    }
+
     // Validación de la ocupación sobre lo que se va a enviar: un alquiler que ya existía no impide
     // guardar ni pasar el lote a No Disponible; solo pedir uno nuevo en un lote No Disponible.
     const errorOcupacion = puedeEditarComercial ? validarOcupacionAntesDeGuardar(buildPayload(), form) : null;
@@ -591,6 +602,12 @@ export default function LoteEditarCard({
     } catch (err) {
       console.error("Error guardando lote:", err);
       setSaving(false);
+      // Partida ya usada por otro lote del mismo partido (#429): se corrige en el campo, el formulario no
+      // quedó desactualizado.
+      if (err?.statusCode === 409 && err.message?.toLowerCase().includes("partida")) {
+        setErrors({ partida: err.message });
+        return;
+      }
       if (err?.statusCode === 409) {
         // El lote cambió desde que se abrió el formulario (#396, PR #433). No se reintenta ni se
         // pisa lo cargado: se trae el detalle vigente para que «Restablecer» lo muestre. Mientras el
@@ -646,7 +663,13 @@ export default function LoteEditarCard({
           <div className="lote-grid" style={{ ["--sale-label-w"]: `${computedLabelWidth}px` }}>
             <div className="lote-data-col">
               <div className="field-row"><div className="field-label">ID</div><div className="field-value is-readonly">{loteDisplayId}</div></div>
-              <div className="field-row"><div className="field-label">Número Partida</div><div className={`field-value p0${roClass}`}><input className="field-input" type="number" inputMode="numeric" value={form.numPartido ?? ""} onChange={(e) => updateForm({ numPartido: e.target.value })} placeholder="Número de partida" disabled={!puedeEditarComercial} /></div></div>
+              <div className="field-row"><div className="field-label">N° de Partido</div><div className={`field-value p0${roClass}`}><input className="field-input" type="number" inputMode="numeric" value={form.numPartido ?? ""} onChange={(e) => { updateForm({ numPartido: e.target.value }); setErrors((prev) => ({ ...prev, partida: undefined })); }} placeholder="N° de partido" disabled={!puedeEditarComercial} /></div></div>
+              <div className={errors.partida ? "hasError" : ""}>
+                <div className="field-row"><div className="field-label">N° de Partida</div><div className={`field-value p0${roClass}`}><input className={`field-input ${errors.partida ? "is-invalid" : ""}`} type="text" value={form.partida ?? ""} onChange={(e) => { updateForm({ partida: e.target.value }); setErrors((prev) => ({ ...prev, partida: undefined })); }} placeholder="N° de partida" disabled={!puedeEditarComercial} /></div></div>
+                {errors.partida && (
+                  <div className="fieldError">{errors.partida}</div>
+                )}
+              </div>
               <div className="field-row"><div className="field-label">Tipo</div><div className={`field-value p0${roClass}`}><NiceSelect value={form.tipo} options={TIPOS} placeholder="" onChange={(value) => updateForm({ tipo: value, nombreEspacioComun: value === "Espacio Comun" ? form.nombreEspacioComun : "", capacidad: value === "Espacio Comun" ? form.capacidad : "" })} disabled={!puedeEditarComercial} /></div></div>
 
               {form.tipo === "Espacio Comun" && (

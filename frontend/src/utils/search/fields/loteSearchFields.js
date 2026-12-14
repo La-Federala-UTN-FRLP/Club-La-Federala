@@ -16,6 +16,9 @@ export const getLoteSearchFields = (lote) => {
   // Variantes del ID de lote estandarizado (incluye "Lote 3-", "3-", etc.)
   fields.push(...buildLoteSearchVariants(lote));
   
+  // Partida inmobiliaria (#429)
+  if (lote.partida) fields.push(lote.partida);
+
   // Propietario principal y copropietarios (#427): la búsqueda encuentra el lote por cualquiera.
   const titulares = [lote?.propietario, ...(Array.isArray(lote?.copropietarios) ? lote.copropietarios : [])].filter(Boolean);
   for (const prop of titulares) {
