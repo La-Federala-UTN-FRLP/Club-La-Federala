@@ -8,14 +8,49 @@ locals {
 
   # APIs que necesitan los recursos de este stack (justificación en README.md).
   services = toset([
+    "artifactregistry.googleapis.com",
     "cloudresourcemanager.googleapis.com",
     "compute.googleapis.com",
     "iam.googleapis.com",
+    "iamcredentials.googleapis.com",
+    "secretmanager.googleapis.com",
     "servicenetworking.googleapis.com",
+    "sqladmin.googleapis.com",
+    "storage.googleapis.com",
+    "sts.googleapis.com",
   ])
 
-  # Una identidad por proceso, sin roles todavía: los permisos se otorgan
-  # cuando existan los recursos sobre los que actúan.
+  # Secretos de la aplicación y las identidades que pueden leerlos. Solo se
+  # crean los contenedores: los valores se cargan fuera de Terraform.
+  secret_accessors = {
+    "database-url-app"     = ["federala-prod-web", "federala-prod-expirations"]
+    "database-url-migrate" = ["federala-prod-migrate"]
+    "jwt-secret"           = ["federala-prod-web"]
+  }
+
+  # Un vínculo IAM por par secreto/identidad, con clave estable "secreto/cuenta".
+  secret_accessor_bindings = merge([
+    for secret, accounts in local.secret_accessors : {
+      for account in accounts : "${secret}/${account}" => {
+        secret  = secret
+        account = account
+      }
+    }
+  ]...)
+
+  # Contexto único autorizado a obtener credenciales de producción desde GitHub.
+  # Los IDs numéricos no cambian si se renombra la organización o el repositorio.
+  github = {
+    repository_owner_id = "330195578"
+    repository_id       = "967754173"
+    workflow_ref        = "La-Federala-UTN-FRLP/Club-La-Federala/.github/workflows/production-cd.yml@refs/heads/main"
+    ref                 = "refs/heads/main"
+    event_name          = "workflow_dispatch"
+    environment         = "production"
+  }
+
+  # Una identidad por proceso. Los permisos se otorgan sobre cada recurso cuando
+  # existe; la matriz completa está en README.md.
   service_accounts = {
     "federala-prod-web" = {
       display_name = "Federala prod - API web"

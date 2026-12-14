@@ -1,5 +1,6 @@
-# Solo se crean las identidades. No hay claves, roles ni vínculos de WIF: cada
-# permiso se otorgará en la etapa que cree el recurso correspondiente.
+# Identidades sin claves. Cada permiso se otorga junto al recurso al que se
+# refiere (storage.tf, secrets.tf, registry.tf, wif.tf) o, si es sobre una
+# identidad, en este archivo. La matriz completa está en README.md.
 resource "google_service_account" "workload" {
   for_each = local.service_accounts
 
@@ -10,4 +11,26 @@ resource "google_service_account" "workload" {
 
   # Terraform no puede inferir que las cuentas necesitan la API de IAM habilitada.
   depends_on = [google_project_service.apis]
+}
+
+# Rol mínimo para firmar URLs V4 sin clave privada: el backend llama a
+# IAM Credentials signBlob con la identidad del propio servicio.
+# iam.serviceAccounts.signBlob figura como SUPPORTED en roles personalizados.
+resource "google_project_iam_custom_role" "url_signer" {
+  project     = var.project_id
+  role_id     = "federalaUrlSigner"
+  title       = "Federala - Firma de URLs"
+  description = "Solo iam.serviceAccounts.signBlob, para firmar URLs de Cloud Storage sin clave."
+  permissions = ["iam.serviceAccounts.signBlob"]
+
+  # Terraform no puede inferir que el rol necesita la API de IAM.
+  depends_on = [google_project_service.apis]
+}
+
+# Concedido sobre la propia cuenta web, no sobre el proyecto: solo puede firmar
+# como sí misma.
+resource "google_service_account_iam_member" "web_url_signer" {
+  service_account_id = google_service_account.workload["federala-prod-web"].name
+  role               = google_project_iam_custom_role.url_signer.name
+  member             = google_service_account.workload["federala-prod-web"].member
 }
