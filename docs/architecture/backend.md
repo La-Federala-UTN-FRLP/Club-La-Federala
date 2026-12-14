@@ -186,7 +186,7 @@ Filtros de query vigentes (todos implementados por su service):
 
 | Ruta | Filtros |
 |---|---|
-| `GET /lotes` | `estado`, `subestado`, `tipo`, `ocupacion`, `propietarioId`, `ubicacionId`, `deudor` |
+| `GET /lotes` | `estado`, `subestado`, `tipo`, `ocupacion`, `propietarioId`, `ubicacionId`, `deudor`, `partida` |
 | `GET /reservas` | `estado`, `estadoOperativo`, `loteId` |
 | `GET /ventas` | `estado`, `estadoOperativo`, `loteId` |
 | `GET /ventas/inmobiliaria/:id` | `estadoOperativo` |
