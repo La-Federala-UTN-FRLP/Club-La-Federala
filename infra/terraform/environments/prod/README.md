@@ -14,7 +14,7 @@ Tareas T3-T7 (issues #314 y #418). Configuración raíz del entorno productivo e
 | Capa | Quién la hace | Dónde |
 |---|---|---|
 | Infraestructura | Terraform | Este directorio |
-| Roles y permisos de PostgreSQL | Bootstrap SQL versionado, ejecutado una vez desde la VPC | Bloque operativo posterior ([procedimiento](#inicialización-de-postgresql-desde-la-vpc)) |
+| Roles y permisos de PostgreSQL | Bootstrap SQL versionado, ejecutado desde la VPC con un Job temporal | [`infra/postgres`](../../../postgres/README.md) |
 | Valores de los secretos | Operador, por entrada segura | Procedimiento independiente ([secretos](#secret-manager)) |
 | Imágenes y despliegue | CD de producción (`production-cd.yml`) | T8-T12 |
 
@@ -97,17 +97,13 @@ Argentina usa UTC-3 todo el año. Las horas de los backups y del mantenimiento s
 
 ## Inicialización de PostgreSQL desde la VPC
 
-Este procedimiento no está implementado. Se hará como bloque operativo posterior, antes de la primera migración:
+Los scripts y el procedimiento están en [`infra/postgres`](../../../postgres/README.md):
 
-1. **SQL versionado** en el repositorio, que:
-   - crea `federala_migrate`, dueño del esquema y con `CREATE` sobre `public`;
-   - crea `federala_app`, con `SELECT, INSERT, UPDATE, DELETE` sobre las tablas, `USAGE, SELECT` sobre las secuencias, privilegios por defecto para las tablas futuras y sin acceso a `_prisma_migrations`.
-2. **Credencial administrativa temporal** para `postgres`, cargada por entrada segura y revocada al terminar.
-3. **Cloud Run Job temporal** con Direct VPC egress en `federala-prod-subnet`, que ejecuta ese SQL contra la IP privada con `sslmode=require` y se elimina después.
-4. **Carga de los secretos** `database-url-app` y `database-url-migrate`, con las contraseñas generadas en ese paso.
-5. **Primera migración** (`prisma migrate deploy`) con el Job de migraciones, en T8 o posterior.
+- **`bootstrap.sql`:** crea `federala_migrate` (crea y es dueño de los objetos del esquema) y `federala_app` (CRUD, sin administrar el esquema ni acceder a `_prisma_migrations`), sin contraseñas ni atributos administrativos.
+- **`verify-pre-prisma.sql` y `verify-post-prisma.sql`:** comprueban privilegios, TLS y `max_connections` antes y después de las migraciones.
+- **Cloud Run Job temporal:** usa Direct VPC egress en `federala-prod-subnet` y `verify-ca` contra la IP privada. Se elimina al terminar, junto con la credencial administrativa temporal.
 
-La instancia no tiene IP pública, así que ningún paso puede hacerse desde una computadora sin pasar por la VPC.
+La instancia no tiene IP pública, así que ningún paso puede hacerse desde una computadora sin pasar por la VPC. El procedimiento requiere agregar a este stack la API de Cloud Run y la cuenta `federala-prod-pg-bootstrap`: es una propuesta todavía no aplicada, descrita en ese README.
 
 ## Cloud Storage
 

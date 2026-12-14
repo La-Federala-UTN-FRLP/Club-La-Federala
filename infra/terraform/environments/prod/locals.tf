@@ -13,6 +13,7 @@ locals {
     "compute.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
+    "run.googleapis.com",
     "secretmanager.googleapis.com",
     "servicenetworking.googleapis.com",
     "sqladmin.googleapis.com",
@@ -71,6 +72,12 @@ locals {
     "federala-prod-deployer" = {
       display_name = "Federala prod - Deployer"
       description  = "Identidad del despliegue continuo de producción desde GitHub Actions, mediante Workload Identity Federation."
+    }
+    # Sin roles permanentes: solo recibe acceso temporal a secretos durante el
+    # procedimiento de infra/postgres/README.md.
+    "federala-prod-pg-bootstrap" = {
+      display_name = "Federala prod - Bootstrap PostgreSQL"
+      description  = "Identidad del Cloud Run Job temporal que inicializa y verifica los roles de PostgreSQL de producción."
     }
   }
 }
