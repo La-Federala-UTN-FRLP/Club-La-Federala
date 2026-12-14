@@ -5304,3 +5304,55 @@ No se agregan mecanismos de rollback ni cambios de infraestructura. El procedimi
 - Integración PostgreSQL 17 (`TZ=UTC`): 22 suites y 415 tests OK. Incluye la nueva `monedas.modelo.int.test.ts` (22 tests: herencia, rectificaciones y rechazos, los 3 pares de concurrencia en ambos órdenes, M3, reporte, backfill y aborto de la migración ante una contradicción).
 - Frontend: `vitest run` 34 archivos y 262 tests OK; `npm run lint:baseline` sin errores nuevos; `npm run build` OK.
 - No verificado: recorrido manual en el navegador, migración sobre una copia de staging, Vertex AI real (solo mocks).
+
+### AI-068 — Partida inmobiliaria del lote: campo propio, separado del número de partido (#429)
+
+**Fecha:** 2026-12-14
+**Área:** Backend / Lotes, Reportes / Prisma; Frontend / Lotes; OpenAPI
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+`Lote.numPartido` (`Int @default(62)`) es el número de **partido** (PDO), pero el frontend lo rotulaba como partida en el alta, el editor, la ficha y la tabla: todos los lotes mostraban "62" como partida. La partida inmobiliaria de ARBA no tenía dónde guardarse. La decisión D1 de la migración de datos (CCLF-MIG-001, #315) la escribía en la descripción como "Partida ARBA <número>", lo que impedía buscarla o mostrarla como dato propio.
+
+#### Prompt / intención
+
+Implementar #429 siguiendo los patrones existentes: campo `partida` opcional y sin default, sin tocar `numPartido`; validación, alta, edición, búsqueda y reporte; rótulos corregidos en el frontend; OpenAPI y tests. Sin commits y sin escribir en la base compartida. En una segunda vuelta se pidió que "N° de Partido" arranque en 62 en el alta, editable en ese momento o después. Al revisar esta entrada, la responsable pidió que no se repita la combinación de partido y partida.
+
+#### Propuesta generada por IA
+
+- **Modelo:** `Lote.partida String?`. Migración `20261214130000_agregar_partida_a_lote`: agrega una columna `TEXT` nullable, sin datos que migrar, y el índice único `(numPartido, partida)`.
+- **Validación:** texto recortado, hasta 30 caracteres, solo dígitos, guion y barra (`^[\d/-]*$`). Vacío o `null` se guardan como `null`, para poder borrarla. Un número JSON se rechaza (400): ya perdió los ceros a la izquierda.
+- **Unicidad:** `@@unique([numPartido, partida])`. El choque, al crear o al editar cualquiera de los dos datos, responde 409 con "Ya existe otro lote con esa partida en el mismo partido.", y el formulario lo muestra en el campo de la partida.
+- **Búsqueda:** `GET /lotes?partida=` por texto contenido (vacío: 400), combinable con los demás filtros. La búsqueda de texto del tablero y la del mapa, que corren en el frontend, también la incluyen.
+- **Reporte de inventario:** `partida` en cada fila del JSON y columna "N.º de partida" en el Excel, como texto y vacía si no se cargó. La tabla en pantalla no cambia.
+- **Frontend:** `numPartido` pasa a "N° de Partido" y la partida es un campo opcional aparte en el alta, el editor y la ficha. `getNumPartida` devuelve la partida (vacía si no hay), nunca el partido. El editor envía la partida solo si cambió, y solo en ese caso la valida: una ya guardada con otro formato no impide editar el resto del lote.
+- **Default de partido:** el alta precarga 62, el mismo default del backend. El `.default(62)` del schema del formulario nunca se aplicaba, porque el campo arrancaba vacío, y el usuario tenía que tipearlo.
+
+#### Validación humana
+
+La responsable del issue confirmó dos puntos: que las inmobiliarias vean la partida y que "N° de Partido" arranque en 62 y sea editable. Además corrigió la propuesta inicial de la IA, que no verificaba unicidad: la regla es sobre el par partido + partida, no sobre la partida sola.
+
+#### Decisión adoptada
+
+- **Texto y no entero:** conserva ceros a la izquierda, guiones y barras.
+- **Máximo de 30 caracteres:** una partida con partido y dígito verificador (`062-012345-6`) ocupa unos 12; 30 deja margen para otras formas de escribirla sin admitir texto libre. Es una regla de validación: la columna no tiene límite.
+- **Única dentro del partido:** 62/234567 y 55/234567 pueden coexistir; dos lotes 62/234567, no. La garantiza la base, también ante dos altas simultáneas. Los lotes sin partida no chocan entre sí.
+- **Se compara el texto exacto:** `0234567`, `234567` y `23-4567` cuentan como partidas distintas. No se normaliza ni se exige un formato: el issue pide validar solo largo y caracteres.
+- **Permisos:** la ven todos los roles que ven el lote, incluida INMOBILIARIA. La editan ADMINISTRADOR y GESTOR; TECNICO recibe 403, igual que con los demás campos fuera de subestado y superficie.
+
+Alternativas descartadas: reutilizar o renombrar `numPartido` (es un dato distinto y obligatorio), hacer única la partida sola (rechazaría partidas válidas de otro partido) y dejar la partida en la descripción (D1).
+
+Pendiente: el repositorio no tiene script ni plantilla de carga de lotes. D1 de CCLF-MIG-001 tiene que actualizarse para que la carga escriba en `partida` y no en la descripción.
+
+#### Evidencia / archivos relacionados
+
+- Backend: `prisma/schema.prisma`, `prisma/migrations/20261214130000_agregar_partida_a_lote/`, `src/validations/lote.validation.ts`, `src/services/lote.service.ts`, `src/services/reporte.service.ts`, `src/services/reporte.excel.ts`, `src/types/interfacesCCLF.d.ts`, `documents/documentacionApi.yaml`.
+- Frontend: `Cards/Lotes/` (`LoteCrearCard`, `LoteEditarCard`, `LoteVerCard`, `lotePayload.js`), `Table/TablaLotes/utils/getters.js`, `lib/api/lotes.js`, `lib/validations/loteCreate.schema.js`, `utils/applyLoteFilters.js`, `utils/search/fields/loteSearchFields.js`.
+- Tests nuevos: `Backend/tests/integration/lotes.partida.int.test.ts` y `frontend/src/components/Cards/Lotes/partida.lotes.test.jsx`. Actualizados: validación, service, rutas, reporte de inventario, contrato OpenAPI y `lotePayload.test.js`.
+- `docs/architecture/backend.md` (filtros de `GET /lotes`).
+- Validación local, después de rebasar sobre `main` con #441 y #442:
+  - backend: typecheck OK; 130 suites y 4681 tests unitarios, incluido el contrato OpenAPI;
+  - integración (PostgreSQL 17 descartable, migraciones aplicadas desde cero): 24 suites y 427/427;
+  - frontend: 37 archivos y 301/301, build OK, ESLint sin errores nuevos;
+  - API levantada sobre una base QA descartable: login, edición de la partida y búsqueda por partida (antes de agregar la unicidad).
