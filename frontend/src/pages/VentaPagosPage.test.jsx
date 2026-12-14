@@ -238,6 +238,7 @@ describe("VentaPagosPage — corrección y reemplazo del plan", () => {
     ["CORRECCION_MONTO_INCONSISTENTE", "una corrección de monto registrada no coincide con sus planes o con el monto actual de la venta"],
     ["REEMPLAZO_NO_CONSERVA_SALDO", "una versión del plan no coincide con el saldo que quedaba en la versión anterior"],
     ["CADENA_FINANCIACION_INCOMPLETA", "falta una versión en su historial de planes de pago"],
+    ["CUOTAS_NO_COINCIDEN_CON_PLAN", "las cuotas de una versión del plan no suman el importe de ese plan"],
   ])("informa la causa de la revisión: %s", async (causaRevision, texto) => {
     getPagosContextByVentaId.mockResolvedValue({
       ...contexto,

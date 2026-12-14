@@ -5,13 +5,50 @@ import { EstadoCuota, EstadoCobro } from '../../generated/prisma';
 import type { CuotaParaEvaluacion } from './pagoState.types';
 
 /**
+ * Aritmética de importes (#401, AI-064). Los importes se persisten en Decimal(12,2) y llegan acá como
+ * `number` con hasta dos decimales (la API rechaza más). Sumar y restar esos `number` directamente
+ * arrastra el error de representación: 33.333,33 − (0,02 + 33.333,31) da 7e-12, no 0, y una cuota
+ * completamente pagada quedaba en PAGO_PARCIAL. Estas operaciones trabajan en centavos enteros (exactos
+ * hasta 2^53, muy por encima de Decimal(12,2)) y devuelven el `number` del importe exacto.
+ */
+const aCentavos = (monto: number): number => Math.round(monto * 100);
+
+/** Σ de importes de dos decimales, exacta. */
+export function sumarImportes(...montos: number[]): number {
+  return montos.reduce((acc, m) => acc + aCentavos(m), 0) / 100;
+}
+
+/**
+ * Igualdad monetaria exacta (#401, AI-064): dos importes coinciden si tienen los mismos centavos. No hay
+ * tolerancia: una diferencia de 0,01 es una diferencia económica. Solo absorbe el error de representación
+ * de `number` (0,1 + 0,2 frente a 0,3).
+ */
+export function igualesImportes(a: number, b: number): boolean {
+  return aCentavos(a) === aCentavos(b);
+}
+
+/**
+ * Importe que deben sumar las cuotas (capital, sin recargos) de un plan según su tipo de financiación.
+ * Regla única del alta, el reemplazo, la corrección de monto y la coherencia de la base (M3).
+ */
+export function montoEsperadoCuotas(tipoFinanciacion: string, montoTotalPlanificado: number, montoAnticipo: number): number {
+  switch (tipoFinanciacion) {
+    case 'CUOTAS_FIJAS':
+    case 'PERSONALIZADO':
+      return calcularMontoFinanciado(montoTotalPlanificado, montoAnticipo);
+    default: // CONTADO (sin anticipo) y ANTICIPO_CUOTAS (la cuota anticipo es parte del cronograma)
+      return montoTotalPlanificado;
+  }
+}
+
+/**
  * montoFinanciado = montoTotalPlanificado - montoAnticipo
  */
 export function calcularMontoFinanciado(
   montoTotalPlanificado: number,
   montoAnticipo: number
 ): number {
-  return montoTotalPlanificado - montoAnticipo;
+  return (aCentavos(montoTotalPlanificado) - aCentavos(montoAnticipo)) / 100;
 }
 
 /**
@@ -21,7 +58,7 @@ export function calcularMontoTotalExigible(
   montoOriginal: number,
   montoRecargoManual: number
 ): number {
-  return montoOriginal + montoRecargoManual;
+  return sumarImportes(montoOriginal, montoRecargoManual);
 }
 
 /**
@@ -32,7 +69,7 @@ export function calcularSaldoPendiente(
   montoTotalExigible: number,
   montoPagado: number
 ): number {
-  const saldo = montoTotalExigible - montoPagado;
+  const saldo = (aCentavos(montoTotalExigible) - aCentavos(montoPagado)) / 100;
   return saldo <= 0 ? 0 : saldo;
 }
 

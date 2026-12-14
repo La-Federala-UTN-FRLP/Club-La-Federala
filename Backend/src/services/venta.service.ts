@@ -11,10 +11,8 @@ import {
     assertVentaEliminable
 } from '../domain/ventaState/ventaState.rules';
 import { isFederalaInmobiliaria, assertInmobiliariaAsignable, assertInmobiliariaOperativa } from '../utils/inmobiliaria.utils';
-import {
-    montoVentaEsperadoDesdeReserva,
-    MONTO_VENTA_RESERVA_TOLERANCIA,
-} from '../domain/reserva/reservaMontoVenta.utils';
+import { montoVentaEsperadoDesdeReserva } from '../domain/reserva/reservaMontoVenta.utils';
+import { igualesImportes } from '../domain/pagoState/pagoState.rules';
 
 const VENTA_INCLUDE = {
     comprador: true,
@@ -268,7 +266,8 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
         }
 
         const montoEsperado = montoVentaEsperadoDesdeReserva(reserva);
-        if (Math.abs(Number(data.monto) - montoEsperado) > MONTO_VENTA_RESERVA_TOLERANCIA) {
+        // #401 (AI-064): el monto de la venta es exactamente la oferta, sin tolerancia.
+        if (!igualesImportes(Number(data.monto), montoEsperado)) {
             const error = new Error(
                 `El monto de la venta debe coincidir con el monto de la reserva (esperado: ${montoEsperado.toFixed(2)})`
             );

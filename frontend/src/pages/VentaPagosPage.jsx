@@ -52,6 +52,7 @@ const CAUSA_REVISION_TEXTO = {
     "una corrección de monto registrada no coincide con sus planes o con el monto actual de la venta",
   REEMPLAZO_NO_CONSERVA_SALDO:
     "una versión del plan no coincide con el saldo que quedaba en la versión anterior (cuotas y recargos menos pagos)",
+  CUOTAS_NO_COINCIDEN_CON_PLAN: "las cuotas de una versión del plan no suman el importe de ese plan (sin contar recargos)",
 };
 
 // Comprador: nombre + apellido o razón social

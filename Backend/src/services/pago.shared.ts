@@ -1,8 +1,7 @@
 // Constantes y utilidades compartidas del submódulo Pagos (evita inflar pago.service.ts)
 import { Decimal } from '../generated/prisma/runtime/library';
 import type { EstadoCobro, Prisma } from '../generated/prisma';
-import { determinarEstadoCobro } from '../domain/pagoState/pagoState.rules';
-import { MONTO_VENTA_RESERVA_TOLERANCIA } from '../domain/reserva/reservaMontoVenta.utils';
+import { determinarEstadoCobro, montoEsperadoCuotas } from '../domain/pagoState/pagoState.rules';
 
 export const VENTA_INCLUDE_PAGOS = {
   lote: { select: { id: true, numero: true, fraccion: { select: { numero: true } } } },
@@ -47,7 +46,7 @@ export async function calcularEstadoCobroVenta(
 }
 
 export const MENSAJE_FINANCIACION_REQUIERE_REVISION =
-  'La financiación de esta venta requiere revisión: su historial de planes de pago no permite determinar con seguridad la deuda (los planes no coinciden con el monto de la venta menos la seña, con las correcciones de monto registradas o con el saldo refinanciado de la versión anterior, falta una versión o hay más de un plan vigente). No se hicieron cambios.';
+  'La financiación de esta venta requiere revisión: su historial de planes de pago no permite determinar con seguridad la deuda (los planes no coinciden con el monto de la venta menos la seña, con las correcciones de monto registradas o con el saldo refinanciado de la versión anterior, las cuotas de un plan no suman su importe, falta una versión o hay más de un plan vigente). No se hicieron cambios.';
 
 /** Por qué una financiación requiere revisión (#315, AI-063). */
 export type CausaRevisionFinanciacion =
@@ -55,7 +54,8 @@ export type CausaRevisionFinanciacion =
   | 'CADENA_FINANCIACION_INCOMPLETA'
   | 'PLAN_INICIAL_NO_COINCIDE'
   | 'CORRECCION_MONTO_INCONSISTENTE'
-  | 'REEMPLAZO_NO_CONSERVA_SALDO';
+  | 'REEMPLAZO_NO_CONSERVA_SALDO'
+  | 'CUOTAS_NO_COINCIDEN_CON_PLAN';
 
 /** Rechazo de M3 (409, sin escrituras). `causa` queda en el error para los tests y los logs. */
 export function errorFinanciacionEnRevision(causa: CausaRevisionFinanciacion | null): Error & { statusCode: number; causa: CausaRevisionFinanciacion | null } {
@@ -74,8 +74,9 @@ export type BaseFinanciacion = {
   senaConsiderada: number;
 };
 
-const igualMonto = (a: Decimal.Value, b: Decimal.Value) =>
-  new Decimal(a).minus(new Decimal(b)).abs().lte(MONTO_VENTA_RESERVA_TOLERANCIA);
+// #401 (AI-064): igualdad exacta. La tolerancia anterior de 0,01 no era una regla aprobada y ocultaba
+// diferencias económicas reales de un centavo; no hay datos financieros reales que requieran conservarla.
+const igualMonto = (a: Decimal.Value, b: Decimal.Value) => new Decimal(a).equals(new Decimal(b));
 
 /**
  * Coherencia de la base de la financiación (AI-063, #315). Regla única: la usan el contexto de pagos,
@@ -83,7 +84,7 @@ const igualMonto = (a: Decimal.Value, b: Decimal.Value) =>
  * bloqueada cuando decide una escritura.
  *
  * Toda la cadena de versiones parte del plan inicial, que se crea sobre venta − seña
- * (`createPlanPagoInicial`, tolerancia de 0,01). Sin correcciones de monto, el plan inicial debe
+ * (`createPlanPagoInicial`, al centavo). Sin correcciones de monto, el plan inicial debe
  * cerrar con el monto actual. Con correcciones (`CorreccionMontoVenta`), el plan inicial cierra con el
  * monto anterior a la primera, cada corrección parte del monto en que terminó la anterior, usa la seña
  * actual y la moneda de sus planes, el plan que cerró y el que creó financian exactamente
@@ -97,10 +98,15 @@ const igualMonto = (a: Decimal.Value, b: Decimal.Value) =>
  * saldo real de la anterior, y desde el primer reemplazo (I6) se guardó con ese importe:
  * importe(k+1) = Σ exigible de las cuotas de k (original + recargo) − Σ pagos imputados a k. Un plan
  * reemplazado ya no recibe pagos ni recargos y nada borra planes, cuotas ni pagos, así que esa
- * evidencia queda fija. Si no coincide (tolerancia existente), la deuda vigente no surge del historial:
+ * evidencia queda fija. Si no coincide (al centavo), la deuda vigente no surge del historial:
  * por ejemplo, una refinanciación por más que el saldo sin recargos que lo expliquen, o un pago
  * imputado al plan anterior después de reemplazarlo. Los recargos del plan anterior se cuentan una sola
  * vez (en su exigible); los del plan nuevo no intervienen.
+ *
+ * Importe nominal y cuotas (#401, AI-064): el capital de las cuotas de cada versión (Σ montoOriginal, sin
+ * recargos, que son un concepto adicional) suma lo que exige su tipo de financiación
+ * (`montoEsperadoCuotas`, la misma regla del alta). Si no, CUOTAS_NO_COINCIDEN_CON_PLAN: la deuda real
+ * (las cuotas) difiere del importe que se validó (el total del plan).
  *
  * Antes que todo eso (revisión de #434), la cadena tiene que ser reconstruible:
  * - más de un plan vigente → MULTIPLES_PLANES_VIGENTES: no hay un plan sobre el cual operar ni una
@@ -119,7 +125,10 @@ export async function evaluarBaseFinanciacion(
   const [planes, correcciones, reserva, exigiblePorPlan, pagosPorPlan] = await Promise.all([
     db.planPago.findMany({
       where: { ventaId },
-      select: { id: true, version: true, montoTotalPlanificado: true, moneda: true, origen: true, esVigente: true },
+      select: {
+        id: true, version: true, montoTotalPlanificado: true, montoAnticipo: true, tipoFinanciacion: true,
+        moneda: true, origen: true, esVigente: true,
+      },
     }),
     db.correccionMontoVenta.findMany({
       where: { ventaId },
@@ -130,7 +139,9 @@ export async function evaluarBaseFinanciacion(
       },
     }),
     db.reserva.findUnique({ where: { ventaId }, select: { sena: true } }),
-    db.cuotaPlanPago.groupBy({ by: ['planPagoId'], where: { planPago: { ventaId } }, _sum: { montoTotalExigible: true } }),
+    db.cuotaPlanPago.groupBy({
+      by: ['planPagoId'], where: { planPago: { ventaId } }, _sum: { montoTotalExigible: true, montoOriginal: true },
+    }),
     db.pagoRegistrado.groupBy({ by: ['planPagoId'], where: { ventaId }, _sum: { monto: true } }),
   ]);
   const sena = reserva?.sena != null && new Decimal(reserva.sena).gt(0) ? new Decimal(reserva.sena) : new Decimal(0);
@@ -180,6 +191,14 @@ export async function evaluarBaseFinanciacion(
     const saldoAnterior = (exigible.get(anterior.id) ?? new Decimal(0)).minus(pagado.get(anterior.id) ?? new Decimal(0));
     if (!igualMonto(p.montoTotalPlanificado, saldoAnterior)) {
       return { coherente: false, causa: 'REEMPLAZO_NO_CONSERVA_SALDO', ...base };
+    }
+  }
+
+  const capitalCuotas = new Map(exigiblePorPlan.map((g) => [g.planPagoId, new Decimal(g._sum.montoOriginal ?? 0)]));
+  for (const p of planes) {
+    const esperado = montoEsperadoCuotas(p.tipoFinanciacion, toNum(p.montoTotalPlanificado), toNum(p.montoAnticipo));
+    if (!igualMonto(capitalCuotas.get(p.id) ?? 0, esperado)) {
+      return { coherente: false, causa: 'CUOTAS_NO_COINCIDEN_CON_PLAN', ...base };
     }
   }
   return { coherente: true, causa: null, ...base };

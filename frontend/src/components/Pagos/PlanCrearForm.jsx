@@ -22,8 +22,10 @@ import {
   generateCuotasContado,
   generateCuotasFijas,
   generateCuotasAnticipo,
+  cronogramaCuadra,
   CADENCIA_MESES,
 } from "../../utils/cronogramaGenerator";
+import { igualesImportes, sumarImportes, tieneHastaDosDecimales } from "../../utils/importes";
 import NiceSelect from "../Base/NiceSelect.jsx";
 import "../Cards/Base/cards.css";
 import "../Table/TablaLotes/TablaLotes.css";
@@ -41,7 +43,6 @@ const ORIGENES_REEMPLAZO = {
 };
 
 const redondear2 = (n) => Math.round(n * 100) / 100;
-const tieneHastaDosDecimales = (n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6;
 
 /** Extrae el mensaje de error del cronograma (cuotas) desde el objeto errors */
 const getCronogramaError = (err) => err?.cuotas?.root?.message || err?.cuotas?.message;
@@ -254,7 +255,7 @@ export default function PlanCrearForm({
     if (isCorreccionMonto) {
       if (!Number.isFinite(montoNuevoNum) || montoNuevoNum <= 0) errores.montoNuevo = "Ingresá el monto correcto de la venta";
       else if (!tieneHastaDosDecimales(montoNuevoNum)) errores.montoNuevo = "El monto admite hasta dos decimales";
-      else if (redondear2(montoNuevoNum) === redondear2(montoActualCorreccion)) errores.montoNuevo = "El monto nuevo es igual al actual";
+      else if (igualesImportes(montoNuevoNum, montoActualCorreccion)) errores.montoNuevo = "El monto nuevo es igual al actual";
       else if (!(capitalNuevo > 0)) errores.montoNuevo = "El monto nuevo debe ser mayor que la seña de la reserva";
     }
     setTrazaErrors(errores);
@@ -339,12 +340,25 @@ export default function PlanCrearForm({
     if (isContado) {
       cuotas = generateCuotasContado(montoTotalPlanificado, primerVencimiento);
       setValue("cantidadCuotas", 1);
-    } else if (isAnticipoCuotas) {
-      const montoFinanciado = montoTotalPlanificado - montoAnticipo;
-      cuotas = generateCuotasAnticipo(montoAnticipo, cantidadCuotas, montoFinanciado, primerVencimiento, cadencia);
     } else {
-      const montoFinanciado = montoTotalPlanificado - montoAnticipo;
-      cuotas = generateCuotasFijas(cantidadCuotas, montoFinanciado, primerVencimiento, cadencia);
+      const montoFinanciado = sumarImportes(montoTotalPlanificado, -montoAnticipo);
+      cuotas = isAnticipoCuotas
+        ? generateCuotasAnticipo(montoAnticipo, cantidadCuotas, montoFinanciado, primerVencimiento, cadencia)
+        : generateCuotasFijas(cantidadCuotas, montoFinanciado, primerVencimiento, cadencia);
+      // #401 (G3): si el reparto generado deja cuotas en 0 o no suma el capital, no se carga. Se distingue el
+      // capital que no alcanza para un centavo por cuota (imposible) del límite del reparto automático
+      // (resto en la última cuota), que puede fallar aunque exista un reparto válido.
+      const generadas = isAnticipoCuotas ? cuotas.slice(1) : cuotas;
+      if (generadas.length > 0 && !cronogramaCuadra(generadas.map((c) => c.montoOriginal), montoFinanciado)) {
+        const capitalInsuficiente = Math.round(montoFinanciado * 100) < generadas.length;
+        setError("cantidadCuotas", {
+          type: "manual",
+          message: capitalInsuficiente
+            ? `${fmtMonto(montoFinanciado, formValues.moneda)} no alcanza para asignar al menos un centavo a cada una de las ${generadas.length} cuotas. Indicá menos cuotas.`
+            : "No se pudo generar una distribución automática válida. Indicá menos cuotas o ajustá los importes si el tipo de plan lo permite.",
+        });
+        return;
+      }
     }
     replace(cuotas);
   };
@@ -400,7 +414,8 @@ export default function PlanCrearForm({
     if (!isVersionNueva && baseMontoPlanificacion != null) {
       const target = baseMontoPlanificacion;
       const mp = Number(data.montoTotalPlanificado);
-      if (!Number.isNaN(target) && target > 0 && Math.abs(mp - target) > 0.01) {
+      // #401 (AI-064): el total del plan es exactamente el saldo a planificar, sin tolerancia.
+      if (!Number.isNaN(target) && target > 0 && !igualesImportes(mp, target)) {
         setError("montoTotalPlanificado", {
           type: "manual",
           message:

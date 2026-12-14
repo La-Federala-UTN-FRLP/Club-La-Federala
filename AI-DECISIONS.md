@@ -4929,6 +4929,116 @@ Se resolvieron solo las cinco observaciones de la revisión; M1–M3 no se redis
 - Backend: `prisma/schema.prisma`, migración `20261211130000_trazabilidad_planes_correccion_monto`, `pago.shared.ts`, `pago.service.ts`, `pagoPlanReemplazo.service.ts`, `pagoCorreccionMonto.service.ts`, `pago.validation.ts`, `pago.controller.ts`, `ventas.routes.ts`, `reserva.service.ts`, `venta.service.ts`, scripts de staging (`cleanup`, `verify`), `seed.qa.ts`, `documents/documentacionApi.yaml`. Frontend: `VentaPagosPage.jsx`, `PlanCrearForm.jsx`, `planReemplazoPayload.js`, `lib/api/pagos.js`, `pagoErrorMapper.js`, `ReservaEditarCard.jsx`. Docs: RN-002 y RN-008.
 - Validación local con Node v22.23.4 (no Node 24, sin CI), después de las comprobaciones de cierre: `prisma validate` y `generate` OK; backend 125 suites y 4431 tests (incluye OpenAPI, rutas, `migrations.guard` y `files.tipo.authz`, que comprueba el lock en el registro de boleto y escritura), typecheck de app y tests y build OK; integración 15 suites y 308/308 en dos corridas completas sobre la base recreada desde vacía con la migración corregida; frontend 20 archivos y 150/150, build OK, ESLint sin errores nuevos (111 frente a 112 en la línea base), `test:lint-baseline` (12) y `test:preparation` (9) OK; `git diff --check` sin observaciones.
 
+### AI-064 — Precisión monetaria: aritmética exacta, importes de dos decimales y comparaciones al centavo (#401)
+
+**Fecha:** 2026-12-14
+**Área:** Backend / Pagos, planes, M3 y validación de importes; Frontend / Alta y reemplazo de planes; Documentación
+
+#### Problema
+
+#401 (auditoría A1-011, depende de T-11; ninguno de los dos está en el repositorio): los pagos calculan con números de JavaScript y los reportes con decimales exactos. La rama sale de `main` (2f04ebb, con #432 y #434). Reglas recuperadas: los importes se persisten en `Decimal(12,2)`; la tolerancia de 0,01 era grado C (observada en el código, AI-063; nunca aprobada como regla de negocio) y AI-061 ("Limitaciones") la dejó pendiente; `montoNuevo` y el precio promocional ya rechazaban más de dos decimales.
+
+Reproducido con services reales y los schemas Zod de las rutas sobre PostgreSQL 17 (base descartable), con los cronogramas que arma el generador del frontend:
+
+| Escenario | Antes | Causa |
+|---|---|---|
+| Cuota de 33.333,33 (100.000 en 3): pagos de 0,02 y 33.333,31 | pagado 33.333,33, saldo 0,00, pero PAGO_PARCIAL y sin fecha de pago completo; el contexto cuenta 0 pagas y 3 pendientes | `33333.33 − (0.02 + 33333.31)` = 7e-12 > 0 en `registrarPagoEnVenta` |
+| Idem 142,86 (1.000 en 7) con 0,01 + 142,85; 166,65 con 10,01 + 156,64; venta de 0,78 con 0,70 + 0,08 | idem; en la de 0,78 la venta queda PAGO_COMPLETO con la cuota PAGO_PARCIAL | idem |
+| Cuota de 1.000 vencida: pago de 0,03, recargo de 57,15, pago de 1.057,12 | idem | el mismo cálculo después del recargo |
+| Pago de 0,004 / 0,005 / 9.999,995 sobre una cuota de 10.000 | pago registrado por 0,00 (PAGO_PARCIAL con pagado 0); por 0,01 sin bajar el saldo (pagado + saldo = 10.000,01); por 10.000,00 con la cuota PAGO_PARCIAL | la API admitía más de dos decimales: la base redondea el importe y la cuota se calculaba con el valor sin redondear |
+| Recargo de 0,005 | recargo persistido de 0,01 | idem |
+
+Sin defecto (comprobado): pagos de 9.999,98 y 9.999,99 (saldo exacto, completables), 10.000,00 (PAGA), 10.000,01 (409); secuencias de pagos parciales con centavos sobre 10.000; recargos sucesivos con centavos; dos refinanciaciones con seña, pagos y recargos con centavos (Σ pagos + seña + saldo = venta + recargos, exacto, M3 coherente); corrección de monto con centavos; saldo del reemplazo (`roundMoney2` sobre sumas Decimal de la base); reportes frente a la pantalla con los mismos datos (mismo saldo vencido y cantidad de cuotas: los reportes suman los saldos persistidos en Decimal, la pantalla los mismos valores con `roundMoney2`; la única diferencia es de presentación, string con 2 decimales frente a number). Ninguna combinación produjo saldos negativos ni cuotas imposibles de completar.
+
+#### Prompt / intención
+
+Resolver #401 con una solución localizada: reproducir antes de corregir, corregir los defectos técnicos inequívocos y presentar como decisiones los cambios de política (G1 a G3). Aprobadas las tres, cerrar #401 con comparaciones exactas al centavo en backend y frontend, sin tolerancia alternativa, sin excepciones para datos anteriores y sin cambios de esquema. Sin auditoría general, sin refactorizar el módulo financiero, sin tocar los protocolos de bloqueo ni activar T-10.
+
+#### Propuesta generada por IA
+
+- **Aritmética exacta en las reglas de dominio** (`pagoState.rules.ts`): `sumarImportes`, `calcularMontoTotalExigible`, `calcularSaldoPendiente` y `calcularMontoFinanciado` operan en centavos enteros y devuelven el `number` exacto de dos decimales; `igualesImportes` compara al centavo y `montoEsperadoCuotas` da el capital que deben sumar las cuotas según el tipo de financiación. Contratos `number` sin cambios; exactas en todo el rango de `Decimal(12,2)`.
+- **Pago y recargo** (`pago.service.ts`): el pagado, el saldo y el recargo acumulado de la cuota, y los totales del resumen de la respuesta, usan esas operaciones. La regla no cambia: el pago que completa el saldo deja la cuota PAGA; el que no, PAGO_PARCIAL con el saldo exacto; el que lo supera, 409.
+- **Importes de dos decimales** (`pago.validation.ts`): `dineroPositivo` y `dinero` rechazan más de dos decimales (400, "El monto admite hasta dos decimales"). Alcanza a pago, recargo, cuotas, total y anticipo del plan, reemplazo y corrección de monto.
+- **Sin tolerancia (G1):** se eliminan `MONTO_VENTA_RESERVA_TOLERANCIA` y todas las comparaciones con 0,01. Son exactas al centavo: la suma de las cuotas frente al capital esperado (schema Zod; el mensaje indica cuánto sobra o falta), el plan inicial frente a venta − seña (alta y revalidación bajo lock), el monto de la venta frente a la oferta de la reserva, la clasificación del plan heredado en el contexto, y M3 (`igualMonto` con `Decimal.equals`) para plan inicial, correcciones de monto y conservación del saldo entre versiones. El reemplazo ya comparaba el saldo exacto; con la suma de cuotas exacta, el reemplazo desactualizado de AI-061 (saldo 999,99, cuotas por 1.000,00) se rechaza.
+- **M3: capital de las cuotas frente al importe del plan:** nueva causa `CUOTAS_NO_COINCIDEN_CON_PLAN`. Para cada versión, Σ `montoOriginal` de sus cuotas debe ser igual a su importe nominal (`montoEsperadoCuotas`); se compara el capital, no el exigible, así que los recargos (conceptos adicionales) no producen falsos positivos. Se evalúa después de las causas existentes, que conservan su prioridad. El mensaje genérico de revisión la menciona; la pantalla muestra la causa y reconoce el mensaje anterior.
+- **Frontend** (`importes.js`, `planPagoCreate.schema.js`, `PlanCrearForm.jsx`, `cronogramaGenerator.js`): las mismas operaciones en centavos; el schema y el envío comparan exacto (sin `TOLERANCIA_MONTO`) y el mensaje dice cuánto suman las cuotas, cuánto deben sumar y cuánto sobra o falta, en la moneda del plan. El generador conserva el reparto automático con el resto en la última cuota; si el reparto generado no cuadra (G3), no carga el cronograma y distingue el capital que no alcanza para un centavo por cuota del límite del reparto automático. El backend sigue siendo la autoridad. Diseño de la pantalla sin cambios.
+- **`verify.ts` (staging):** usa las mismas operaciones exactas y comprueba además que las cuotas de cada plan sumen su importe.
+- **Sin cambios:** esquema, migraciones, protocolos de bloqueo, índices T-10, reportes, contratos de respuesta (salvo el valor nuevo de `causaRevision`), seeds (ya eran exactos).
+
+#### Inventario de cálculos (resumen)
+
+| Cálculo | Dónde | Antes | Ahora |
+|---|---|---|---|
+| Pagado, saldo y estado de la cuota al pagar | `registrarPagoEnVenta` | `number`, defecto reproducido | exacto en centavos |
+| Recargo acumulado, exigible y saldo | `aplicarRecargoManualEnVenta` | `number`, defecto reproducido | exacto en centavos |
+| Importes de entrada | `pago.validation.ts` | sin escala, defecto reproducido | dos decimales (400) |
+| Σ cuotas frente al esperado | `createPlanPagoSchema`, `planPagoCreate.schema.js`, `PlanCrearForm` | tolerancia 0,01 | exacto |
+| Plan inicial frente a venta − seña | `createPlanPagoInicial` (y bajo lock) | tolerancia 0,01 | exacto |
+| Monto de la venta frente a la oferta | `createVenta` | tolerancia 0,01 | exacto |
+| Coherencia de la base (M3) | `evaluarBaseFinanciacion` | Decimal, tolerancia 0,01 | `Decimal.equals`; nueva causa de cuotas |
+| Clasificación del plan heredado | `armarContextoPagos` | tolerancia 0,01 | exacto |
+| Saldo del reemplazo, revalidación bajo lock | `calcularSaldoPendienteRealPlan` | exacto | sin cambios |
+| Corrección de monto | `corregirMontoVenta` | Decimal | sin cambios |
+| Resumen del contexto, estado de cobro, reportes | `armarContextoPagos`, `calcularEstadoCobroVenta`, `reporte.service.ts` | redondeo de presentación / Decimal | sin cambios (redondeo legítimo) |
+| Distribución de cuotas | `cronogramaGenerator.js` | resto en la última | sin cambios; explicación cuando no hay reparto válido (G3) |
+
+#### Decisiones G1 a G3 (aprobadas)
+
+- **G1 — Tolerancia de un centavo: eliminada.** La tolerancia no era una regla de negocio aprobada: se pensó para el error de representación, pero aceptaba diferencias económicas reales de 0,01 de forma arbitraria (la diferencia de dos `number` de exactamente un centavo da 0,00999… o 0,01000…01 según la magnitud; en una muestra de 0,02 a 100.000, ~45 % se aceptaban). Se adopta la igualdad exacta al centavo antes de operar en producción. En un plan de 1.000: 999,99 se rechaza, 1.000,00 se acepta, 1.000,01 se rechaza, igual a cualquier escala. No se introduce una tolerancia alternativa; el error de representación se elimina comparando centavos enteros.
+- **G2 — Datos históricos: sin excepciones ni corrección automática.** La Federala todavía no opera con datos financieros reales: los existentes son ficticios, así que no hay compatibilidad que preservar. Sin columnas, fechas de corte, versiones de política monetaria ni excepciones para datos anteriores; sin scripts de reparación ni actualizaciones masivas. Una base ficticia con diferencias de un centavo queda en revisión (M3) y se rehace o concilia como cualquier otra. Las consultas de abajo siguen disponibles para detectarlas. Los historiales sin origen ni motivo siguen siendo coherentes si son económicamente consistentes.
+- **G3 — Capitales menores que el redondeo del generador: sin extender el generador.** El reparto automático (cuota base redondeada, resto en la última) falla con capital < n·(n−1)/200 (por ejemplo, 0,10 en 6 cuotas o 1,00 en 120), aunque exista un reparto válido de al menos un centavo por cuota: es un límite del algoritmo, no del capital. La pantalla distingue dos casos: si el capital tiene menos centavos que cuotas, el reparto es imposible y pide menos cuotas; si no, informa que no se pudo generar una distribución automática válida y sugiere menos cuotas o ajustar los importes si el tipo de plan lo permite. Se mantienen las validaciones contra cuotas negativas, nulas o inconsistentes; sin mínimos comerciales nuevos.
+
+#### Datos históricos (#315)
+
+Consultas de solo lectura (5 y 6 adaptadas al criterio exacto: cualquier diferencia distinta de cero). Validadas en la base descartable: 0 filas sobre el seed de staging; una diferencia de un centavo en el plan inicial (dentro de una transacción revertida) aparece en la 4 y la 5.
+
+```sql
+-- 1) Cuotas pagadas por completo que quedaron en PAGO_PARCIAL.
+SELECT c.id, c."planPagoId", c."numeroCuota" FROM "CuotaPlanPago" c
+WHERE c."saldoPendiente" = 0 AND c."montoPagado" >= c."montoTotalExigible" AND c."estadoCuota" <> 'PAGA';
+-- 2) Pagos registrados por 0,00.
+SELECT p.id, p."ventaId", p."cuotaId" FROM "PagoRegistrado" p WHERE p.monto <= 0;
+-- 3) Cuotas con pagado ≠ Σ pagos o saldo ≠ exigible − pagado.
+SELECT c.id FROM "CuotaPlanPago" c LEFT JOIN "PagoRegistrado" p ON p."cuotaId" = c.id GROUP BY c.id
+HAVING c."montoPagado" <> coalesce(sum(p.monto), 0) OR c."saldoPendiente" <> greatest(c."montoTotalExigible" - c."montoPagado", 0);
+-- 4) Planes cuyas cuotas no suman el importe esperado (M3: CUOTAS_NO_COINCIDEN_CON_PLAN).
+SELECT p."ventaId", p.version FROM "PlanPago" p JOIN "CuotaPlanPago" c ON c."planPagoId" = p.id GROUP BY p.id
+HAVING sum(c."montoOriginal") <> CASE WHEN p."tipoFinanciacion" IN ('CUOTAS_FIJAS', 'PERSONALIZADO')
+  THEN p."montoTotalPlanificado" - p."montoAnticipo" ELSE p."montoTotalPlanificado" END;
+-- 5) Plan inicial distinto de venta − seña, sin correcciones de monto (M3: PLAN_INICIAL_NO_COINCIDE).
+SELECT v.id FROM "Venta" v JOIN "PlanPago" p ON p."ventaId" = v.id AND p.version = 1 LEFT JOIN "Reserva" r ON r."ventaId" = v.id
+WHERE NOT EXISTS (SELECT 1 FROM "CorreccionMontoVenta" k WHERE k."ventaId" = v.id)
+  AND p."montoTotalPlanificado" + greatest(coalesce(r.sena, 0), 0) <> v.monto;
+-- 6) Versión (no corrección de monto) que no refinancia exactamente el saldo anterior (M3: REEMPLAZO_NO_CONSERVA_SALDO).
+WITH saldo AS (SELECT p."ventaId", p.version,
+    (SELECT coalesce(sum(c."montoTotalExigible"), 0) FROM "CuotaPlanPago" c WHERE c."planPagoId" = p.id)
+  - (SELECT coalesce(sum(g.monto), 0) FROM "PagoRegistrado" g WHERE g."planPagoId" = p.id) AS saldo FROM "PlanPago" p)
+SELECT n."ventaId", n.version FROM "PlanPago" n JOIN saldo s ON s."ventaId" = n."ventaId" AND s.version = n.version - 1
+WHERE n.version > 1 AND n.origen IS DISTINCT FROM 'CORRECCION_MONTO' AND n."montoTotalPlanificado" <> s.saldo;
+```
+
+#### Validación humana
+
+Aprobadas la implementación y las decisiones G1 a G3, con la aclaración de que no hay datos financieros reales (D3.2B, cierre de #401). Pendiente: revisión del PR.
+
+#### Decisión adoptada
+
+- Pagado, exigible y saldo de la cuota se calculan exactos en centavos; la regla de estado no cambia.
+- Los importes de pagos, recargos y planes admiten hasta dos decimales, como los guarda la base.
+- Toda comparación de importes es exacta al centavo, sin tolerancia, en backend y frontend; el redondeo solo interviene al repartir el capital en cuotas y al presentar.
+- M3 comprueba además que las cuotas de cada versión sumen su importe nominal (sin recargos).
+- Sin cambios de esquema, sin corrección automática de datos y sin excepciones para datos anteriores.
+
+Compatibilidad con D3.2A: versiones, origen y motivo, corrección de monto, reservas consumidas, plan vigente único, atomicidad, locks y recálculo de `estadoCobro` sin cambios. M3 es más estricta (exacta y con la causa nueva), lo que puede pasar a revisión financiaciones ficticias con diferencias de un centavo; no hay datos reales afectados. No se activan las restricciones T-10.
+
+#### Evidencia / archivos relacionados
+
+- `Backend/tests/integration/finanzas.precision.int.test.ts` (25): pagos que completan la cuota con centavos (5 en rojo antes de la aritmética exacta), pagos parciales y excedente (409), recargos con centavos, dos refinanciaciones con seña; igualdad exacta y ±0,01 en plan inicial, cuotas y venta desde reserva a distintas escalas; reemplazo desactualizado por un centavo (409 sin escrituras); corrección de monto con centavos; M3 con diferencias de un centavo (plan inicial, corrección, conservación, cuotas frente al plan) y sin falsos positivos con recargos; historial sin origen ni motivo coherente. Con la tolerancia de 0,01 restaurada en M3 y en el schema, 8 de los 25 fallan.
+- `Backend/tests/unit/domain/pagoState.rules.test.ts`, `Backend/tests/unit/validations/pago.precision.validation.test.ts` (mismos casos que el frontend); mocks de M3 adaptados en `pago.service.test.ts` y `pago.planes.service.test.ts`; mensaje actualizado en `pagos.concurrencia.int.test.ts`.
+- Frontend: `planPagoCreate.schema.test.js`, `cronogramaGenerator.test.js`, `PlanCrearForm.precision.test.jsx`; causa nueva en `VentaPagosPage.test.jsx` y `pagoErrorMapper.test.js`.
+- Backend: `pagoState.rules.ts`, `pago.service.ts`, `pago.shared.ts`, `pago.validation.ts`, `venta.service.ts`, `reservaMontoVenta.utils.ts`, `scripts/staging-seed/verify.ts`, `documents/documentacionApi.yaml`. Frontend: `utils/importes.js`, `lib/validations/planPagoCreate.schema.js`, `components/Pagos/PlanCrearForm.jsx`, `utils/cronogramaGenerator.js`, `pages/VentaPagosPage.jsx`, `utils/pagoErrorMapper.js`. Docs: RN-008.
+- Validación local con Node v22.23.4 (no Node 24, sin CI), PostgreSQL 17.12 descartable en loopback, sin cambios de esquema (no se repitieron pruebas de migración): typecheck de app y tests y build del backend OK; unit 128 suites y 4564/4564 (incluye OpenAPI); integración 19 suites y 387/387; seed de staging aplicado en la base descartable con `verify` sin fallas; frontend 27 archivos y 220/220, build OK, línea base de lint 12/12; `git diff --check` sin observaciones.
+
 
 ## Plantilla para entradas nuevas
 

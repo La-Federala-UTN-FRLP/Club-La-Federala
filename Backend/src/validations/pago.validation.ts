@@ -2,11 +2,23 @@
 import { z } from 'zod';
 import { ventaIdParamsSchema, INT4_MAX } from './params.validation';
 import { idDelBody, numeroDelBody } from './body.validation';
+import { igualesImportes, montoEsperadoCuotas, sumarImportes } from '../domain/pagoState/pagoState.rules';
 
 // Helpers reutilizables (mismo estilo que reserva.validation.ts). Política compartida de
 // body.validation.ts: sin z.coerce.number(), que convertía null, "", false, true y "1e2" en 0, 1 o 100.
-const dineroPositivo = numeroDelBody('El monto debe ser un número').pipe(z.number().positive('El monto debe ser mayor a 0'));
-const dinero = numeroDelBody('El monto debe ser un número').pipe(z.number().min(0, 'El monto no puede ser negativo'));
+//
+// Decimal(12,2) (#401, AI-064): un importe con más de dos decimales se redondeaba al guardarlo, pero
+// la cuota se calculaba con el valor sin redondear. Un pago de 0,004 quedaba registrado por 0,00 y uno
+// de 0,005 por 0,01 sin bajar el saldo. Se rechaza, como ya ocurría con montoNuevo y con el precio
+// promocional. La comparación tolera el error de representación (0,1 + 0,2), no un tercer decimal.
+const hastaDosDecimales = (v: number) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6;
+const MENSAJE_DOS_DECIMALES = 'El monto admite hasta dos decimales';
+const dineroPositivo = numeroDelBody('El monto debe ser un número')
+  .pipe(z.number().positive('El monto debe ser mayor a 0'))
+  .refine(hastaDosDecimales, MENSAJE_DOS_DECIMALES);
+const dinero = numeroDelBody('El monto debe ser un número')
+  .pipe(z.number().min(0, 'El monto no puede ser negativo'))
+  .refine(hastaDosDecimales, MENSAJE_DOS_DECIMALES);
 
 const isoDate = z
   .union([
@@ -118,24 +130,17 @@ export const createPlanPagoSchema = planPagoCuotasBaseSchema
     path: ['montoAnticipo'],
   })
   .superRefine((data, ctx) => {
-    const TOLERANCIA = 0.01;
-    const getMontoEsperado = (d: typeof data) => {
-      const total = d.montoTotalPlanificado;
-      const anticipo = d.montoAnticipo ?? 0;
-      switch (d.tipoFinanciacion) {
-        case 'CONTADO': return total;
-        case 'PERSONALIZADO': return anticipo > 0 ? total - anticipo : total;
-        case 'CUOTAS_FIJAS': return total - anticipo;
-        case 'ANTICIPO_CUOTAS': return total;
-        default: return total;
-      }
-    };
-    const montoEsperado = getMontoEsperado(data);
-    const sumaCuotas = data.cuotas.reduce((acc, c) => acc + Number(c.montoOriginal), 0);
-    if (Math.abs(sumaCuotas - montoEsperado) > TOLERANCIA) {
+    // #401 (AI-064): igualdad exacta en centavos, sin tolerancia. Un centavo de más o de menos cambia la
+    // deuda; la tolerancia anterior (0,01 sobre `number`) aceptaba esa diferencia según la magnitud.
+    const montoEsperado = montoEsperadoCuotas(data.tipoFinanciacion, data.montoTotalPlanificado, data.montoAnticipo ?? 0);
+    const sumaCuotas = sumarImportes(...data.cuotas.map((c) => c.montoOriginal));
+    if (!igualesImportes(sumaCuotas, montoEsperado)) {
+      const diferencia = sumarImportes(sumaCuotas, -montoEsperado);
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: `La suma de las cuotas (${sumaCuotas.toFixed(2)}) no coincide con el monto esperado (${montoEsperado.toFixed(2)})`,
+        message:
+          `La suma de las cuotas (${sumaCuotas.toFixed(2)}) no coincide con el monto esperado (${montoEsperado.toFixed(2)}): ` +
+          `${diferencia > 0 ? 'sobran' : 'faltan'} ${Math.abs(diferencia).toFixed(2)}`,
         path: ['cuotas'],
       });
     }
@@ -181,10 +186,9 @@ export const reemplazarPlanPagoSchema = planPagoCuotasBaseSchema.safeExtend({
  */
 export const corregirMontoVentaSchema = planPagoCuotasBaseSchema.safeExtend({
   montoEsperado: dineroPositivo,
-  // Decimal(12,2): un monto con más de dos decimales se redondearía al guardarlo; se rechaza.
+  // Decimal(12,2): hasta dos decimales (dineroPositivo) y dentro del rango de la columna.
   montoNuevo: dineroPositivo
-    .pipe(z.number().max(9_999_999_999.99, 'El monto es demasiado grande'))
-    .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'El monto admite hasta dos decimales'),
+    .pipe(z.number().max(9_999_999_999.99, 'El monto es demasiado grande')),
   planVigenteEsperadoId: idDelBody('del plan vigente que se corrige'),
   motivo: motivoSchema,
 });

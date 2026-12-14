@@ -7,7 +7,9 @@ import {
   calcularSaldoPendiente,
   determinarEstadoCuota,
   estaCuotaVencida,
+  igualesImportes,
   obtenerPrimeraCuotaPendiente,
+  sumarImportes,
 } from '../domain/pagoState/pagoState.rules';
 import {
   PLAN_INCLUDE,
@@ -24,7 +26,6 @@ import {
   planVigenteUnico,
 } from './pago.shared';
 import { motivoNoCorregibleMonto } from './pagoCorreccionMonto.service';
-import { MONTO_VENTA_RESERVA_TOLERANCIA } from '../domain/reserva/reservaMontoVenta.utils';
 import { bloquearVenta } from './ventaLock';
 import { calcularSaldoPendienteRealPlan } from './pagoPlanReemplazo.service';
 
@@ -215,15 +216,14 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
     saldoPendienteTotal = null;
   } else if (planVigente) {
     const planTotal = toNum(planVigente.montoTotalPlanificado);
-    const cierraNetoConSeña =
-      Math.abs(planTotal + montoSena - montoVentaNum) <= MONTO_VENTA_RESERVA_TOLERANCIA;
+    const cierraNetoConSeña = igualesImportes(sumarImportes(planTotal, montoSena), montoVentaNum);
     // Solo un plan inicial (versión 1) pudo armarse sobre el monto bruto: un reemplazo refinancia el
     // saldo real del plan anterior y nunca incluye la seña, aunque su total coincida con el monto de la
     // venta (por ejemplo, por recargos). Ver AI-063.
     const planLegacyBrutoConSeña =
       planVigente.version === 1 &&
       montoSena > 0 &&
-      Math.abs(planTotal - montoVentaNum) <= MONTO_VENTA_RESERVA_TOLERANCIA;
+      igualesImportes(planTotal, montoVentaNum);
     if (cierraNetoConSeña) {
       // Plan armado sobre venta − seña (I8 2B) o sin seña: el cronograma ya no incluye la seña.
       saldoPendienteTotal = roundMoney2(sumSaldoCuotasPlanVigente);
@@ -471,7 +471,7 @@ export async function createPlanPagoInicial(
   const montoSena =
     rc?.sena != null && toNum(rc.sena) > 0 ? roundMoney2(toNum(rc.sena)) : 0;
 
-  if (montoSena > montoVenta + MONTO_VENTA_RESERVA_TOLERANCIA) {
+  if (montoSena > montoVenta) {
     const error = new Error(
       'La seña de la reserva no puede superar el monto de la venta'
     ) as Error & { statusCode?: number };
@@ -479,8 +479,9 @@ export async function createPlanPagoInicial(
     throw error;
   }
 
-  const saldoAPlanificar = roundMoney2(montoVenta - montoSena);
-  if (Math.abs(payload.montoTotalPlanificado - saldoAPlanificar) > MONTO_VENTA_RESERVA_TOLERANCIA) {
+  // #401 (AI-064): el capital del plan inicial es exactamente venta − seña, sin tolerancia.
+  const saldoAPlanificar = sumarImportes(montoVenta, -montoSena);
+  if (!igualesImportes(payload.montoTotalPlanificado, saldoAPlanificar)) {
     const error = new Error(
       montoSena > 0
         ? `El monto total del plan debe coincidir con el saldo a planificar (${saldoAPlanificar.toFixed(2)} = venta − seña)`
@@ -541,7 +542,7 @@ export async function createPlanPagoInicial(
     const reservaVigente = await tx.reserva.findUnique({ where: { ventaId }, select: { sena: true } });
     const senaVigente =
       reservaVigente?.sena != null && toNum(reservaVigente.sena) > 0 ? roundMoney2(toNum(reservaVigente.sena)) : 0;
-    if (roundMoney2(toNum(ventaBloqueada.monto) - senaVigente) !== saldoAPlanificar) {
+    if (!igualesImportes(sumarImportes(toNum(ventaBloqueada.monto), -senaVigente), saldoAPlanificar)) {
       const error = new Error(MENSAJE_MONTO_VENTA_CAMBIO) as any;
       error.statusCode = 409;
       throw error;
@@ -793,10 +794,10 @@ export async function registrarPagoEnVenta(
       },
     });
 
-    const montoPagadoActual = toNum(cuotaBloqueada.montoPagado);
-    const montoTotalExigible = toNum(cuotaBloqueada.montoTotalExigible);
-    const nuevoMontoPagado = montoPagadoActual + payload.monto;
-    const nuevoSaldoPendiente = Math.max(0, montoTotalExigible - nuevoMontoPagado);
+    // #401: pagado y saldo en aritmética exacta de importes; con `number` directo, un pago que completa
+    // la cuota podía dejar un saldo de 1e-12 y la cuota en PAGO_PARCIAL con saldo persistido 0,00.
+    const nuevoMontoPagado = sumarImportes(toNum(cuotaBloqueada.montoPagado), payload.monto);
+    const nuevoSaldoPendiente = calcularSaldoPendiente(toNum(cuotaBloqueada.montoTotalExigible), nuevoMontoPagado);
     const nuevoEstadoCuota = determinarEstadoCuota(nuevoMontoPagado, nuevoSaldoPendiente);
     const fechaPagoCompleto = nuevoSaldoPendiente <= 0 ? new Date(payload.fechaPago) : null;
 
@@ -824,10 +825,9 @@ export async function registrarPagoEnVenta(
     const ahora = new Date();
 
     for (const c of cuotasActualizadas) {
-      const pagado = toNum(c.montoPagado);
       const saldo = toNum(c.saldoPendiente);
-      montoTotalPagado += pagado;
-      saldoPendienteTotal += saldo;
+      montoTotalPagado = sumarImportes(montoTotalPagado, toNum(c.montoPagado));
+      saldoPendienteTotal = sumarImportes(saldoPendienteTotal, saldo);
 
       if (c.estadoCuota === 'PAGA') {
         cuotasPagas++;
@@ -977,7 +977,7 @@ export async function aplicarRecargoManualEnVenta(
     const montoOriginal = toNum(cuotaBloqueada.montoOriginal);
     const montoPagado = toNum(cuotaBloqueada.montoPagado);
     const recargoPrevio = toNum(cuotaBloqueada.montoRecargoManual);
-    const nuevoMontoRecargoManual = recargoPrevio + payload.montoRecargo;
+    const nuevoMontoRecargoManual = sumarImportes(recargoPrevio, payload.montoRecargo);
     const montoTotalExigible = calcularMontoTotalExigible(montoOriginal, nuevoMontoRecargoManual);
     const nuevoSaldoPendiente = calcularSaldoPendiente(montoTotalExigible, montoPagado);
     const nuevoEstadoCuota = determinarEstadoCuota(montoPagado, nuevoSaldoPendiente);
@@ -1004,7 +1004,7 @@ export async function aplicarRecargoManualEnVenta(
     const ref = new Date();
 
     for (const c of cuotasActualizadas) {
-      saldoPendienteTotal += toNum(c.saldoPendiente);
+      saldoPendienteTotal = sumarImportes(saldoPendienteTotal, toNum(c.saldoPendiente));
     }
 
     let cuotasPagas = 0;
