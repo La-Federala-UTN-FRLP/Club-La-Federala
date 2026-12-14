@@ -87,12 +87,14 @@ describe("#400 / R-14 — corrección y reemplazo de planes", () => {
 
 // AI-063 (M3): el mismo rechazo del servidor se explica igual en las cuatro operaciones bloqueadas.
 describe("AI-063 — financiación en revisión, origen y corrección de monto", () => {
-  const REVISION = "La financiación de esta venta requiere revisión: su historial de planes de pago no permite determinar con seguridad la deuda (los planes no coinciden con el monto de la venta menos la seña, con las correcciones de monto registradas o con el saldo refinanciado de la versión anterior, falta una versión o hay más de un plan vigente). No se hicieron cambios.";
+  const REVISION = "La financiación de esta venta requiere revisión: su historial de planes de pago no permite determinar con seguridad la deuda (los planes no coinciden con el monto de la venta menos la seña, con las correcciones de monto registradas o con el saldo refinanciado de la versión anterior, las cuotas de un plan no suman su importe, falta una versión o hay más de un plan vigente). No se hicieron cambios.";
   const REVISION_ANTERIOR =
     "La financiación de esta venta requiere revisión: sus planes de pago no coinciden con el monto de la venta menos la seña de la reserva, con sus correcciones de monto registradas o con el saldo refinanciado de la versión anterior, así que no se puede determinar con seguridad la deuda. No se hicieron cambios.";
 
   it("reconoce también el mensaje del backend anterior (ventana de despliegue)", () => {
     expect(mapRegistrarPagoError(conflicto(REVISION_ANTERIOR)).generalMessage).toBe(MENSAJE_FINANCIACION_REVISION_UI);
+    // #401: mensaje previo a la causa CUOTAS_NO_COINCIDEN_CON_PLAN.
+    expect(mapRegistrarPagoError(conflicto(REVISION.replace("las cuotas de un plan no suman su importe, ", ""))).generalMessage).toBe(MENSAJE_FINANCIACION_REVISION_UI);
   });
 
   it.each([

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { TIPOS_FINANCIACION, MONEDAS, TIPOS_CUOTA } from "../constants/pagos";
+import { igualesImportes, sumarImportes, tieneHastaDosDecimales } from "../../utils/importes";
+import { fmtMonto } from "../../utils/pagoUtils";
 
 /** Helper para preprocesar números: convierte "" o NaN a undefined */
 const preprocessNumber = (val) => {
@@ -15,25 +17,34 @@ const validateDateString = (val) => {
   return Number.isNaN(date.getTime()) ? undefined : val;
 };
 
-/** Tolerancia de redondeo para comparar montos (centavos) */
-const TOLERANCIA_MONTO = 0.01;
+const MENSAJE_DOS_DECIMALES = "El monto admite hasta dos decimales";
 
-/** Monto esperado que debe sumar el cronograma según tipo de financiación */
-function getMontoEsperadoParaCronograma(data) {
+/**
+ * Monto esperado que debe sumar el cronograma según tipo de financiación (misma regla que
+ * `montoEsperadoCuotas` del backend). Exacto en centavos.
+ */
+export function getMontoEsperadoParaCronograma(data) {
   const total = data.montoTotalPlanificado ?? 0;
   const anticipo = data.montoAnticipo ?? 0;
   switch (data.tipoFinanciacion) {
-    case "CONTADO":
-      return total;
     case "PERSONALIZADO":
-      return anticipo > 0 ? total - anticipo : total;
     case "CUOTAS_FIJAS":
-      return total - anticipo;
-    case "ANTICIPO_CUOTAS":
-      return total; // tabla incluye cuota anticipo
-    default:
+      return sumarImportes(total, -anticipo);
+    default: // CONTADO y ANTICIPO_CUOTAS (la tabla incluye la cuota anticipo)
       return total;
   }
+}
+
+/**
+ * Mensaje cuando las cuotas no suman el capital (#401): sin tolerancia, con la diferencia explícita
+ * para que el operador sepa cuánto ajustar.
+ */
+export function mensajeSumaCuotas(sumaCuotas, montoEsperado, moneda) {
+  const diferencia = sumarImportes(sumaCuotas, -montoEsperado);
+  return (
+    `Las cuotas suman ${fmtMonto(sumaCuotas, moneda)} y deben sumar ${fmtMonto(montoEsperado, moneda)}: ` +
+    `${diferencia > 0 ? "sobran" : "faltan"} ${fmtMonto(Math.abs(diferencia), moneda)}. Ajustá el importe de alguna cuota.`
+  );
 }
 
 const cuotaFormSchema = z.object({
@@ -77,7 +88,9 @@ const cuotaFormSchema = z.object({
     .preprocess(
       preprocessNumber,
       z.union([
-        z.number({ invalid_type_error: "Debe ser un número válido" }).positive("Monto debe ser mayor a 0"),
+        z.number({ invalid_type_error: "Debe ser un número válido" })
+          .positive("Monto debe ser mayor a 0")
+          .refine(tieneHastaDosDecimales, MENSAJE_DOS_DECIMALES),
         z.undefined(),
       ])
     )
@@ -126,7 +139,9 @@ export const planPagoCreateSchema = z
       .preprocess(
         preprocessNumber,
         z.union([
-          z.number({ invalid_type_error: "Debe ser un número válido" }).positive("El monto debe ser mayor a 0"),
+          z.number({ invalid_type_error: "Debe ser un número válido" })
+            .positive("El monto debe ser mayor a 0")
+            .refine(tieneHastaDosDecimales, MENSAJE_DOS_DECIMALES),
           z.undefined(),
         ])
       )
@@ -154,7 +169,9 @@ export const planPagoCreateSchema = z
       .preprocess(
         preprocessNumber,
         z.union([
-          z.number({ invalid_type_error: "Debe ser un número válido" }).min(0, "El anticipo debe ser mayor o igual a 0"),
+          z.number({ invalid_type_error: "Debe ser un número válido" })
+            .min(0, "El anticipo debe ser mayor o igual a 0")
+            .refine(tieneHastaDosDecimales, MENSAJE_DOS_DECIMALES),
           z.undefined(),
         ])
       )
@@ -238,13 +255,13 @@ export const planPagoCreateSchema = z
     }
   })
   .superRefine((data, ctx) => {
+    // #401 (AI-064): igualdad exacta al centavo, como el servidor. Sin tolerancia.
     const montoEsperado = getMontoEsperadoParaCronograma(data);
-    const sumaCuotas = data.cuotas.reduce((acc, c) => acc + (Number(c.montoOriginal) || 0), 0);
-    const diff = Math.abs(sumaCuotas - montoEsperado);
-    if (diff > TOLERANCIA_MONTO) {
+    const sumaCuotas = sumarImportes(...data.cuotas.map((c) => Number(c.montoOriginal) || 0));
+    if (!igualesImportes(sumaCuotas, montoEsperado)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: `La suma de las cuotas (${sumaCuotas.toFixed(2)}) no coincide con el monto esperado (${montoEsperado.toFixed(2)})`,
+        message: mensajeSumaCuotas(sumaCuotas, montoEsperado, data.moneda),
         path: ["cuotas"],
       });
     }

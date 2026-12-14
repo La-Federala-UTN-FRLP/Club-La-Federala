@@ -133,4 +133,19 @@ export function generateCuotasAnticipo(montoAnticipo, cantidadCuotas, montoFinan
   return cuotas;
 }
 
+/**
+ * El reparto es válido si cada cuota tiene al menos un centavo y las cuotas suman exactamente el monto
+ * (#401). Con un capital menor que el redondeo acumulado (por ejemplo, 0,10 en 6 cuotas) la última
+ * cuota quedaría en 0 o negativa y el generador no puede cuadrar; el formulario lo explica.
+ * @param {(string|number)[]} montos
+ * @param {number} montoEsperado
+ */
+export function cronogramaCuadra(montos, montoEsperado) {
+  const centavos = montos.map((m) => Math.round(Number(m) * 100));
+  return (
+    centavos.every((c) => c >= 1) &&
+    centavos.reduce((a, c) => a + c, 0) === Math.round(Number(montoEsperado) * 100)
+  );
+}
+
 export { CADENCIA_MESES };
