@@ -108,6 +108,7 @@ beforeEach(() => {
     db.archivos.create.mockImplementation(async ({ data }: any) => ({ id: 500, createdAt: new Date(), updatedAt: new Date(), estadoOperativo: 'OPERATIVO', ...data }));
 
     ventaInmobiliariaId = INMO_PROPIA;
+    db.lote.findUnique.mockResolvedValue({ id: LOTE, estado: 'DISPONIBLE' });
     db.venta.findUnique.mockImplementation(async () => ({ loteId: LOTE, inmobiliariaId: ventaInmobiliariaId }));
     db.venta.findMany.mockImplementation(async () => [{ id: VENTA, inmobiliariaId: ventaInmobiliariaId }]);
 

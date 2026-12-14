@@ -53,20 +53,10 @@ const toApi = (form = {}) => {
   return payload;
 };
 
-// ---------- Utilitarios ----------
-function qs(params = {}) {
-  const s = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null && v !== "") s.set(k, String(v));
-  }
-  const str = s.toString();
-  return str ? `?${str}` : "";
-}
-
-
 /* ------------------------------- API --------------------------------- */
-async function apiGetAll(params = {}) {
-  const res = await http(`${PRIMARY}${qs(params)}`, { method: "GET" });
+async function apiGetAll({ estadoOperativo } = {}) {
+  const query = estadoOperativo ? `?${new URLSearchParams({ estadoOperativo })}` : "";
+  const res = await http(`${PRIMARY}${query}`, { method: "GET" });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data?.message || "Error al cargar inmobiliarias");
 
@@ -94,7 +84,11 @@ async function apiGetAll(params = {}) {
 
   const mapped = finalArray.map((row) => fromApi(row));
 
-  const meta = data?.meta ?? { total: arr.length, page: Number(params.page || 1), pageSize: Number(params.pageSize || arr.length) };
+  const meta = data?.meta ?? {
+    total: data?.data?.total ?? mapped.length,
+    page: 1,
+    pageSize: mapped.length,
+  };
   return { data: mapped, meta };
 }
 

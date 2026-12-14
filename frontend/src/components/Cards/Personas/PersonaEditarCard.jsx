@@ -85,7 +85,7 @@ export default function PersonaEditarCard({
   useEffect(() => {
     if (open && isAdminOrGestor) {
       setLoadingInmobiliarias(true);
-      getAllInmobiliarias({ estado: "OPERATIVO" })
+      getAllInmobiliarias({ estadoOperativo: "OPERATIVO" })
         .then((res) => {
           const inmobiliariasList = (res.data || []).map((inm) => ({
             value: inm.id,

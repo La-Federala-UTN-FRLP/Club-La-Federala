@@ -30,7 +30,7 @@ describe('GET /api/inmobiliarias — query', () => {
         expect(getAllInmobiliariasMock).toHaveBeenCalledWith({});
     });
 
-    test('parámetros que el listado no soporta se ignoran (los envía el frontend actual)', async () => {
+    test('parámetros fuera del contrato se ignoran', async () => {
         const res = await request(app)
             .get('/api/inmobiliarias?estado=OPERATIVO&pageSize=1000')
             .set(authHeader('ADMINISTRADOR'));

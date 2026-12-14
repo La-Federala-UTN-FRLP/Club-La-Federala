@@ -213,32 +213,26 @@ describe('getAllInmobiliarias', () => {
         );
     });
 
-    test('total proviene de count() sin el filtro de listado (contrato actual)', async () => {
-        prismaMock.inmobiliaria.findMany.mockResolvedValue([buildPrismaInmobiliaria()]);
+    test.each([
+        [undefined, 'OPERATIVO', 2],
+        ['OPERATIVO', 'OPERATIVO', 2],
+        ['ELIMINADO', 'ELIMINADO', 1],
+        ['ELIMINADO', 'ELIMINADO', 0],
+    ] as const)('estado solicitado %s, estado aplicado %s, total %d', async (filtro, estado, total) => {
+        prismaMock.inmobiliaria.findMany.mockResolvedValue(
+            Array.from({ length: total }, (_, i) => buildPrismaInmobiliaria({ id: i + 1, estadoOperativo: estado })),
+        );
         prismaMock.inmobiliaria.count.mockResolvedValue(11);
         stubListMetricGroupBys({});
 
-        const result = await getAllInmobiliarias();
+        const result = await getAllInmobiliarias(filtro ? { estadoOperativo: filtro } : undefined);
 
-        expect(result.inmobiliarias).toHaveLength(1);
-        expect(result.total).toBe(11);
-        expect(prismaMock.inmobiliaria.count).toHaveBeenCalledWith();
-    });
-
-    test('respeta filtro explícito de estadoOperativo', async () => {
-        prismaMock.inmobiliaria.findMany.mockResolvedValue([
-            buildPrismaInmobiliaria({ estadoOperativo: 'ELIMINADO' }),
-        ]);
-        prismaMock.inmobiliaria.count.mockResolvedValue(1);
-        stubListMetricGroupBys({});
-
-        await getAllInmobiliarias({ estadoOperativo: 'ELIMINADO' });
-
-        expect(prismaMock.inmobiliaria.findMany).toHaveBeenCalledWith(
-            expect.objectContaining({
-                where: { estadoOperativo: 'ELIMINADO' },
-            }),
-        );
+        expect(prismaMock.inmobiliaria.findMany).toHaveBeenCalledWith({
+            where: { estadoOperativo: estado },
+            orderBy: { id: 'asc' },
+        });
+        expect(result.total).toBe(total);
+        expect(result.inmobiliarias.map((inmobiliaria) => inmobiliaria.estado)).toEqual(Array(total).fill(estado));
     });
 });
 

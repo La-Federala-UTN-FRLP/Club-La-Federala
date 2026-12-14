@@ -79,6 +79,7 @@ export default function TablaBase({
       ? 1
       : Math.max(1, Math.ceil(total / Number(normalizedPageSize)));
   useEffect(() => setPage(1), [normalizedPageSize]);
+  useEffect(() => setPage((current) => Math.min(current, pageCount)), [pageCount]);
 
   const pageItems = useMemo(() => {
     if (normalizedPageSize === 'Todos') return rowsNorm;

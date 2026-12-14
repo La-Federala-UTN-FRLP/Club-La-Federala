@@ -25,8 +25,10 @@ Cada entrada sigue en la API porque un consumidor actual la usa o porque cambiar
 | Decimal | Entidades sin DTO (lotes, reservas, ofertas, promociones, ventas, plan recién creado) serializan los montos como string; pagos, reemplazo de plan y comisión, como number (D6). | Normalizar requiere DTOs en todas las respuestas. | Post-Cloud (DTO de Decimal). |
 | Enums de request vs response | Lotes reciben etiquetas (`Disponible`, `Lote Venta`, `En Promoción`) y devuelven el enum de Prisma (`DISPONIBLE`, `LOTE_VENTA`, …). | El frontend envía etiquetas y lee enums. | Post-Cloud (normalización de enums). |
 | Respuestas de Files | Las respuestas exitosas no llevan `success`; los listados son arrays sin envoltorio. Los errores sí usan el contrato D4. | Contrato vigente del frontend de archivos. | Próxima versión breaking. |
-| `total` de inmobiliarias | `total` cuenta todas las inmobiliarias, sin el filtro de `estadoOperativo`; en otros listados `total` es la cantidad devuelta. | Lo fija un test de contrato y está documentado así en la OpenAPI. | Próxima versión breaking. |
 | `Archivo.url` | Los archivos exponen `url` (path de storage, no una URL pública firmada). | La UI lo usa para detectar archivos con contenido (`LoteVerCard`, `LoteImageUploader`, `archivos.js`); no es un dato sensible. | Post-Cloud (minimizar o reemplazar por un flag). |
+
+La corrección de [#413](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/issues/413) hace que
+`total` de inmobiliarias cuente las filas del mismo estado que devuelve el listado.
 
 ## Borrado de lotes
 
@@ -84,7 +86,6 @@ Mejoras de software, fuera del freeze y separadas de la infraestructura:
 - Minimización de `Archivo.url`.
 - Code splitting y tamaño del bundle del frontend.
 - Lint masivo.
-- Código muerto del frontend: `SidePanel`, `RoleSwitcher` (no se importa en ningún lado; con él muere `VITE_AUTH_USE_MOCK`, que todavía figura en `docker-compose.yml`).
 - Logs de requests con la plantilla de la ruta en lugar del path (los path params pueden contener PII).
 - Paginación real en los listados.
 

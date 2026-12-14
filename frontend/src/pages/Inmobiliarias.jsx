@@ -10,7 +10,6 @@ import TablaInmobiliarias from "../components/Table/TablaInmobiliarias/TablaInmo
 import {
   getAllInmobiliarias,
   getInmobiliariaById,
-  updateInmobiliaria,
   deleteInmobiliaria,
   reactivateInmobiliaria
 } from "../lib/api/inmobiliarias";
@@ -28,7 +27,7 @@ import { useSearchParams } from "react-router-dom";
 
 export default function Inmobiliarias() {
   const { user } = useAuth();
-  const { success, error } = useToast();
+  const { error } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const crearParam = searchParams.get('crear') === 'true';
 
@@ -49,6 +48,8 @@ export default function Inmobiliarias() {
     }
     setParams((prev) => ({ ...prev, ...patch }));
   }, []);
+
+  const filterBarValue = useMemo(() => ({ ...params, q: searchText }), [params, searchText]);
 
   // Dataset base: obtenemos las inmobiliarias desde la API
   // El backend filtra por estadoOperativo; sin parámetro devuelve solo OPERATIVO.
@@ -116,7 +117,6 @@ export default function Inmobiliarias() {
   const [openEliminar, setOpenEliminar] = useState(false);
   const [openReactivar, setOpenReactivar] = useState(false);
   const [openCrear, setOpenCrear] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [reactivating, setReactivating] = useState(false);
   const [lastAction, setLastAction] = useState(null); // 'deactivate' o 'reactivate'
@@ -271,13 +271,12 @@ export default function Inmobiliarias() {
         userRole={user?.role}
         onParamsChange={handleParamsChange}
         onSearchChange={handleSearchChange}
-        value={params} // Pasar params para sincronizar el estado del filtro
+        value={filterBarValue}
       />
 
       {/* Tabla de inmobiliarias */}
       <TablaInmobiliarias
         data={inmobiliarias}
-        loading={loading}
         onAgregarInmobiliaria={canCreate ? handleAgregarInmobiliaria : undefined}
         onEditarInmobiliaria={canEdit ? handleEditarInmobiliaria : undefined}
         onEliminarInmobiliaria={canDelete ? handleEliminarInmobiliaria : undefined}

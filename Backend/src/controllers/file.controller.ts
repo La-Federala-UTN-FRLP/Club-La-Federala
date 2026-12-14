@@ -104,14 +104,6 @@ export class fileController {
             }
         }
 
-        if (ventaId !== undefined) {
-            try {
-                await ensureVentaPerteneceALote(ventaId, idLoteAsociado);
-            } catch (err) {
-                return sendFileError(res, err, "Error al subir archivo");
-            }
-        }
-
         try {
             validateUploadFile(file);
         } catch (err: any) {
@@ -121,6 +113,11 @@ export class fileController {
         const { originalname, buffer } = file;
         let objectPath: string | undefined;
         try {
+            await FileService.ensureLoteForUpload(idLoteAsociado);
+            if (ventaId !== undefined) {
+                await ensureVentaPerteneceALote(ventaId, idLoteAsociado);
+            }
+
             const uploaded = await FileService.uploadObject(buffer, {
                 idLoteAsociado,
                 tipo,
