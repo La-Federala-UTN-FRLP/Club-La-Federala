@@ -5103,7 +5103,31 @@ Referencias: AI-039 (servicio aiSummary sobre Vertex AI), AI-046 (endpoint, arma
 - `Backend/tests/unit/routes/reportes.resumen.routes.test.ts` — entrada enviada al modelo y respuesta del endpoint de punta a punta.
 - `Backend/documents/documentacionApi.yaml` — descripción y `example` de `POST /reportes/resumen`.
 
-### AI-066 — Vencimientos con el día de Buenos Aires y monto de la venta en la moneda de su plan (#348, #355)
+## Plantilla para entradas nuevas
+
+Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.
+
+```markdown
+### AI-XXX — Título breve
+
+**Fecha:** YYYY-MM-DD
+**Área:**
+**Herramientas:**
+
+#### Problema
+
+#### Prompt / intención
+
+#### Propuesta generada por IA
+
+#### Validación humana
+
+#### Decisión adoptada
+
+#### Evidencia / archivos relacionados
+```
+
+### AI-067 — Vencimientos con el día de Buenos Aires y monto de la venta en la moneda de su plan (#348, #355)
 
 **Fecha:** 2026-12-14
 **Área:** Backend / Pagos, reportes y ventas; Frontend / Pagos y ventas
@@ -5171,7 +5195,7 @@ No verificado:
 
 - Recorrido manual en el navegador.
 
-Integración con `main` (a652f0e: #435/AI-064 precisión monetaria, #438/AI-065 resumen de IA, #440 auditoría de infraestructura, #439 errores de ventas y UX): la rama avanzó por fast-forward desde 2f04ebb y esta entrega se reaplicó encima sin conflictos ni marcadores. No se toca la aritmética de importes, M3 (`CUOTAS_NO_COINCIDEN_CON_PLAN`), `mapNumeroDuplicado` ni el resumen de IA. Archivos compartidos: `pagoState.rules.ts` (las funciones de #435 quedan intactas; esta entrega agrega un import y cambia solo `estaCuotaVencida`), `pagoState.rules.test.ts` (casos nuevos al final), `venta.service.ts` (`moneda` en el `include` del plan vigente, junto a la traducción de P2002 de #439), `VentaPagosPage.jsx` (solo el formato del vencimiento), `documentacionApi.yaml` (schema `Venta`), `reglas-negocio.md` (bullets al final de RN-008) y este archivo. Después de integrar: `npm run typecheck` OK; 30 suites unitarias dirigidas (precisión, vencimientos, pagos, ventas y número duplicado, reportes, resumen de IA, OpenAPI) con 864 tests OK; 8 suites de integración en PostgreSQL 17 (precisión, vencimientos, monedas, M3, coherencia, concurrencia de pagos, reportes) con 96 tests OK; frontend, 21 archivos dirigidos y 147 tests OK, lint sin errores nuevos. Esta entrada es AI-066: AI-064 y AI-065 ya estaban en `main`.
+Integración con `main` (a652f0e: #435/AI-064 precisión monetaria, #438/AI-065 resumen de IA, #440 auditoría de infraestructura, #439 errores de ventas y UX): la rama avanzó por fast-forward desde 2f04ebb y esta entrega se reaplicó encima sin conflictos ni marcadores. No se toca la aritmética de importes, M3 (`CUOTAS_NO_COINCIDEN_CON_PLAN`), `mapNumeroDuplicado` ni el resumen de IA. Archivos compartidos: `pagoState.rules.ts` (las funciones de #435 quedan intactas; esta entrega agrega un import y cambia solo `estaCuotaVencida`), `pagoState.rules.test.ts` (casos nuevos al final), `venta.service.ts` (`moneda` en el `include` del plan vigente, junto a la traducción de P2002 de #439), `VentaPagosPage.jsx` (solo el formato del vencimiento), `documentacionApi.yaml` (schema `Venta`), `reglas-negocio.md` (bullets al final de RN-008) y este archivo. Después de integrar: `npm run typecheck` OK; 30 suites unitarias dirigidas (precisión, vencimientos, pagos, ventas y número duplicado, reportes, resumen de IA, OpenAPI) con 864 tests OK; 8 suites de integración en PostgreSQL 17 (precisión, vencimientos, monedas, M3, coherencia, concurrencia de pagos, reportes) con 96 tests OK; frontend, 21 archivos dirigidos y 147 tests OK, lint sin errores nuevos. Esta entrada es AI-067: AI-064 y AI-065 ya estaban en `main`, y AI-066 lo usa el PR #441 (correcciones menores de #413), abierto al cerrar esta entrega.
 
 Archivos:
 
@@ -5190,26 +5214,63 @@ Archivos:
 - `docs/domain/reglas-negocio.md` (RN-008)
 - Issues #348 y #355 · CCLF-37 (V4), CCLF-54 (AI-020), CCLF-55 (AI-025)
 
-## Plantilla para entradas nuevas
+#### Fase B — Modelo comercial de monedas (aprobado)
 
-Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.
+Integrado sobre `a652f0e` (fase A aprobada). Las decisiones funcionales B1 a B8 las aprobó la persona responsable; esta fase resuelve los pendientes 1 a 6 de arriba.
 
-```markdown
-### AI-XXX — Título breve
+**Modelo.**
 
-**Fecha:** YYYY-MM-DD
-**Área:**
-**Herramientas:**
+- `Reserva.moneda` y `Venta.moneda` (enum `Moneda` existente, `NOT NULL DEFAULT 'USD'`). `Venta.moneda` es la fuente autoritativa: el reporte de ventas, el resumen de IA, la ficha, el listado y la edición la leen; `MONEDA_VENTA_SIN_PLAN` se elimina. Lotes y promociones siguen en USD.
+- Reserva: oferta inicial, contraofertas y seña en su moneda. Venta directa: ARS o USD, USD por defecto. Venta desde la reserva: hereda su moneda (otra moneda es 400), y el consumo de la reserva se condiciona también a la moneda y a las ofertas leídas.
+- Plan: hereda `Venta.moneda`. `moneda` deja de ser obligatoria en el alta del plan; si llega distinta, 409. Reemplazo y corrección de monto ya copiaban la moneda del plan, que ahora coincide con la venta.
+- M3: `evaluarBaseFinanciacion` y `assertFinanciacionSinRevision` reciben la moneda de la venta (que `bloquearVenta` ya devuelve) y agregan la causa `MONEDA_PLAN_NO_COINCIDE_CON_VENTA`. Bloquea pagos y recargos igual que las demás causas.
 
-#### Problema
+**Rectificaciones (antes de compromisos).**
 
-#### Prompt / intención
+- Venta: solo directa, sin ningún plan y sin BOLETO ni ESCRITURA operativos. Moneda y monto van juntos (sin monto, 400). Con reserva, plan o documento, 409 con el motivo. Bajo `bloquearVenta`, el mismo lock del alta del plan y de `saveFileMetadata` para documentos contractuales.
+- Reserva: sin seña, sin venta, no eliminada y con una sola `OfertaReserva`. Moneda y oferta nueva van juntas; actualiza `ofertaInicial`, `ofertaActual` y el registro "Oferta Inicial". Bajo el lock del lote (`bloquearLote`), el mismo de la venta que la consume. La moneda reenviada sin cambio funciona como moneda esperada: si otra rectificación la cambió entretanto, 409.
+- **Regla conservadora a confirmar:** una reserva con contraofertas (más de una oferta registrada) no se rectifica, aunque no tenga seña. Las decisiones aprobadas no dicen qué hacer con la historia de negociación en la moneda anterior, y reescribirla reinterpretaría importes. Alternativa si el Club lo pide: permitirla y dejar la historia como está.
 
-#### Propuesta generada por IA
+**Migración `20261214120000_moneda_reserva_venta`.**
 
-#### Validación humana
+Es aditiva y determinista:
 
-#### Decisión adoptada
+1. Si alguna venta tiene planes en más de una moneda, se detiene con `RAISE EXCEPTION` y lista sus ids, antes de cualquier cambio. No elige una moneda.
+2. Agrega las columnas con USD por defecto.
+3. `Venta.moneda` toma la moneda de sus planes (única, por el paso 1).
+4. `Reserva.moneda` toma la de la venta que la consumió.
+5. Las ventas sin plan y las reservas libres quedan en USD, la convención vigente desde AI-020.
 
-#### Evidencia / archivos relacionados
-```
+No modifica importes ni borra registros.
+
+**Despliegue y vuelta atrás.** La versión anterior del backend es compatible con el esquema, pero no con las reglas:
+
+- *Compatibilidad estructural.* El backend anterior arranca y opera sobre el esquema nuevo: ignora las dos columnas, que tienen valor por defecto, y sus altas quedan en USD.
+- *Sin compatibilidad funcional.* El backend anterior no aplica las reglas monetarias. Crea planes en cualquier moneda sin heredar la de la venta, no protege la moneda de reservas y ventas, y muestra o informa en USD algunas ventas en ARS sin plan. Un plan creado así en otra moneda queda en revisión M3 (`MONEDA_PLAN_NO_COINCIDE_CON_VENTA`) cuando vuelve el backend nuevo. No se corrige solo.
+- *Las columnas no se eliminan.* `Reserva.moneda` y `Venta.moneda` guardan la moneda pactada de cada operación, que no se reconstruye desde otros datos (una venta ARS sin plan, por ejemplo). Quitarlas o revertir el backfill pierde información económica.
+- *Ante un rollback de la aplicación:*
+  - conservar el esquema y el historial;
+  - restringir operativamente las escrituras que el backend anterior haría incompatibles: altas de planes, correcciones y refinanciaciones de ventas en ARS, y cambios de moneda;
+  - preferir una corrección hacia adelante.
+
+No se agregan mecanismos de rollback ni cambios de infraestructura. El procedimiento general de rollback de la aplicación sigue siendo el de `docs/cloud/g5/recuperacion.md`.
+
+**Frontend.**
+
+- Reserva y venta directa: selector de moneda junto al importe. Cambiar de moneda vacía el importe para pedirlo de nuevo.
+- Moneda heredada (venta desde reserva, venta con plan, plan nuevo): de solo lectura.
+- Importes con dos decimales.
+- Filtro de ventas por moneda. El rango de monto se aplica sobre una sola moneda: la elegida, o USD si se eligen varias o ninguna.
+
+**Reportes e IA.** Agregados por `Venta.moneda`: USD en `ventas` y cada otra moneda en `ventasOtrasMonedas`, con la instrucción de informarlas por separado y no sumar entre monedas. La oración determinista del inventario (#438) y el contrato público del resumen no cambian.
+
+**Seeds.** Staging: R09 (reserva ARS sin seña), V16 (venta ARS con plan de 12 cuotas en ARS) y V18 (venta ARS sin plan). `verify.ts` comprueba que la reserva consumida y los planes coincidan con la moneda de la venta. QA: moneda explícita, USD.
+
+**Pendiente con el Club.** No hay regla para pagos ni señas recibidos físicamente en otra moneda que la pactada (por ejemplo, una seña en pesos de una reserva en dólares). Hoy se registran en la moneda pactada, sin conversión ni cotización. Si el Club los necesita, hace falta una decisión sobre cotización y registro (fuera de alcance: sin conversiones, cotizaciones ni pagos multimoneda).
+
+**Verificado (fase B).**
+
+- Backend: `tsc` (src y tests) OK; `TZ=UTC npx jest` 130 suites y 4634 tests OK; `npm run build` OK; `prisma migrate diff` contra la base migrada, vacío.
+- Integración PostgreSQL 17 (`TZ=UTC`): 22 suites y 415 tests OK. Incluye la nueva `monedas.modelo.int.test.ts` (22 tests: herencia, rectificaciones y rechazos, los 3 pares de concurrencia en ambos órdenes, M3, reporte, backfill y aborto de la migración ante una contradicción).
+- Frontend: `vitest run` 34 archivos y 262 tests OK; `npm run lint:baseline` sin errores nuevos; `npm run build` OK.
+- No verificado: recorrido manual en el navegador, migración sobre una copia de staging, Vertex AI real (solo mocks).
