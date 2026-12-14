@@ -4392,8 +4392,8 @@ Decisiones aprobadas por el equipo después de la primera pasada, implementadas 
 4. **Índice aprobado, pendiente de activación:** el SQL sigue en `migraciones-pendientes/` y no en `prisma/migrations`.
    - `conConflictoDeUnicidad` traduce un P2002 del alta o del reemplazo a 409 con mensaje claro, sin escrituras parciales.
    - Una prueba de integración nueva fuerza la carrera contra una inserción directa con el índice aplicado.
-   - La activación sigue seis pasos, descritos en `ACTIVACION.md` junto al SQL: detección, conciliación (#315), verificar la versión desplegada, incorporar a la cadena de Prisma, despliegue coordinado y verificación.
-   - El archivo explica cómo sumarlo al README común de D2.3 cuando ambas ramas estén en `main`, sin crear un conflicto add/add.
+   - La activación sigue seis pasos: detección, conciliación (#315), verificar la versión desplegada, incorporar a la cadena de Prisma, despliegue coordinado y verificación.
+   - Mientras D2.3 no estaba en `main`, los pasos vivían en un `ACTIVACION.md` junto al SQL, para no crear un conflicto add/add con el README de D2.3. Con #426 y #431 en `main`, se consolidaron en `migraciones-pendientes/README.md` junto con los índices de reservas y alquileres, y `ACTIVACION.md` se eliminó (revisión del PR #431).
 
 **Formulario de reemplazo desactualizado sobre el mismo plan:** el caso es un formulario abierto con saldo $8.000, mientras otro operador registra $500 sobre ese plan. No hace falta un campo nuevo.
 - La prevalidación del reemplazo vuelve a correr la validación Zod de la suma con el saldo real que calcula el backend. El formulario se rechaza con 409 ("La suma de las cuotas (8000.00) no coincide con el monto esperado (7500.00)") sin escrituras.
@@ -4403,7 +4403,7 @@ Decisiones aprobadas por el equipo después de la primera pasada, implementadas 
 
 #### Validación humana
 
-Las cuatro decisiones del cierre funcional fueron aprobadas por el equipo. La activación del índice queda sujeta a la coordinación descrita en `ACTIVACION.md`. El resto de la implementación queda sujeto a la revisión del PR.
+Las cuatro decisiones del cierre funcional fueron aprobadas por el equipo. La activación del índice queda sujeta a la coordinación descrita en `migraciones-pendientes/README.md`. El resto de la implementación queda sujeto a la revisión del PR.
 
 #### Decisión adoptada
 
@@ -4431,7 +4431,7 @@ Se conservan las demás reglas de pagos, saldos y planes. No se registra como ap
 - **Escrituras por fuera de los services** (scripts, cargas manuales) no toman el lock de la venta. El índice, cuando se active, cubre el doble vigente. No se propone una FK compuesta pago ↔ cuota ↔ plan.
 - **Detección del plan en el editor de ventas:** si la venta llegara sin `planPagos`, el campo no se bloquea en pantalla. El backend sigue rechazando con 409 y el mensaje se muestra en el campo.
 - **Compatibilidad del contrato:** un cliente que no envíe `planVigenteEsperadoId` recibe 400 en el reemplazo. Frontend y backend se despliegan por separado, así que una pestaña abierta con el frontend anterior debe recargarse.
-- **Integración con D2.3 (AI-060):** se integra aparte. Puede haber conflictos textuales al final de este archivo, en `docs/domain/reglas-negocio.md` (RN-008 después de RN-007) y en `documentacionApi.yaml`, en zonas distintas. El índice de esta rama se suma al README de D2.3 según `ACTIVACION.md`.
+- **Integración con D2.3 (AI-060):** se integra aparte. Puede haber conflictos textuales al final de este archivo, en `docs/domain/reglas-negocio.md` (RN-008 después de RN-007) y en `documentacionApi.yaml`, en zonas distintas. Resuelto tras el merge de ambos PR: el índice de esta rama se incorporó al README común de `migraciones-pendientes/`.
 
 #### Evidencia / archivos relacionados
 
@@ -4448,7 +4448,8 @@ Se conservan las demás reglas de pagos, saldos y planes. No se registra como ap
   - `src/services/ventaLock.ts` (nuevo), `pago.shared.ts`, `pago.service.ts`, `pagoPlanReemplazo.service.ts`, `venta.service.ts`;
   - `src/validations/pago.validation.ts`;
   - `documents/documentacionApi.yaml`;
-  - `migraciones-pendientes/20261210130000_plan_vigente_unico_por_venta/` (`migration.sql`, `ACTIVACION.md`).
+  - `migraciones-pendientes/20261210130000_plan_vigente_unico_por_venta/migration.sql` y `migraciones-pendientes/README.md` (procedimiento común de activación).
+- `Backend/tests/unit/architecture/restricciones.pendientes.test.ts` (índice, predicado, coherencia con el modelo y que no esté activo).
 - Frontend:
   - `src/components/Pagos/planReemplazoPayload.js` (+ test), `PlanCrearForm.jsx`;
   - `src/pages/VentaPagosPage.jsx` (+ test);

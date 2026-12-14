@@ -143,6 +143,8 @@ Una venta tiene como máximo un plan de pagos vigente (`esVigente`), versionado.
   - un alta o reemplazo que llega después de cancelar la venta se rechaza, y un cambio de monto que llega después del alta del plan, también;
   - una corrección de monto preparada sobre un monto o un plan que otra operación cambió (otra corrección, un reemplazo) no se confirma, y la que llega después de un pago, un recargo, la cancelación o el paso a Con boleto se rechaza; un pago, recargo o reemplazo preparado antes de una corrección de monto se rechaza porque el plan ya no es el vigente.
 - **Restricción de base (aprobada, pendiente de activación):** índice único para que la base no admita dos planes vigentes de la misma venta. La activación coordinada se describe en `Backend/migraciones-pendientes/20261210130000_plan_vigente_unico_por_venta/ACTIVACION.md`.
+  - un alta o reemplazo que llega después de cancelar la venta se rechaza, y un cambio de monto que llega después del alta del plan, también.
+- **Restricción de base (aprobada, pendiente de activación):** índice único para que la base no admita dos planes vigentes de la misma venta. La activación coordinada se describe en `Backend/migraciones-pendientes/README.md`, junto con los índices de reservas y alquileres.
 
 Ninguna operación modifica retroactivamente pagos, fechas, importes, señas, montos de venta ni planes históricos.
 ### Justificación
