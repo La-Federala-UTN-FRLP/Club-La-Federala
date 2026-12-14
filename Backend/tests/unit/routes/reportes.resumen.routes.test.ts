@@ -69,8 +69,8 @@ function resumenDesde(e: ResumenEntrada) {
     const fracciones = Object.entries(e.cuotasVencidas.porFraccion);
     const [fraccion, saldoFraccion] = fracciones[fracciones.length - 1];
     return {
+        // Sin inventario: esa oración la antepone el backend (oracionInventario), no el modelo.
         texto:
-            `Al ${e.corte} hay ${e.inventario.ofrecibles} lotes ofrecibles. ` +
             `Del ${e.periodo.desde} al ${e.periodo.hasta} se iniciaron ${e.ventas.iniciadas.cantidad} ventas por USD ${e.ventas.iniciadas.montoUSD}, ` +
             `frente a ${e.ventas.iniciadas.cantidadAnterior} en el período anterior. ` +
             `Se escrituraron ${e.ventas.escrituradas.cantidad} y se cancelaron ${e.ventas.canceladas.cantidad}. ` +
@@ -79,6 +79,7 @@ function resumenDesde(e: ResumenEntrada) {
             { tema: 'Comercial', detalle: `Se iniciaron ${e.ventas.iniciadas.cantidad} ventas.`, enlace: '/reportes' },
             { tema: 'Cobranzas', detalle: `La fracción ${fraccion} tiene ${saldoFraccion} vencidos.`, enlace: `/reportes?moneda=${e.cuotasVencidas.moneda}` },
             { tema: 'Inventario', detalle: `Quedan ${e.inventario.ofrecibles} lotes ofrecibles.`, enlace: '/reportes' },
+            // El detalle del punto no presenta una cifra como parte de otra: son cantidades hermanas.
         ],
         datosFaltantes: ['La entrada no trae las ventas en otras monedas.'],
     };
@@ -181,6 +182,10 @@ describe('REP-A6 — resumen con IA sobre el set ficticio', () => {
             periodo: PERIODO_NOVIEMBRE,
             inventario: {
                 ofrecibles: i.totales.ofrecibles,
+                // La definición sale de ESTADOS_OFRECIBLES y el total es la suma de porEstado:
+                // el modelo recibe la relación, no la deduce.
+                ofreciblesDefinicion: [...reporteService.ESTADOS_OFRECIBLES],
+                total: i.totales.porEstado.reduce((t: number, e: { cantidad: number }) => t + e.cantidad, 0),
                 porEstado: Object.fromEntries(i.totales.porEstado.map((e: { estado: string; cantidad: number }) => [e.estado, e.cantidad])),
             },
             ventas: {
@@ -246,6 +251,33 @@ describe('REP-A6 — resumen con IA sobre el set ficticio', () => {
         expect(lineas).toEqual([expect.objectContaining({ severity: 'ERROR', resultado: 'salida_invalida' })]);
         const todo = JSON.stringify(errorSpy.mock.calls);
         for (const dato of ['1234.56', 'example.com', 'lotes ofrecibles']) expect(todo).not.toContain(dato);
+    });
+
+    // Red secundaria (AI-065): la oración del inventario ya la redacta el backend, pero el modelo
+    // todavía puede escribir la relación falsa en un detalle. Las cifras son todas de la entrada.
+    test('negativo: vendidos presentados como parte de ofrecibles en un detalle → 502 y motivo relacion', async () => {
+        const frase = (e: ResumenEntrada) =>
+            `Hay ${e.inventario.ofrecibles} ofrecibles, de los cuales ${e.inventario.porEstado.DISPONIBLE} disponibles y ` +
+            `${e.inventario.porEstado.VENDIDO ?? 0} vendidos.`;
+        mockGenerateContent.mockImplementation(async (params: GenerateContentParameters) => {
+            const entrada: ResumenEntrada = JSON.parse(params.contents as string);
+            const base = resumenDesde(entrada);
+            return respuestaSdk({
+                ...base,
+                puntos: [{ tema: 'Inventario', detalle: frase(entrada), enlace: '/reportes' }],
+            });
+        });
+
+        const res = await request(app).post(URL).set(authHeader('ADMINISTRADOR')).send(BODY);
+
+        expect(res.status).toBe(502);
+        expect(res.body).toEqual({ success: false, code: 'AI_UNAVAILABLE', message: AI_UNAVAILABLE_MESSAGE });
+        expect(lineasResumen(logSpy, errorSpy)).toEqual([
+            expect.objectContaining({ severity: 'ERROR', resultado: 'salida_invalida', motivo: 'relacion' }),
+        ]);
+        // La frase rechazada no se filtra al log, igual que el resto de la salida.
+        const todo = JSON.stringify([logSpy.mock.calls, errorSpy.mock.calls, warnSpy.mock.calls]);
+        for (const dato of ['de los cuales', 'ofrecibles', 'disponibles', 'vendidos']) expect(todo).not.toContain(dato);
     });
 });
 

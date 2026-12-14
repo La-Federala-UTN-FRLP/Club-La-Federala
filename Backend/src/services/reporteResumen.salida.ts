@@ -19,6 +19,15 @@ import { TEMAS_RESUMEN, type ResumenEntrada, type ResumenSalida } from './aiSumm
  *    2026"). Costo asumido: un número inventado que coincida con uno de esos (p. ej. 20) pasa.
  *  - Se rechaza cualquier porcentaje ("%" o "por ciento"): la IA no calcula cifras nuevas.
  *  - Se rechaza cualquier email: es un dato personal y la entrada no tiene ninguno.
+ *
+ * Relación entre cifras (red SECUNDARIA, AI-065): `presentaSubconjuntoFalso` rechaza la salida que
+ * presenta vendidos o reservados como parte de los ofrecibles ("271 ofrecibles, de los cuales ... 20
+ * vendidos"). Es incompleta a propósito: reconoce unos pocos conectores dentro de una misma oración y
+ * no entiende el idioma, así que hay infinitas maneras de escribir la misma relación falsa que no
+ * detecta. La garantía principal NO es esta regla sino que la oración del inventario la redacta el
+ * backend (`oracionInventario`, reporteResumen.service) y el modelo ya no describe el inventario en
+ * `texto`; esto solo cubre lo que esa oración no alcanza, sobre todo `puntos[].detalle`. Está en una
+ * sola función para poder retirarla sin tocar el resto del validador.
  */
 
 // ------------------------------------------------------------------ Esquema
@@ -159,7 +168,7 @@ export function cifrasDeEntrada(entrada: ResumenEntrada): CifrasPermitidas {
 }
 
 // ------------------------------------------------------------------ Validación
-export type MotivoSalidaInvalida = 'esquema' | 'email' | 'porcentaje' | 'cifras';
+export type MotivoSalidaInvalida = 'esquema' | 'email' | 'porcentaje' | 'relacion' | 'cifras';
 
 export type ResultadoValidacionSalida =
     | { ok: true; salida: ResumenSalida; cifrasRechazadas: 0 }
@@ -167,6 +176,29 @@ export type ResultadoValidacionSalida =
 
 const PORCENTAJE = /%|por\s*ciento/i;
 const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/;
+
+/**
+ * Fin de oración: "." o ";" que no esté entre dígitos, para no partir "1.234" ni "7200.00" al medio.
+ */
+const FIN_DE_ORACION = /(?<!\d)[.;]|[.;](?!\d)/;
+
+/**
+ * Una cifra presentada como ofrecibles, un conector de subconjunto y, después, vendidos o
+ * reservados. Los tres elementos tienen que estar en la MISMA oración: por eso se aplica por oración
+ * y no sobre el texto entero.
+ */
+const SUBCONJUNTO_FALSO =
+    /\d[\d.,]*\s+(?:lotes?\s+)?ofrecibles?\b[\s\S]*?\b(?:de\s+l(?:os|as)\s+(?:cuales|que)|entre\s+(?:ellos|los\s+cuales)|incluyendo|incluidos)\b[\s\S]*?\b(?:vendid|reservad)/i;
+
+/**
+ * Si el texto presenta vendidos o reservados como parte de los ofrecibles. Red secundaria y angosta
+ * a propósito (ver la cabecera): pide los tres elementos dentro de una misma oración, así que
+ * "Hay 271 ofrecibles y 20 vendidos." (cifras hermanas) y "271 ofrecibles, de los cuales 268
+ * disponibles." (subconjunto real) no la disparan.
+ */
+export function presentaSubconjuntoFalso(texto: string): boolean {
+    return texto.split(FIN_DE_ORACION).some((oracion) => SUBCONJUNTO_FALSO.test(oracion));
+}
 
 /** Cantidad de fechas y números del texto que no están en la entrada. */
 export function contarCifrasAjenas(texto: string, permitidas: CifrasPermitidas): number {
@@ -194,6 +226,7 @@ export function validarSalidaResumen(salidaCruda: unknown, entrada: ResumenEntra
 
     if (textos.some((t) => EMAIL.test(t))) return { ok: false, motivo: 'email', cifrasRechazadas };
     if (textos.some((t) => PORCENTAJE.test(t))) return { ok: false, motivo: 'porcentaje', cifrasRechazadas };
+    if (textos.some(presentaSubconjuntoFalso)) return { ok: false, motivo: 'relacion', cifrasRechazadas };
     if (cifrasRechazadas > 0) return { ok: false, motivo: 'cifras', cifrasRechazadas };
     return { ok: true, salida, cifrasRechazadas: 0 };
 }
