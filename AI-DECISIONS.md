@@ -4592,7 +4592,7 @@ Grado: **A** decisión aprobada, **D** comportamiento documentado, **C** observa
 | Pagos | `PagoRegistrado.monto` (con `planPagoId`, `cuotaId`) | — | solo se agregan | historial, estado de cobro |
 | Saldo del plan vigente | calculado | Σ saldo de sus cuotas | — | `resumen.saldoPendienteTotal` (salvo plan heredado v1) |
 | Saldo a refinanciar | calculado | Σ exigible − Σ pagos del plan vigente | — | reemplazo/corrección, `planificacion.saldoReemplazo` |
-| Base de la financiación | calculado (`evaluarBaseFinanciacion`) | coherente si \|plan v1 + seña − monto inicial\| ≤ 0,01 y las correcciones de monto encadenan (M3) | — | pago, recargo, reemplazo y corrección de monto (409); `planificacion.requiereRevision`, `causaRevision` |
+| Base de la financiación | calculado (`evaluarBaseFinanciacion`) | coherente si hay a lo sumo un plan vigente, las versiones son 1..n sin saltos, \|plan v1 + seña − monto inicial\| ≤ 0,01, las correcciones de monto encadenan y cada versión conserva el saldo de la anterior (M3) | — | pago, recargo, reemplazo y corrección de monto (409); `planificacion.requiereRevision`, `causaRevision` |
 | Total pagado (resumen) | calculado | Σ pagos de la venta + seña | — | pantalla |
 | Monto planificado (resumen) | calculado | total pagado + saldo pendiente | — | pantalla |
 | Estado de cobro | `Venta.estadoCobro` | Pago completo si saldo vigente = 0; Pendiente si Σ pagos = 0; si no, En curso | pago, recargo, reemplazo/corrección, corrección de monto, edición manual | tabla, ficha, finalización y baja |
@@ -4654,7 +4654,7 @@ Las tres decisiones propuestas en la etapa anterior se aprobaron (2026-12-11) co
 - **Estado de cobro.** La corrección recalcula como el reemplazo; sin pagos queda Pendiente, también si se había fijado a mano otro valor (verificado en `correccionMonto.concurrencia`). La edición manual no cambió.
 - **Reportes.** El de ventas suma `Venta.monto` (ya corregido; caso D lo verifica con `filas[].monto`); cuotas vencidas, solo el plan vigente.
 
-**M3 — Financiación que requiere revisión.** Regla única `evaluarBaseFinanciacion` (`pago.shared.ts`): monto inicial = `montoAnterior` de la primera corrección registrada o, si no hay, el monto actual; v1 + seña debe coincidir con él (tolerancia existente 0,01, sin tolerancias nuevas), y cada corrección debe encadenar (monto anterior = monto vigente hasta ella, seña considerada = seña de la reserva, moneda de los dos planes, origen `CORRECCION_MONTO` del plan nuevo, importes de los dos planes = monto − seña) y la última debe coincidir con el monto actual; un plan `CORRECCION_MONTO` sin registro también marca revisión; y cada versión que no es una corrección de monto registrada debe financiar el saldo de la anterior ("Comprobaciones de cierre", punto 4). Causas: `PLAN_INICIAL_NO_COINCIDE`, `CORRECCION_MONTO_INCONSISTENTE` y `REEMPLAZO_NO_CONSERVA_SALDO`. Con revisión, pago, recargo, reemplazo y corrección de monto responden 409 `MENSAJE_FINANCIACION_REQUIERE_REVISION` sin escrituras, comprobado otra vez con la venta bloqueada (pago y recargo en `releerCuotaDelPlanVigente`). La consulta sigue; no cancela ni cambia `estadoCobro`. La pantalla muestra la causa, oculta registrar pago, recargo, corregir/reemplazar y corregir monto, y rotula el saldo como "sin confirmar". Esto reemplaza la decisión pendiente de la etapa anterior (opciones i–iii): se aplicó (iii).
+**M3 — Financiación que requiere revisión.** Regla única `evaluarBaseFinanciacion` (`pago.shared.ts`): monto inicial = `montoAnterior` de la primera corrección registrada o, si no hay, el monto actual; v1 + seña debe coincidir con él (tolerancia existente 0,01, sin tolerancias nuevas), y cada corrección debe encadenar (monto anterior = monto vigente hasta ella, seña considerada = seña de la reserva, moneda de los dos planes, origen `CORRECCION_MONTO` del plan nuevo, importes de los dos planes = monto − seña) y la última debe coincidir con el monto actual; un plan `CORRECCION_MONTO` sin registro también marca revisión; y cada versión que no es una corrección de monto registrada debe financiar el saldo de la anterior ("Comprobaciones de cierre", punto 4). Causas: `MULTIPLES_PLANES_VIGENTES`, `CADENA_FINANCIACION_INCOMPLETA` (las dos agregadas en la revisión del PR #434), `PLAN_INICIAL_NO_COINCIDE`, `CORRECCION_MONTO_INCONSISTENTE` y `REEMPLAZO_NO_CONSERVA_SALDO`. Con revisión, pago, recargo, reemplazo y corrección de monto responden 409 `MENSAJE_FINANCIACION_REQUIERE_REVISION` sin escrituras, comprobado otra vez con la venta bloqueada (pago y recargo en `releerCuotaDelPlanVigente`). La consulta sigue; no cancela ni cambia `estadoCobro`. La pantalla muestra la causa, oculta registrar pago, recargo, corregir/reemplazar y corregir monto, y rotula el saldo como "sin confirmar". Esto reemplaza la decisión pendiente de la etapa anterior (opciones i–iii): se aplicó (iii).
 
 - **Falsos positivos.** Las correcciones de monto legítimas (aumento, reducción, dos consecutivas, seguidas de pagos, recargos o refinanciación) no marcan revisión; tampoco los planes históricos sin origen que cierran. Los 12 casos de la sección 9 están en `finanzas.trazabilidad.int.test.ts`, con variantes rotas de cada eslabón; la conservación entre versiones agrega controles con recargos trasladados, reemplazos sucesivos y corrección de monto previa.
 
@@ -4692,7 +4692,7 @@ Seis comprobaciones focalizadas antes del commit, sin auditoría general. M1, M2
   - su limpieza de staging, que borra planes y ventas demo, falla por las FKs RESTRICT si hay correcciones: no borra historial.
 - **Rollback antes de usar lo nuevo** (sin versiones nuevas con origen ni correcciones): el esquema queda y los datos son los mismos que vería main, con dos restricciones: no hay reemplazos y vuelven R-08, la falta de M3 y el error de `estadoCobro`.
 - **Rollback después de correcciones reales:** las correcciones y las versiones quedan; el backend anterior opera sobre la versión vigente (que financia el monto corregido) sin saber que hubo corrección. Una seña editada en esa ventana rompe la cadena y el backend nuevo, al volver, marca la venta en revisión (bloquea y la consulta 3 la lista): se detecta, pero el dato ya cambió.
-- **Estrategia operativa:** preferir corregir hacia adelante (imagen nueva) antes que volver a la anterior. Si hay que volver: no ejecutar el Job de migraciones con una imagen anterior (ya documentado en `docs/cloud/g5/recuperacion.md`, §6 y §8), no editar reservas consumidas ni registrar pagos o recargos en ventas que listan las consultas para #315 mientras dure, y al redesplegar ejecutar esas consultas (de solo lectura) para revisar lo que cambió en la ventana.
+- **Estrategia operativa** (procedimiento completo en `docs/cloud/g5/recuperacion.md`, §8.1)**:** preferir corregir hacia adelante (imagen nueva) antes que volver a la anterior. Si hay que volver: no ejecutar el Job de migraciones con una imagen anterior (ya documentado en `docs/cloud/g5/recuperacion.md`, §6 y §8), no editar reservas consumidas ni registrar pagos o recargos en ventas que listan las consultas para #315 mientras dure, y al redesplegar ejecutar esas consultas (de solo lectura) para revisar lo que cambió en la ventana.
 - **Restricciones para el frente Cloud:** solo `prisma migrate deploy`; nunca `migrate reset`, `db push` ni borrado de columnas, tablas o correcciones como vuelta atrás; no desactivar ni borrar el trigger o los CHECKs para habilitar una imagen anterior; no restaurar una copia de la base anterior a la migración sobre datos con correcciones sin conciliarlas antes.
 
 **3. Concurrencia con documentos contractuales.** Un boleto o una escritura quedan operativos cuando se registra la fila de `archivos` (alta en `saveFileMetadata` o restauración en `restoreFileById`), no al subir el objeto al storage, que ocurre antes y no decide nada.
@@ -4704,7 +4704,7 @@ Seis comprobaciones focalizadas antes del commit, sin auditoría general. M1, M2
 **4. Consistencia de refinanciaciones históricas.** El caso planteado (venta $10.000, seña $1.000, v1 $9.000, pagos $3.000, v2 $7.000 sin recargos) **no** lo detectaba la regla anterior, que solo miraba v1 y las correcciones de monto.
 
 - **Evidencia disponible y fiable:** desde el primer reemplazo (I6, db0faec) la versión nueva se guarda con `montoTotalPlanificado` = Σ `montoTotalExigible` de las cuotas de la anterior − Σ pagos con su `planPagoId` (misma función hasta hoy); `planPagoId` es obligatorio desde la creación del módulo; planes, cuotas y pagos no se borran (RESTRICT) y un plan reemplazado no recibe pagos ni recargos. El seed QA cumple la regla (v1 $30.000 sin pagos → v2 $30.000).
-- **Regla incorporada a `evaluarBaseFinanciacion`:** para cada versión k+1 que no es una corrección de monto registrada (corrección de cuotas, refinanciación o versión histórica sin origen), importe(k+1) = Σ exigible(k) − Σ pagos(k), con la tolerancia existente. Si no, causa `REEMPLAZO_NO_CONSERVA_SALDO` y M3 (409 sin escrituras). Los recargos de k cuentan una sola vez (en su exigible); los de k+1 no intervienen. No suma planes como deuda. Las transiciones de corrección de monto las sigue validando la cadena. Con una versión faltante no hay evidencia y no se compara.
+- **Regla incorporada a `evaluarBaseFinanciacion`:** para cada versión k+1 que no es una corrección de monto registrada (corrección de cuotas, refinanciación o versión histórica sin origen), importe(k+1) = Σ exigible(k) − Σ pagos(k), con la tolerancia existente. Si no, causa `REEMPLAZO_NO_CONSERVA_SALDO` y M3 (409 sin escrituras). Los recargos de k cuentan una sola vez (en su exigible); los de k+1 no intervienen. No suma planes como deuda. Las transiciones de corrección de monto las sigue validando la cadena. Una versión faltante ya no se omite: es la causa `CADENA_FINANCIACION_INCOMPLETA` (revisión del PR #434).
 - **Qué detecta:** una refinanciación por más o por menos que el saldo sin recargos que lo expliquen, y un pago imputado al plan anterior después de reemplazarlo (carrera previa a #399). Las dos dejan la deuda vigente sin respaldo en el historial.
 - **Consistencia de la base, no conciliación:** la regla comprueba que la deuda vigente surge del historial; no reconstruye ni corrige el historial ni decide quién tiene razón. Los casos se revisan uno por uno (#315, consulta 4).
 
@@ -4781,15 +4781,28 @@ Seis comprobaciones focalizadas antes del commit, sin auditoría general. M1, M2
   JOIN saldo a ON a."ventaId" = n."ventaId" AND a."version" = n."version" - 1
   WHERE NOT EXISTS (SELECT 1 FROM "CorreccionMontoVenta" c WHERE c."ventaId" = n."ventaId" AND c."versionNueva" = n."version")
     AND abs(n."montoTotalPlanificado" - a."saldo") > 0.01;
+
+  -- 5. Cadena de versiones incompleta: falta la versión 1 o hay un salto (revisión del PR #434)
+  SELECT "ventaId" FROM "PlanPago"
+  GROUP BY "ventaId"
+  HAVING min("version") <> 1 OR max("version") <> count(*)
+  ORDER BY 1;
+
+  -- 6. Más de un plan vigente en la misma venta (revisión del PR #434; misma condición que el índice T-10)
+  SELECT "ventaId", count(*)::int AS "vigentes" FROM "PlanPago"
+  WHERE "esVigente"
+  GROUP BY "ventaId"
+  HAVING count(*) > 1
+  ORDER BY 1;
   ```
 
-  Entre las cuatro cubren los casos que marca `requiereRevision`.
+  Entre las seis cubren los casos que marca `requiereRevision`. La 5 y la 6 son las de `finanzas.revision.int.test.ts`.
 - **Fuera de alcance (sin cambios):** anulación de pagos (R-13), devoluciones, condonación de recargos, liquidación de canceladas, corrección de monto con pagos o recargos o en CON_BOLETO/ESCRITURADO, modificación de señas o clientes consumidos, eliminación de planes, cuotas o correcciones, conciliación automática.
 - **#401:** no se cambiaron tolerancias, redondeos ni tipos. La corrección de monto compara montos esperados en `Decimal` exacto; la base usa la tolerancia existente.
-- **Ventana de despliegue y rollback de aplicación:** el backend anterior no aplica M3 ni protege las reservas consumidas; su reemplazo queda bloqueado por la base ("Comprobaciones de cierre", punto 2).
+- **Ventana de despliegue y rollback de aplicación:** el backend anterior no aplica M3 ni protege las reservas consumidas; su reemplazo queda bloqueado por la base ("Comprobaciones de cierre", punto 2). Procedimiento: `docs/cloud/g5/recuperacion.md`, §8.1.
 - **Responsable:** el email histórico no distingue a dos usuarios que usaron el mismo email en momentos distintos (punto 6).
 - **Inmutabilidad de origen y motivo:** garantizada por la aplicación (ningún endpoint los edita), no por la base (punto 1).
-- **Lectura del contexto:** `getPagosContextByVentaId` suma consultas y sigue sin transacción (AI-061).
+- **Lectura del contexto:** desde la revisión del PR #434, `getPagosContextByVentaId` lee todo en una transacción `REPEATABLE READ` de solo lectura (una única instantánea, sin locks).
 - **#420** no se da por completo; R-14 queda implementado con origen y motivo.
 - **T-10:** `PlanPago_ventaId_vigente_key` sigue en `migraciones-pendientes`; solo se aplicó en la base descartable para las pruebas de concurrencia.
 
@@ -4802,6 +4815,105 @@ Seis comprobaciones focalizadas antes del commit, sin auditoría general. M1, M2
 - **Seed de staging (local, base descartable):** apply sin conflictos y `verify` OK; un segundo plan informa todo como existente y un segundo apply no cambia nada. Se conserva el lote demo con copropietario y los planes del dataset nacen INICIAL. Con una corrección de monto real sobre una venta demo, `verify` sigue OK, `cleanup-plan` queda bloqueado y `cleanup` se niega; un borrado directo de los planes choca con la FK RESTRICT.
 - **Concurrencia:** los caminos financieros (pago, recargo, reemplazo, corrección de monto, alta y restauración de boleto o escritura) bloquean solo la venta. Titularidad y alquileres siguen Lote → Persona, y la cancelación de la venta, Lote → Venta. No hay camino Venta → Lote. No apareció ninguna interacción nueva entre los dos desarrollos: no hubo ajustes de código.
 - **Validación conjunta** (Node v22.23.4; no Node 24, sin CI): `prisma validate` y `generate` OK; typecheck y build OK; backend 127 suites y 4517 tests (OpenAPI, rutas y arquitectura: 38 suites y 1798); integración PostgreSQL 17, 17 suites y 349/349 en una corrida (incluye copropietarios, titularidad, borrado de personas, alquileres, D2, D3.1 y reportes); frontend 24 archivos y 186/186, build OK, ESLint sin errores nuevos (111 de 112 en la línea base), `test:lint-baseline` 12/12 y `test:preparation` 9/9.
+
+#### Revisión del PR #434 (Request Changes)
+
+Se resolvieron solo las cinco observaciones de la revisión; M1–M3 no se rediscutieron y no se hizo otra auditoría. La migración `20261211130000_trazabilidad_planes_correccion_monto` no cambió y no se agregaron migraciones. Reproducción antes de corregir, con los services reales sobre PostgreSQL 17 descartable: `finanzas.revision.int.test.ts`, 7 de 13 casos en rojo. Los otros 6 son controles: casos legítimos, consultas de detección e índice T-10 ausente.
+
+**1. Cadenas de financiación incompletas (defecto confirmado).**
+
+- **Reproducido:**
+  - Sin la versión 1 (v2 vigente sola), `evaluarBaseFinanciacion` respondía coherente y se aceptaban pago, recargo y corrección de monto.
+  - Con un salto (v1 y v3), se aceptaban pago y recargo.
+  - El alta de plan sobre un historial sin v1 creaba una versión 1 nueva: completaba la cadena con un dato que no constaba.
+- **Causa:** la regla tomaba la falta de v1 como "nada que comparar", y la conservación de saldo omitía la comparación cuando faltaba la versión anterior.
+- **Solución:**
+  - Nueva causa `CADENA_FINANCIACION_INCOMPLETA` cuando la venta tiene planes y sus versiones no son exactamente 1..n.
+  - Es la misma regla de M3: bloquea pago, recargo, reemplazo o corrección del plan y corrección de monto, también con la venta bloqueada.
+  - El alta inicial evalúa la base con la venta bloqueada y responde 409 sin escrituras: no crea la versión que falta.
+  - Una venta sin planes sigue siendo coherente, así que su alta no cambia.
+  - Una versión sin origen ni motivo no es causa de revisión: un historial completo anterior a la trazabilidad sigue operando.
+  - No se infieren ni se crean versiones.
+- **Detección:** consulta 5.
+
+**2. Más de un plan vigente (defecto confirmado).**
+
+- **Reproducido** sin activar el índice T-10, con dos planes `esVigente` en la misma venta insertados directamente:
+  - el contexto elegía uno (`findFirst`), mostraba su saldo como confirmado y `requiereRevision: false`;
+  - un pago sobre ese plan se registraba;
+  - sobre el otro, la operación respondía "La cuota indicada no pertenece al plan vigente";
+  - los dos seguían vigentes.
+- **Causa:** las lecturas del plan vigente suponían una unicidad que solo garantizará el índice pendiente.
+- **Solución:**
+  - Nueva causa `MULTIPLES_PLANES_VIGENTES`, la primera que se evalúa.
+  - Las operaciones leen el plan vigente con `planVigenteUnico` (`pago.shared.ts`), que lee hasta dos y, si hay más de uno, lanza el 409 de M3. Lo usan:
+    - pago y recargo, antes del lock y con la venta bloqueada;
+    - el reemplazo, antes y bajo lock;
+    - la corrección de monto, bajo lock;
+    - el alta, bajo lock, además del control de plan vigente existente.
+  - No se elige la versión más alta, no se desactivan ni se borran planes y los vigentes no se suman como deuda.
+  - El contexto no elige un plan: `planVigente` es null, `cuotas` queda vacía, y `resumen.saldoPendienteTotal` y `montoTotalPlanificado` son null. El historial trae todas las versiones con su `esVigente`, junto con `requiereRevision` y la causa.
+  - La pantalla muestra la revisión con "No determinable" en saldo y planificado. No ofrece "Crear plan" ni operaciones y permite consultar cada versión ("marcada vigente") sin acciones de cobro.
+  - El índice sigue fuera de la cadena de Prisma.
+- **Detección:** consulta 6, con la misma condición que la detección de `ACTIVACION.md`.
+
+**3. Consistencia de `getPagosContextByVentaId` (defecto confirmado).**
+
+- **Reproducido** con coordinación determinística, sin sleeps: `tests/integration/support/pausa.ts` detiene la lectura después de una consulta dada hasta que el test la libera.
+  - Con una corrección de monto confirmada en medio de la lectura, el contexto mezclaba el monto anterior con la v2 y la corrección, e informaba un `CORRECCION_MONTO_INCONSISTENTE` que no existía.
+  - Con un reemplazo, la v1 aparecía como vigente y a la vez como reemplazada en el historial, y la v2 no aparecía.
+- **Causa:** unas diez consultas independientes en READ COMMITTED, cada una con su propia instantánea.
+- **Solución:**
+  - La lectura completa corre en una transacción localizada `REPEATABLE READ` y `READ ONLY`, con el cliente de la transacción en todas las consultas (`armarContextoPagos`).
+  - No toma locks y no cambia el aislamiento global de Prisma.
+  - Los guards bajo lock de las escrituras no cambian.
+  - Una transacción de solo lectura no produce errores de serialización.
+- **Evidencia:** en los dos casos la lectura devuelve exactamente el contexto previo a la escritura, y la lectura siguiente es coherente. Con READ COMMITTED (mutación) los dos casos fallan.
+
+**4. Despliegue y rollback.**
+
+- El procedimiento está en `docs/cloud/g5/recuperacion.md`, §8.1:
+  - despliegue coordinado de esquema y aplicación;
+  - restricción de escrituras financieras mientras dura una transición incompatible;
+  - validaciones antes de habilitar las operaciones financieras (las seis consultas de detección, el trigger, los CHECKs y T-10);
+  - procedimiento si se restaura un backend anterior incompatible;
+  - conservación del esquema y del historial, y preferencia por corregir hacia adelante.
+- No hay un modo de mantenimiento en la aplicación, así que la restricción es operativa.
+- Ventana nueva de esta revisión: entre el despliegue de la API y el de Hosting, el frontend anterior muestra saldo $0 y "Crear plan" en una venta con más de un plan vigente. El alta igual se rechaza con 409, sin escrituras. Si la consulta 6 devuelve 0 filas, no hay impacto.
+
+**5. #432.**
+
+- No se integró: está abierto y no se accedió a su worktree. AI-063 y RN-008 se mantienen.
+- Si #432 mueve o reemplaza `Backend/migraciones-pendientes/20261210130000_plan_vigente_unico_por_venta/ACTIVACION.md`, hay que actualizar estas referencias:
+  - RN-008, "Restricción de base" (`docs/domain/reglas-negocio.md`);
+  - AI-061, en los pasos de activación, la validación y los archivos relacionados;
+  - esta sección y la consulta 6;
+  - `docs/cloud/g5/recuperacion.md`, §8.1.
+- Además, el paso de activación que verifica la versión del backend tiene que exigir también una versión con `planVigenteUnico` (esta revisión). Así, mientras se concilian los casos, las ventas con más de un vigente quedan bloqueadas por M3 y no expuestas a un pago sobre uno de ellos.
+
+**Limitaciones de la revisión.**
+
+- El reporte de cuotas vencidas (filtra `estadoPlan = VIGENTE`) lista las cuotas de los dos planes de una venta con más de un vigente. Es de solo lectura y no forma parte de las observaciones.
+- Una cadena incompleta sin ningún plan vigente muestra el saldo calculado sin plan (venta − pagos − seña) rotulado "sin confirmar".
+- No se consultaron datos reales ni se hizo conciliación. Los casos que listen las consultas 5 y 6 se revisan uno por uno (#315).
+
+**Validación de la revisión** (Node v22.23.4; no se ejecutó con Node 24 ni en CI):
+
+- **Backend:** `prisma validate` y `generate` OK, typecheck de la app y de los tests OK, build OK. Unit: 127 suites y 4525 tests, incluidos OpenAPI, rutas y arquitectura; los tests de `pago.service` y `pago.planes` cubren varios vigentes antes y bajo lock y la cadena sin v1.
+- **Integración** sobre PostgreSQL 17.12 descartable recreada desde vacía con la cadena completa: 18 suites y 362/362. Incluye `finanzas.revision.int.test.ts` (13):
+  - cadena sin v1 y con salto, con rechazo atómico de las cuatro operaciones (contenido de la venta sin cambios);
+  - alta que no completa la cadena;
+  - venta sin planes y cadena completa sin origen, que siguen operando;
+  - dos vigentes: contexto sin plan elegido, M3 sobre cada uno y alta en 409;
+  - lecturas concurrentes con corrección de monto y con reemplazo;
+  - consultas 5 y 6, e índices T-10 ausentes.
+- **Base después de la corrida:** sin índices T-10 activos ni registrados en `_prisma_migrations`; trigger y 4 CHECK presentes. La migración y `migraciones-pendientes` no cambiaron.
+- **Frontend:** 24 archivos y 192/192. `VentaPagosPage.test.jsx` cubre varios vigentes (sin saldo, sin operaciones, versiones consultables), la cadena incompleta con y sin plan vigente, y la venta sin planes que sigue ofreciendo el alta. Con la página anterior, 4 de esos casos fallan. `pagoErrorMapper.test.js` cubre el mensaje nuevo y el anterior (ventana de despliegue). Build OK; ESLint sin errores nuevos (111 frente a 112 en la línea base); `test:lint-baseline` 12/12 y `test:preparation` 9/9.
+- `git diff --check` sin observaciones.
+- **Archivos:**
+  - backend: `pago.shared.ts`, `pago.service.ts`, `pagoPlanReemplazo.service.ts`, `pagoCorreccionMonto.service.ts`, `documentacionApi.yaml`, `tests/integration/finanzas.revision.int.test.ts`, `tests/integration/support/pausa.ts` y tests unitarios de `pago.service` y `pago.planes`;
+  - frontend: `VentaPagosPage.jsx`, `pagoErrorMapper.js` y sus tests;
+  - documentación: AI-063, RN-008 y `docs/cloud/g5/recuperacion.md`.
 
 #### Evidencia / archivos relacionados
 
