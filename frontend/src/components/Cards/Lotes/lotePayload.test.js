@@ -8,6 +8,7 @@ const INICIAL = {
   estado: "Disponible",
   subestado: "No Construido",
   numPartido: 62,
+  partida: "",
   propietarioId: 5,
   copropietarioIds: [],
   inquilinoId: "",
@@ -93,7 +94,7 @@ describe("construirPayloadLote", () => {
     expect(armar({}, { puedeEditarComercial: false })).toEqual({});
   });
 
-  it("propietario y número de partida modificados se envían como números (el propietario, con la titularidad que vio)", () => {
+  it("propietario y número de partido modificados se envían como números (el propietario, con la titularidad que vio)", () => {
     expect(armar({ propietarioId: "9", numPartido: "63" })).toEqual({
       propietarioId: 9, numPartido: 63, propietarioEsperadoId: 5, copropietarioIdsEsperados: [],
     });
