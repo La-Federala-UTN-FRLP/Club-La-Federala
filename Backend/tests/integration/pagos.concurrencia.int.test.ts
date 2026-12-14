@@ -278,7 +278,7 @@ describe('#399 — formulario de reemplazo desactualizado', () => {
 
         expect(desactualizado).toMatchObject({
             ok: false,
-            error: { statusCode: 409, message: 'La suma de las cuotas (8000.00) no coincide con el monto esperado (7500.00)' },
+            error: { statusCode: 409, message: 'La suma de las cuotas (8000.00) no coincide con el monto esperado (7500.00): sobran 500.00' },
         });
         const despues = await verificarConservacion(ventaId);
         expect(despues.planes).toEqual(antes.planes);

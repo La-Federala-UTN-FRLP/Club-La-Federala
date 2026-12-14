@@ -6,7 +6,7 @@ const mockTx = {
     $queryRaw: jest.fn(),
     planPago: { findFirst: jest.fn(), findMany: jest.fn(), vigente: jest.fn(), updateMany: jest.fn(), create: jest.fn(), findUnique: jest.fn() },
     // groupBy: sumas por plan de la conservación del saldo entre versiones (evaluarBaseFinanciacion).
-    cuotaPlanPago: { aggregate: jest.fn(), createMany: jest.fn(), findMany: jest.fn(), groupBy: jest.fn(async () => []) },
+    cuotaPlanPago: { aggregate: jest.fn(), createMany: jest.fn(), findMany: jest.fn(), groupBy: jest.fn(async (): Promise<unknown[]> => []) },
     pagoRegistrado: { aggregate: jest.fn(), count: jest.fn(), groupBy: jest.fn(async () => []) },
     reserva: { findUnique: jest.fn() },
     correccionMontoVenta: { findMany: jest.fn() },
@@ -55,8 +55,13 @@ const sumas = (exigible: number, pagos: number) => ({
 let saldoEnTx = sumas(9000, 1000);
 let vigenteEnTx: { id: number } | null;
 /** Planes de la venta para `evaluarBaseFinanciacion` (venta de 9000 sin seña: v1 coherente). */
-const PLANES_COHERENTES = [{ version: 1, montoTotalPlanificado: 9000, moneda: 'ARS', origen: 'INICIAL', esVigente: true }];
+const PLANES_COHERENTES = [{ id: 7, version: 1, tipoFinanciacion: 'CUOTAS_FIJAS', montoAnticipo: 0, montoTotalPlanificado: 9000, moneda: 'ARS', origen: 'INICIAL', esVigente: true }];
 let planesBase: unknown[];
+/** M3 (#401): las cuotas de cada plan de la base suman su importe nominal (capital, sin recargos). */
+const capitalPorPlan = async () =>
+    (planesBase as Array<{ id: number; montoTotalPlanificado: number }>).map((p) => ({
+        planPagoId: p.id, _sum: { montoOriginal: p.montoTotalPlanificado },
+    }));
 
 /**
  * El plan vigente se lee con `planVigenteUnico` (findMany sobre esVigente, take 2: con dos vigentes, M3).
@@ -97,6 +102,7 @@ beforeEach(() => {
     prisma.planPago.findFirst.mockResolvedValue({ id: 7 });
     planesBase = PLANES_COHERENTES;
     despacharFindMany(prisma.planPago, () => planesBase);
+    (prisma.cuotaPlanPago as unknown as { groupBy: Mock }).groupBy.mockImplementation(capitalPorPlan);
     prisma.correccionMontoVenta.findMany.mockResolvedValue([]);
     prisma.reserva.findUnique.mockResolvedValue(null);
     prisma.pagoRegistrado.count.mockResolvedValue(1);
@@ -110,6 +116,7 @@ beforeEach(() => {
     mockTx.planPago.findFirst.mockImplementation(async () => vigenteEnTx);
     mockTx.planPago.vigente.mockImplementation(async () => vigenteEnTx);
     despacharFindMany(mockTx.planPago, () => planesBase);
+    mockTx.cuotaPlanPago.groupBy.mockImplementation(capitalPorPlan);
     mockTx.correccionMontoVenta.findMany.mockResolvedValue([]);
     mockTx.pagoRegistrado.count.mockResolvedValue(1);
     mockTx.cuotaPlanPago.aggregate.mockImplementation(async () => saldoEnTx.cuotas);
@@ -293,7 +300,7 @@ describe('createPlanPagoInicial (#399)', () => {
     });
 
     test('sin plan vigente pero con una cadena sin versión 1 → 409 M3 sin crear la versión faltante', async () => {
-        planesBase = [{ version: 2, montoTotalPlanificado: 9000, moneda: 'ARS', origen: 'REFINANCIACION', esVigente: false }];
+        planesBase = [{ id: 8, version: 2, tipoFinanciacion: 'CUOTAS_FIJAS', montoAnticipo: 0, montoTotalPlanificado: 9000, moneda: 'ARS', origen: 'REFINANCIACION', esVigente: false }];
 
         await expect(alta()).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_FINANCIACION_REQUIERE_REVISION, causa: 'CADENA_FINANCIACION_INCOMPLETA' });
         expect(mockTx.planPago.create).not.toHaveBeenCalled();

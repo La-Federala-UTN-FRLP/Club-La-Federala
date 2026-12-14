@@ -19,5 +19,3 @@ export function montoVentaEsperadoDesdeReserva(r: {
   if (e === EstadoReserva.ACEPTADA) return toNum(r.ofertaActual);
   throw new Error(`Estado de reserva no válido para venta con reserva: ${e}`);
 }
-
-export const MONTO_VENTA_RESERVA_TOLERANCIA = 0.01;

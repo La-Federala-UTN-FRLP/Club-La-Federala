@@ -777,8 +777,8 @@ paths:
       summary: Crear venta
       description: >-
         Requiere al menos un comprador (`compradores[]` o `compradorId`). Si el lote tiene una reserva
-        vigente de una inmobiliaria, la venta debe ser de esa misma inmobiliaria y por el monto de la
-        reserva (400). Si el lote tiene una reserva vigente, el cliente de la reserva debe estar entre
+        vigente de una inmobiliaria, la venta debe ser de esa misma inmobiliaria y exactamente por el
+        monto de la reserva, al centavo (400; #401). Si el lote tiene una reserva vigente, el cliente de la reserva debe estar entre
         los compradores (400). `inmobiliariaId` debe ser una inmobiliaria OPERATIVO: una ELIMINADO
         responde 409 "La inmobiliaria seleccionada no está disponible para operar." Si dos o más
         ventas compiten por el mismo lote, se crea una sola y las demás responden 409 sin crear
@@ -1054,8 +1054,9 @@ paths:
       operationId: crearPlanPago
       summary: Crear el plan de pago inicial
       description: >-
-        La suma de las cuotas debe coincidir con el monto esperado según el tipo de financiación (400).
-        Venta eliminada, cancelada o con plan vigente → 409. Si la venta no tiene plan vigente pero sí
+        La suma de las cuotas debe ser exactamente el monto esperado según el tipo de financiación, y el
+        total planificado, exactamente monto de la venta − seña de la reserva consumida; un centavo de
+        diferencia responde 400 (#401, sin tolerancia). Venta eliminada, cancelada o con plan vigente → 409. Si la venta no tiene plan vigente pero sí
         versiones anteriores que no forman una cadena completa (por ejemplo, sin la versión 1), la
         financiación requiere revisión: 409 sin crear la versión faltante. Dos altas simultáneas se serializan en la
         venta: la segunda responde 409 (también si la restricción de un único plan vigente por venta,
@@ -1103,7 +1104,7 @@ paths:
         concurrente, responde 409 sin escrituras. Un formulario armado sobre un saldo anterior (mismo
         plan, pero con un pago registrado después) se rechaza porque la suma de las cuotas ya no
         coincide con el saldo real recalculado por el servidor (409, sin escrituras). Esa comparación
-        tolera hasta 0,01 por redondeo (#401). También corrige un plan vigente sin pagos (R-14,
+        es exacta al centavo (#401). También corrige un plan vigente sin pagos (R-14,
         AI-063): el saldo incluye los recargos aplicados, que no se pueden perdonar con la corrección.
         Si la financiación requiere revisión (`planificacion.requiereRevision`: por ejemplo, el plan
         inicial no cierra con monto de la venta − seña, falta una versión o hay más de un plan
@@ -3531,6 +3532,7 @@ components:
     CuotaEntrada:
       type: object
       required: [numeroCuota, tipoCuota, fechaVencimiento, montoOriginal]
+      description: '`montoOriginal` admite hasta 2 decimales (si no, 400), como la columna Decimal(12,2) (#401).'
       properties:
         numeroCuota: { $ref: '#/components/schemas/NumeroEntrada' }
         tipoCuota: { $ref: '#/components/schemas/TipoCuota' }
@@ -3543,6 +3545,7 @@ components:
       description: >-
         `cantidadCuotas` debe coincidir con `cuotas.length`, sin números repetidos ni vencimientos
         anteriores a `fechaInicio`. CONTADO no admite anticipo; ANTICIPO_CUOTAS lo exige (> 0 y menor al total).
+        Total, anticipo y cuotas admiten hasta 2 decimales (si no, 400; #401).
       properties:
         nombre: { type: string, minLength: 1, maxLength: 100 }
         tipoFinanciacion: { $ref: '#/components/schemas/TipoFinanciacion' }
@@ -3646,6 +3649,9 @@ components:
     PagoRegistrar:
       type: object
       required: [cuotaId, fechaPago, monto, medioPago]
+      description: >-
+        `monto` admite hasta 2 decimales (si no, 400) y no puede superar el saldo de la cuota (409). El
+        pagado y el saldo de la cuota se calculan exactos: el pago que completa el saldo la deja PAGA (#401).
       properties:
         cuotaId: { $ref: '#/components/schemas/IdEntrada' }
         fechaPago: { $ref: '#/components/schemas/FechaEntrada' }
@@ -3656,6 +3662,7 @@ components:
     RecargoAplicar:
       type: object
       required: [cuotaId, montoRecargo]
+      description: '`montoRecargo` admite hasta 2 decimales (si no, 400; #401).'
       properties:
         cuotaId: { $ref: '#/components/schemas/IdEntrada' }
         montoRecargo: { $ref: '#/components/schemas/NumeroEntrada' }
@@ -3804,7 +3811,9 @@ components:
                 coincide con monto de la venta − seña de la reserva consumida, si una corrección de
                 monto registrada no encadena con sus planes o con el monto actual, o si una versión que
                 no es corrección de monto no financia el saldo de la anterior (Σ exigible − Σ pagos de
-                esa versión) (#315, AI-063). Pago, recargo, reemplazo, corrección de monto y alta sobre
+                esa versión) (#315, AI-063), o si el capital de las cuotas de alguna versión no suma su
+                importe nominal (monto planificado, menos anticipo en CUOTAS_FIJAS y PERSONALIZADO; los
+                recargos no cuentan) (#401, AI-064). Todas las comparaciones son exactas al centavo. Pago, recargo, reemplazo, corrección de monto y alta sobre
                 una cadena incompleta responden 409 sin escrituras; la consulta no se restringe. Una
                 venta sin planes no requiere revisión; una versión histórica sin origen ni motivo
                 tampoco, por sí sola.
@@ -3818,6 +3827,7 @@ components:
                 - PLAN_INICIAL_NO_COINCIDE
                 - CORRECCION_MONTO_INCONSISTENTE
                 - REEMPLAZO_NO_CONSERVA_SALDO
+                - CUOTAS_NO_COINCIDEN_CON_PLAN
                 - null
             montoPlanInicial:
               type: number
