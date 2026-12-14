@@ -10,6 +10,19 @@ export const MENSAJE_COPROPIETARIOS_ESPERADOS_DUPLICADOS = 'La lista de copropie
 export const MENSAJE_PRINCIPAL_COMO_COPROPIETARIO =
   'El propietario principal no puede figurar también como copropietario';
 
+// Partida inmobiliaria de ARBA (#429). Texto, no número: conserva ceros a la izquierda, guiones y barras.
+// Una partida con su partido y dígito verificador ocupa unos 12 caracteres (062-012345-6): 30 deja margen
+// para otras formas de escribirla sin admitir texto libre.
+export const PARTIDA_MAX = 30;
+export const MENSAJE_PARTIDA_LARGA = `El número de partida no puede superar los ${PARTIDA_MAX} caracteres`;
+export const MENSAJE_PARTIDA_CARACTERES = 'El número de partida solo puede tener dígitos, guiones y barras';
+
+const partidaTexto = z
+  .string({ message: 'El número de partida debe ser un texto' })
+  .trim()
+  .max(PARTIDA_MAX, MENSAJE_PARTIDA_LARGA)
+  .regex(/^[\d/-]*$/, MENSAJE_PARTIDA_CARACTERES);
+
 // Copropietarios (#427): IDs con la política común del body (enteros positivos int4, sin coerciones)
 // y sin repetidos. Que existan y que no incluyan al principal vigente lo decide el service.
 const copropietarioIdsSchema = z
@@ -40,6 +53,8 @@ export const baseLoteSchema = z.object({
   numPartido: numeroDelBody('El número de partido debe ser un número').pipe(
     z.number().int('El número de partido debe ser un número entero').max(INT4_MAX, 'El número de partido es demasiado grande'),
   ),
+  // Vacía o null = sin partida (se guarda null): así el editor la puede borrar.
+  partida: partidaTexto.transform((valor) => valor || null).nullable().optional(),
   superficie: numeroDelBody('La superficie debe ser un número').pipe(z.number().min(0, 'La superficie no puede ser negativa')).optional(),
   estado: z.enum(['Disponible', 'Reservado', 'Vendido', 'No Disponible', 'En Promoción']).optional(), // ALQUILADO removido como estado
   subestado: z.enum(['En Construccion', 'No Construido', 'Construido']),
@@ -108,4 +123,6 @@ export const queryLoteSchema = z.object({
   propietarioId: positiveIntString.optional(),
   ubicacionId: positiveIntString.optional(),
   deudor: booleanQuery.optional(),
+  // Texto contenido en la partida (#429). Vacío no es un filtro: 400, como el resto de los filtros.
+  partida: partidaTexto.min(1, 'La partida a buscar no puede estar vacía').optional(),
 });

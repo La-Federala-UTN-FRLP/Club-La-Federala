@@ -343,6 +343,7 @@ function buildWhereFromQueryDTO(query: any, role?: string) {
     where.OR = [{ propietarioId: propietarioFiltro }, { copropietarios: { some: { id: propietarioFiltro } } }];
   }
   if (query?.ubicacionId)   where.ubicacionId   = Number(query.ubicacionId) || undefined;
+  if (query?.partida)       where.partida       = { contains: query.partida };
 
   // TECNICO e INMOBILIARIA no ven la deuda: filtrar por ella les permitiría inferir quién es deudor
   // por el conjunto de resultados, aunque el DTO oculte el campo. Se rechaza en lugar de ignorarlo.
@@ -613,7 +614,7 @@ export async function createLote(data: any): Promise<Lote> {
   const copropietarioIds: number[] = data.copropietarioIds ?? [];
   if (copropietarioIds.includes(data.propietarioId)) throw principalEsCopropietarioError();
 
-  return prisma.$transaction(async (tx) => {
+  const alta = prisma.$transaction(async (tx) => {
     await bloquearCopropietarios(tx, copropietarioIds);
     return tx.lote.create({
       include: { propietario: { select: PERSONA_DEL_LOTE_SELECT }, ...INCLUDE_COPROPIETARIOS },
@@ -630,6 +631,7 @@ export async function createLote(data: any): Promise<Lote> {
         superficie: data.superficie,
         precio: data.precio,
         numPartido: data.numPartido,
+        partida: data.partida,
         alquiler: data.alquiler,
         nombreEspacioComun: data.nombreEspacioComun,
         capacidad: data.capacidad,
@@ -649,6 +651,9 @@ export async function createLote(data: any): Promise<Lote> {
         ...(ubicacionData && !data.ubicacionId && { ubicacion: { create: ubicacionData } }),
       },
     });
+  });
+  return alta.catch((e) => {
+    throw esViolacionPartidaPorPartido(e) ? partidaRepetidaError() : e;
   });
 }
 
@@ -785,7 +790,7 @@ export async function updatedLote(id: number, data: any, role?: string) {
     dataToUpdate.superficie = superficie;
   }
 
-  // Asignar el resto de los campos descriptivos (precio, descripción, deuda, número de partida…)
+  // Asignar el resto de los campos descriptivos (precio, descripción, deuda, partido, partida…)
   Object.assign(dataToUpdate, rest);
 
   try {
@@ -898,6 +903,7 @@ export async function updatedLote(id: number, data: any, role?: string) {
       (error as any).statusCode = 409;
       throw error;
     }
+    if (esViolacionPartidaPorPartido(e)) throw partidaRepetidaError();
     throw e; // Re-lanzar otros errores (los 500 los registra el error middleware)
   }
 }
@@ -911,6 +917,22 @@ function esViolacionAlquilerActivoPorLote(e: any): boolean {
   const target = e.meta?.target;
   if (typeof target === 'string') return target === INDICE_ALQUILER_ACTIVO_POR_LOTE;
   return Array.isArray(target) && (target.includes(INDICE_ALQUILER_ACTIVO_POR_LOTE) || (target.length === 1 && target[0] === 'loteId'));
+}
+
+// Partida única dentro de su partido (#429): índice único (numPartido, partida).
+export const MENSAJE_PARTIDA_REPETIDA = 'Ya existe otro lote con esa partida en el mismo partido.';
+
+function esViolacionPartidaPorPartido(e: unknown): boolean {
+  if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== 'P2002') return false;
+  const target = e.meta?.target;
+  if (typeof target === 'string') return target === 'Lote_numPartido_partida_key';
+  return Array.isArray(target) && target.includes('partida');
+}
+
+function partidaRepetidaError(): Error {
+  const error: any = new Error(MENSAJE_PARTIDA_REPETIDA);
+  error.statusCode = 409;
+  return error;
 }
 
 const ETIQUETA_ESTADO_LOTE: Partial<Record<EstadoLotePrisma, string>> = {
