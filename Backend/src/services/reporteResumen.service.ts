@@ -4,9 +4,10 @@
 import { Prisma } from '../generated/prisma';
 import type { BodyResumen } from '../validations/reporte.validation';
 import * as reporteService from './reporte.service';
-import type { CuotaVencidaFila } from './reporte.service';
+import { ESTADOS_OFRECIBLES, type CuotaVencidaFila, type InventarioPorEstado } from './reporte.service';
 import {
     generarResumen as generarResumenVertex,
+    type FechaISO,
     type ResumenEntrada,
     type ResumenGenerado,
     type ResumenSalida,
@@ -31,6 +32,76 @@ export function saldoPorFraccion(filas: Pick<CuotaVencidaFila, 'fraccion' | 'sal
 }
 
 /**
+ * Estados que componen `ofrecibles`, como los nombra el enum EstadoLote. Sale de ESTADOS_OFRECIBLES
+ * (reporte.service), que es el mismo arreglo con el que el reporte cuenta los ofrecibles: si cambia
+ * la regla de negocio, cambia en un solo lugar y la entrada del modelo la sigue sola.
+ */
+export const ofreciblesDefinicion = (): string[] => ESTADOS_OFRECIBLES.map(String);
+
+/**
+ * Total de lotes del inventario: la suma de porEstado. El reporte omite los estados en 0 y su
+ * universo ya excluye ELIMINADO, así que sumar lo que viene es el total del inventario.
+ */
+export function totalLotes(porEstado: Pick<InventarioPorEstado, 'cantidad'>[]): number {
+    return porEstado.reduce((total, e) => total + e.cantidad, 0);
+}
+
+// ------------------------------------------------------------------ Oración del inventario
+/**
+ * La oración del inventario la redacta el backend, no el modelo: es la cifra que más se prestaba a
+ * que inventara una relación falsa ("271 ofrecibles, de los cuales 268 disponibles y 20 vendidos").
+ * Acá ofrecibles, reservados y vendidos quedan como cantidades hermanas, nunca anidadas.
+ *
+ * Es pura y determinista: la misma entrada da siempre la misma frase, sin locale del sistema ni
+ * zona horaria (la fecha se parte del string de corte, que ya es la fecha de negocio).
+ */
+
+/** Fecha de corte YYYY-MM-DD como DD/MM/AAAA, sin pasar por Date (nada de zonas horarias). */
+function fechaDdMmAaaa(corte: FechaISO): string {
+    const [anio, mes, dia] = corte.split('-');
+    return `${dia}/${mes}/${anio}`;
+}
+
+/**
+ * Entero con separador de miles es-AR ("1234" → "1.234"). Escrito a mano y no con toLocaleString:
+ * el resultado no puede depender del ICU ni del locale de la instancia.
+ */
+export function enteroEsAr(n: number): string {
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+const lotes = (n: number) => `${enteroEsAr(n)} ${n === 1 ? 'lote' : 'lotes'}`;
+
+/**
+ * Oración determinista del inventario, que se antepone al texto del modelo. Usa las palabras del
+ * negocio ("disponibles o en promoción"), nunca los nombres del enum EstadoLote.
+ */
+export function oracionInventario(entrada: ResumenEntrada): string {
+    const { ofrecibles, total, porEstado } = entrada.inventario;
+    const fecha = fechaDdMmAaaa(entrada.corte);
+
+    if (total === 0) return `Al ${fecha} no hay lotes en el inventario.`;
+
+    const sobreTotal = `sobre un total de ${lotes(total)}`;
+    const primera =
+        ofrecibles === 0
+            ? `Al ${fecha} no hay lotes ofrecibles (disponibles o en promoción) ${sobreTotal}.`
+            : ofrecibles === 1
+              ? `Al ${fecha} hay 1 lote ofrecible (disponible o en promoción) ${sobreTotal}.`
+              : `Al ${fecha} hay ${enteroEsAr(ofrecibles)} lotes ofrecibles (disponibles o en promoción) ${sobreTotal}.`;
+
+    // Una clave ausente de porEstado vale 0: el reporte omite los estados sin lotes.
+    const reservados = porEstado.RESERVADO ?? 0;
+    const vendidos = porEstado.VENDIDO ?? 0;
+    const partes: string[] = [];
+    if (reservados > 0) partes.push(`${enteroEsAr(reservados)} ${reservados === 1 ? 'reservado' : 'reservados'}`);
+    if (vendidos > 0) partes.push(`${enteroEsAr(vendidos)} ${vendidos === 1 ? 'vendido' : 'vendidos'}`);
+    if (partes.length === 0) return primera;
+
+    return `${primera} Además hay ${partes.join(' y ')}.`;
+}
+
+/**
  * Calcula los 3 reportes en paralelo con los filtros del body y arma la entrada del modelo solo con
  * agregados: sin filas, ids de venta ni datos personales.
  */
@@ -47,6 +118,10 @@ export async function armarEntradaResumen(filtros: BodyResumen): Promise<Resumen
         periodo: ventas.periodo,
         inventario: {
             ofrecibles: inventario.totales.ofrecibles,
+            // La definición y el total van junto a la cifra para que el modelo no infiera la
+            // relación entre ofrecibles y porEstado (reservados y vendidos no son ofrecibles).
+            ofreciblesDefinicion: ofreciblesDefinicion(),
+            total: totalLotes(inventario.totales.porEstado),
             porEstado: Object.fromEntries(inventario.totales.porEstado.map((e) => [e.estado, e.cantidad])),
         },
         ventas: {
@@ -183,7 +258,15 @@ export function createReporteResumenService({
 
         registrar({ resultado: 'ok', ...metadatos });
         const { texto, puntos, datosFaltantes } = validacion.salida;
-        return { texto, puntos, datosFaltantes, modelo: generado.modelo, corte: entrada.corte };
+        // La oración del inventario se antepone DESPUÉS de validar: la escribe el backend con las
+        // cifras de la entrada, así que no tiene por qué pasar por el validador de cifras.
+        return {
+            texto: `${oracionInventario(entrada)} ${texto}`,
+            puntos,
+            datosFaltantes,
+            modelo: generado.modelo,
+            corte: entrada.corte,
+        };
     }
 
     return { resumirParaReunion };

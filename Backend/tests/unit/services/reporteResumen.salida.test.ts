@@ -9,6 +9,7 @@ import {
     cifrasDeEntrada,
     contarCifrasAjenas,
     lecturasDeCifra,
+    presentaSubconjuntoFalso,
     validarSalidaResumen,
 } from '../../../src/services/reporteResumen.salida';
 
@@ -16,7 +17,12 @@ import {
 const ENTRADA: ResumenEntrada = {
     corte: '2026-11-20',
     periodo: { desde: '2026-11-01', hasta: '2026-11-20' },
-    inventario: { ofrecibles: 41, porEstado: { DISPONIBLE: 38, EN_PROMOCION: 3, RESERVADO: 7, VENDIDO: 112 } },
+    inventario: {
+        ofrecibles: 41,
+        ofreciblesDefinicion: ['DISPONIBLE', 'EN_PROMOCION'],
+        total: 160,
+        porEstado: { DISPONIBLE: 38, EN_PROMOCION: 3, RESERVADO: 7, VENDIDO: 112 },
+    },
     ventas: {
         iniciadas: { cantidad: 3, montoUSD: '255000.00', cantidadAnterior: 5 },
         escrituradas: { cantidad: 2 },
@@ -115,7 +121,77 @@ describe('contarCifrasAjenas', () => {
     });
 });
 
+describe('presentaSubconjuntoFalso: red secundaria de relación entre cifras (AI-065)', () => {
+    // El caso de la auditoría: las tres cifras son correctas, la relación es falsa.
+    test.each([
+        'Hay 271 ofrecibles, de los cuales 268 disponibles y 20 vendidos.',
+        '271 lotes ofrecibles, entre ellos 7 reservados.',
+        '271 ofrecibles incluyendo 20 vendidos',
+        '271 ofrecibles, de las cuales 20 vendidas.',
+        '271 ofrecibles, de los que 7 reservados.',
+        '271 ofrecibles, entre los cuales 7 reservados.',
+        '271 ofrecibles, incluidos 20 vendidos.',
+        // El separador de miles no parte la oración: "1.234" no es un punto final.
+        '1.234 ofrecibles, de los cuales 1.200 vendidos.',
+    ])('presenta un subconjunto falso: %s', (texto) => {
+        expect(presentaSubconjuntoFalso(texto)).toBe(true);
+    });
+
+    test.each([
+        // Cifras hermanas, que es como las escribe el backend.
+        'Hay 271 ofrecibles y 20 vendidos.',
+        'Hay 41 lotes ofrecibles y 112 vendidos.',
+        'Quedan 41 lotes ofrecibles y 7 reservados.',
+        // Subconjunto real: disponibles sí son ofrecibles.
+        '271 ofrecibles, de los cuales 268 disponibles.',
+        // Cruza oración: los tres elementos tienen que estar en la misma.
+        'Quedan 271 lotes ofrecibles. De los vendidos, 20 se escrituraron.',
+        'Quedan 271 lotes ofrecibles; de los vendidos, 20 se escrituraron.',
+        // Sin "ofrecibles" no hay nada que chequear.
+        'Hay 27 reservados, de los cuales 20 ya se escrituraron.',
+    ])('no la dispara: %s', (texto) => {
+        expect(presentaSubconjuntoFalso(texto)).toBe(false);
+    });
+});
+
 describe('validarSalidaResumen', () => {
+    // Inventario del caso 271/268/20: las cifras están todas en la entrada, así que la regla de
+    // cifras no alcanza; lo que se rechaza es la relación.
+    const ENTRADA_271: ResumenEntrada = {
+        ...ENTRADA,
+        inventario: {
+            ofrecibles: 271,
+            ofreciblesDefinicion: ['DISPONIBLE', 'EN_PROMOCION'],
+            total: 298,
+            porEstado: { DISPONIBLE: 268, EN_PROMOCION: 3, RESERVADO: 7, VENDIDO: 20 },
+        },
+    };
+    const FRASE_FALSA = 'Hay 271 ofrecibles, de los cuales 268 disponibles y 20 vendidos.';
+
+    test('vendidos presentados como parte de ofrecibles en texto → relacion', () => {
+        expect(validarSalidaResumen(salida(FRASE_FALSA), ENTRADA_271)).toMatchObject({ ok: false, motivo: 'relacion' });
+        // Las cifras no son el problema: todas están en la entrada.
+        expect(validarSalidaResumen(salida(FRASE_FALSA), ENTRADA_271)).toMatchObject({ cifrasRechazadas: 0 });
+    });
+
+    test('lo mismo en un puntos[].detalle → relacion', () => {
+        const conDetalle = salida('Ok.', { puntos: [{ tema: 'Inventario', detalle: FRASE_FALSA, enlace: '/reportes' }] });
+        expect(validarSalidaResumen(conDetalle, ENTRADA_271)).toMatchObject({ ok: false, motivo: 'relacion' });
+    });
+
+    test('y en datosFaltantes[] → relacion', () => {
+        const conFaltante = salida('Ok.', { datosFaltantes: ['271 lotes ofrecibles, entre ellos 7 reservados.'] });
+        expect(validarSalidaResumen(conFaltante, ENTRADA_271)).toMatchObject({ ok: false, motivo: 'relacion' });
+    });
+
+    test.each([
+        'Hay 271 ofrecibles y 20 vendidos.',
+        '271 ofrecibles, de los cuales 268 disponibles.',
+        'Quedan 271 lotes ofrecibles. De los vendidos, 20 se escrituraron.',
+    ])('cifras hermanas o subconjunto real → ok: %s', (texto) => {
+        expect(validarSalidaResumen(salida(texto), ENTRADA_271)).toMatchObject({ ok: true });
+    });
+
     test('salida válida → ok con la salida parseada', () => {
         const r = validarSalidaResumen(salida('Se iniciaron 3 ventas por USD 255000.00.'), ENTRADA);
         expect(r).toEqual({ ok: true, salida: salida('Se iniciaron 3 ventas por USD 255000.00.'), cifrasRechazadas: 0 });

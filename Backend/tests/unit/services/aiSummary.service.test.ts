@@ -33,7 +33,12 @@ const MARCA_SALIDA = 'MARCA-TEXTO-GENERADO';
 const ENTRADA: ResumenEntrada = {
     corte: '2026-11-20',
     periodo: { desde: '2026-11-01', hasta: '2026-11-20' },
-    inventario: { ofrecibles: 41, porEstado: { DISPONIBLE: 38, EN_PROMOCION: 3, RESERVADO: 7, VENDIDO: 112 } },
+    inventario: {
+        ofrecibles: 41,
+        ofreciblesDefinicion: ['DISPONIBLE', 'EN_PROMOCION'],
+        total: 160,
+        porEstado: { DISPONIBLE: 38, EN_PROMOCION: 3, RESERVADO: 7, VENDIDO: 112 },
+    },
     ventas: {
         iniciadas: { cantidad: 3, montoUSD: MARCA_ENTRADA, cantidadAnterior: 5 },
         escrituradas: { cantidad: 2 },
@@ -176,8 +181,17 @@ describe('lo que se envía a Vertex AI', () => {
         expect(texto).toMatch(/No infieras causas/);
         expect(texto).toMatch(/datosFaltantes qué dato falta/);
         expect(texto).toMatch(/español rioplatense/);
-        expect(texto).toMatch(/entre 4 y 6 oraciones/);
+        expect(texto).toMatch(/entre 3 y 5 oraciones/);
+        // El inventario lo redacta el backend (oracionInventario), no el modelo.
+        expect(texto).toMatch(/no describe el inventario de lotes/);
         expect(texto).toMatch(/No des consejos ni opiniones sobre personas/);
+        // Relación entre cifras: ofrecibles no incluye reservados ni vendidos (fix 271/268/20).
+        expect(texto).toMatch(
+            /ofrecibles son únicamente los lotes en los estados de ofreciblesDefinicion\. Reservados, vendidos y los demás estados no son ofrecibles ni forman parte de ellos\./,
+        );
+        expect(texto).toMatch(
+            /No presentes una cifra como parte de otra \(por ejemplo con 'de los cuales', 'entre ellos' o 'incluyendo'\) salvo que la entrada indique esa relación\./,
+        );
     });
 });
 

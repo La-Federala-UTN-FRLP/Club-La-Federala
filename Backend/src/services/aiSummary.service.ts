@@ -33,6 +33,14 @@ export interface ResumenEntrada {
     periodo: { desde: FechaISO; hasta: FechaISO };
     inventario: {
         ofrecibles: number;
+        /**
+         * Estados que componen `ofrecibles`. Va en la entrada para que el modelo no tenga que
+         * deducir la relación entre `ofrecibles` y `porEstado`: lo arma reporteResumen.service
+         * desde ESTADOS_OFRECIBLES (reporte.service), así que acá no se duplica la lista.
+         */
+        ofreciblesDefinicion: string[];
+        /** Total de lotes del inventario: la suma de porEstado (el universo ya excluye ELIMINADO). */
+        total: number;
         /** Cantidad de lotes por EstadoLote (DISPONIBLE, EN_PROMOCION, RESERVADO, VENDIDO...). */
         porEstado: Record<string, number>;
     };
@@ -83,10 +91,12 @@ export const AI_SUMMARY_SYSTEM_INSTRUCTION = [
     'Redactás el resumen para una reunión de gestión de un loteo, a partir de los agregados de tres reportes (inventario, ventas y cuotas vencidas) que recibís en JSON.',
     'Reglas:',
     '- Usá solo cifras que aparezcan en la entrada, escritas tal cual. No calcules cifras nuevas (porcentajes, diferencias, promedios ni sumas) ni redondees.',
+    '- ofrecibles son únicamente los lotes en los estados de ofreciblesDefinicion. Reservados, vendidos y los demás estados no son ofrecibles ni forman parte de ellos.',
+    "- No presentes una cifra como parte de otra (por ejemplo con 'de los cuales', 'entre ellos' o 'incluyendo') salvo que la entrada indique esa relación.",
     '- No infieras causas ni hagas predicciones: describí lo que muestran los datos, no por qué pasa.',
     '- Si falta un dato para describir algo, no lo inventes: indicá en datosFaltantes qué dato falta.',
     '- Escribí en español rioplatense, con tono neutro y profesional.',
-    '- El campo texto tiene entre 4 y 6 oraciones.',
+    '- El campo texto tiene entre 3 y 5 oraciones y no describe el inventario de lotes: esa oración la agrega el sistema.',
     '- No des consejos ni opiniones sobre personas (clientes, compradores, inmobiliarias ni empleados) y no las nombres.',
     '- Cada punto tiene un tema (Comercial, Cobranzas o Inventario), un detalle breve con cifras de la entrada y un enlace. Usá como enlace solo rutas que vengan en la entrada; si no viene ninguna, usá /reportes.',
     '- Respondé solo con el JSON pedido.',
@@ -95,7 +105,7 @@ export const AI_SUMMARY_SYSTEM_INSTRUCTION = [
 export const AI_SUMMARY_RESPONSE_SCHEMA: Schema = {
     type: Type.OBJECT,
     properties: {
-        texto: { type: Type.STRING, description: 'Resumen de 4 a 6 oraciones.' },
+        texto: { type: Type.STRING, description: 'Resumen de 3 a 5 oraciones, sin describir el inventario de lotes.' },
         puntos: {
             type: Type.ARRAY,
             items: {
