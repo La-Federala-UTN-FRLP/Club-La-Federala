@@ -1,6 +1,8 @@
 // src/components/TablaVentas/utils/formatters.jsx
 import React from 'react';
 import StatusBadge from '../cells/StatusBadge';
+import { fmtMonto, fmtMontoSinMoneda } from '../../../../utils/pagoUtils';
+import { monedaDeVenta } from '../../../../utils/ventaState';
 
 // Formateadores específicos para la tabla de ventas
 
@@ -9,6 +11,17 @@ export const fmtMoney = (v) => {
   const n = Number(v);
   if (Number.isNaN(n)) return '—';
   return n.toLocaleString('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
+};
+
+/**
+ * Monto de una venta en la moneda de su plan vigente (#355, AI-066), con el formato de Pagos.
+ * Sin moneda determinada (sin plan, o planes vigentes de monedas distintas) se muestra el importe
+ * sin símbolo: no se asume ARS ni USD y no se convierte.
+ */
+export const fmtMontoVenta = (venta) => {
+  const monto = venta?.monto ?? venta?.amount;
+  const moneda = monedaDeVenta(venta);
+  return moneda ? fmtMonto(monto, moneda) : fmtMontoSinMoneda(monto);
 };
 
 export const fmtEstado = (s) => {

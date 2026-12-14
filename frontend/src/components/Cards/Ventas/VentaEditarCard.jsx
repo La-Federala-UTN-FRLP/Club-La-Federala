@@ -18,6 +18,7 @@ import {
   esVentaEditable,
   isVentaFinalizada,
   tienePlanVigente,
+  monedaDeVenta,
   MENSAJE_MONTO_BLOQUEADO_POR_PLAN
 } from "../../../utils/ventaState";
 import { toDateInputValue, fromDateInputToISO } from "../../../utils/ventaDateUtils";
@@ -535,6 +536,8 @@ export default function VentaEditarCard({
   const puedeEditarCobro = puedeEditarEstadoCobro(detalle?.estado);
   // #399: con plan de pagos vigente el monto queda bloqueado (dato ya incluido en la venta)
   const montoBloqueadoPorPlan = tienePlanVigente(detalle);
+  // #355: con planes vigentes de monedas distintas (requiere revisión) no se elige una.
+  const monedaMonto = montoBloqueadoPorPlan ? (monedaDeVenta(detalle) ?? "") : "USD";
 
   // FINALIZADA solo se muestra si está guardada en BD (no en cambios locales pendientes)
   const esFinalizada = isVentaFinalizada(detalle);
@@ -631,9 +634,9 @@ export default function VentaEditarCard({
                       disabled={!montoEditable}
                       readOnly={!montoEditable}
                     />
-                    {/* Mostrar USD como símbolo al final */}
+                    {/* #355: moneda del plan vigente; sin plan, USD como el alta (decisión pendiente, AI-066) */}
                     <span className="venta-monto-currency">
-                      {monto && Number(monto) > 0 ? "USD" : ""}
+                      {monto && Number(monto) > 0 ? monedaMonto : ""}
                     </span>
                   </div>
                 </div>

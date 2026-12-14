@@ -13,7 +13,7 @@ import {
 import { RECARGO_TIPO_OPTIONS } from "../../lib/constants/pagos";
 import NiceSelect from "../Base/NiceSelect.jsx";
 import { fmtMonto } from "../../utils/pagoUtils";
-import { fmtFecha } from "../Table/TablaVentas/utils/formatters";
+import { fmtFechaVencimiento } from "../../lib/fechas";
 import "../Cards/Base/cards.css";
 import "../../styles/venta-pagos.css";
 
@@ -158,7 +158,7 @@ export default function RecargoAplicarCard({ open, ventaId, cuota, moneda, onSuc
                   <div className="vp-pago-resumen__grid vp-pago-resumen__grid--recargo">
                     <div className="vp-pago-resumen__cell">
                       <span className="vp-pago-contexto-label">Vencimiento</span>
-                      <span className="vp-pago-contexto-value">{fmtFecha(cuota.fechaVencimiento)}</span>
+                      <span className="vp-pago-contexto-value">{fmtFechaVencimiento(cuota.fechaVencimiento)}</span>
                     </div>
                     <div className="vp-pago-resumen__cell">
                       <span className="vp-pago-contexto-label">Monto original</span>

@@ -16,21 +16,17 @@ import type {
     QueryReporteCuotasVencidas,
 } from '../validations/reporte.validation';
 import { diasInclusivos } from '../validations/reporte.validation';
+import { ZONA_NEGOCIO, diaCalendario, diaNegocio } from '../domain/fechaNegocio/fechaNegocio.rules';
 
 // Zona de negocio: el corte y los días de los períodos son días calendario de Buenos Aires.
-export const ZONA_NEGOCIO = 'America/Argentina/Buenos_Aires';
+// Definida en domain/fechaNegocio (#348): pagos y recargos usan el mismo día de referencia.
+export { ZONA_NEGOCIO };
 
 const MS_POR_DIA = 86_400_000;
 
 /** Fecha de corte: el día actual en Buenos Aires, YYYY-MM-DD. */
 export function fechaCorte(ahora: Date = new Date()): string {
-    // en-CA formatea como YYYY-MM-DD.
-    return new Intl.DateTimeFormat('en-CA', {
-        timeZone: ZONA_NEGOCIO,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-    }).format(ahora);
+    return diaNegocio(ahora);
 }
 
 export interface Periodo {
@@ -285,8 +281,8 @@ export function rangoNegocio({ desde, hasta }: Periodo): { gte: Date; lt: Date }
     return { gte: inicioDiaNegocio(desde), lt: inicioDiaNegocio(sumarDias(hasta, 1)) };
 }
 
-/** Día de Buenos Aires (YYYY-MM-DD) en el que cae un instante. */
-export const diaNegocio = (instante: Date): string => fechaCorte(instante);
+/** Día de Buenos Aires (YYYY-MM-DD) en el que cae un instante (domain/fechaNegocio, #348). */
+export { diaNegocio };
 
 export const enlaceVenta = (ventaId: number) => `/ventas?openId=${ventaId}`;
 
@@ -535,7 +531,7 @@ export const enlacePagosVenta = (ventaId: number) => `/ventas/${ventaId}/pagos`;
  * el frontend la manda a las 12:00Z y la API con "YYYY-MM-DD" la guarda a las 00:00Z. Su día es el
  * de UTC; pasarla a Buenos Aires correría al día anterior las guardadas a las 00:00Z.
  */
-export const diaVencimiento = (fechaVencimiento: Date): string => fechaVencimiento.toISOString().slice(0, 10);
+export const diaVencimiento = (fechaVencimiento: Date): string => diaCalendario(fechaVencimiento);
 
 /** Primer instante cuyo día de vencimiento es `corte`: vencida ⇔ fechaVencimiento < este límite. */
 export const limiteVencimiento = (corte: string): Date => new Date(`${corte}T00:00:00.000Z`);

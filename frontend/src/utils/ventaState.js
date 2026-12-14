@@ -183,6 +183,24 @@ export function tienePlanVigente(venta) {
 }
 
 /**
+ * Moneda en la que está expresado el monto de la venta: la de su plan de pagos vigente (#355, AI-066).
+ * La venta no tiene moneda propia; el plan debe sumar el monto sin conversión y el reemplazo no
+ * cambia la moneda.
+ *
+ * Devuelve null cuando no está determinada: sin plan vigente, o con más de un plan vigente de
+ * monedas distintas (financiación que requiere revisión), donde no se elige una.
+ * @param {{ planPagos?: Array<{ moneda?: string }> } | null | undefined} venta
+ * @returns {"ARS"|"USD"|null}
+ */
+export function monedaDeVenta(venta) {
+  if (!tienePlanVigente(venta)) return null;
+  const monedas = new Set(venta.planPagos.map((p) => p?.moneda));
+  if (monedas.size !== 1) return null;
+  const [moneda] = monedas;
+  return moneda === "ARS" || moneda === "USD" ? moneda : null;
+}
+
+/**
  * Verifica si el estadoCobro es editable según el estado de la venta
  * @param {string} estado - Estado actual de la venta
  * @returns {boolean}

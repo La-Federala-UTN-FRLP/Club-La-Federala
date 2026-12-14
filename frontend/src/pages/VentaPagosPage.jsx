@@ -6,6 +6,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { ArrowLeft, Wallet, CalendarRange, History } from "lucide-react";
 import { getPagosContextByVentaId } from "../lib/api/pagos";
 import { fmtFecha } from "../components/Table/TablaVentas/utils/formatters";
+import { fmtFechaVencimiento } from "../lib/fechas";
 import { getLoteIdFormatted } from "../components/Table/TablaLotes/utils/getters";
 import PlanCrearForm from "../components/Pagos/PlanCrearForm";
 import PagoRegistrarCard from "../components/Pagos/PagoRegistrarCard";
@@ -836,7 +837,7 @@ export default function VentaPagosPage() {
                     <tr key={c.id} className={rowClass || undefined}>
                       <td>{c.numeroCuota}</td>
                       <td>{c.tipoCuota ?? "—"}</td>
-                      <td>{fmtFecha(c.fechaVencimiento)}</td>
+                      <td>{fmtFechaVencimiento(c.fechaVencimiento)}</td>
                       <td className="vp-cell-num vp-cell-recargo">
                         {fmtMonto(c.montoRecargoManual ?? 0, monedaVistaPlan)}
                       </td>

@@ -1,6 +1,7 @@
 // domain/pagoState/pagoState.rules.ts
 // Reglas puras para cálculos y estados del submódulo Pagos (sin acceso a DB, sin Prisma Client)
 
+import { diaCalendario, diaNegocio } from '../fechaNegocio/fechaNegocio.rules';
 import { EstadoCuota, EstadoCobro } from '../../generated/prisma';
 import type { CuotaParaEvaluacion } from './pagoState.types';
 
@@ -89,16 +90,11 @@ export function determinarEstadoCuota(
   return EstadoCuota.PAGO_PARCIAL;
 }
 
-function inicioDiaLocal(d: Date): Date {
-  const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
-  return x;
-}
-
 /**
- * Vencida si saldoPendiente > 0 y el día de vencimiento es anterior al día de referencia
- * (comparación a nivel día civil, alineada al dominio: fechaVencimiento < hoy).
- * @param fechaReferencia - Si no se pasa, usa new Date() (útil para testear con fechas fijas)
+ * Vencida si saldoPendiente > 0 y el día calendario de vencimiento es anterior al día actual de
+ * Buenos Aires (#348, AI-066). Una cuota que vence hoy no está vencida durante todo ese día.
+ * Es la misma regla que el reporte de cuotas vencidas y no depende de la zona del proceso.
+ * @param fechaReferencia - Instante de referencia; si no se pasa, usa new Date() (útil para testear con fechas fijas)
  */
 export function estaCuotaVencida(
   fechaVencimiento: Date,
@@ -106,9 +102,8 @@ export function estaCuotaVencida(
   fechaReferencia: Date = new Date()
 ): boolean {
   if (saldoPendiente <= 0) return false;
-  const v = inicioDiaLocal(fechaVencimiento);
-  const r = inicioDiaLocal(fechaReferencia);
-  return v.getTime() < r.getTime();
+  // YYYY-MM-DD se ordena igual como texto que como fecha.
+  return diaCalendario(fechaVencimiento) < diaNegocio(fechaReferencia);
 }
 
 /**

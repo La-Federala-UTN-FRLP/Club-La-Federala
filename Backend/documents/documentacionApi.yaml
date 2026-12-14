@@ -3525,6 +3525,18 @@ components:
         inmobiliariaId: { type: integer, nullable: true, description: null = La Federala }
         createdAt: { type: string, format: date-time }
         updateAt: { type: string, format: date-time, nullable: true }
+        planPagos:
+          type: array
+          description: >-
+            Plan de pagos vigente de la venta (vacío si no tiene plan). `moneda` es la del plan y la de
+            `monto`: la venta no tiene moneda propia y no se convierte (#355). Con más de un plan vigente
+            (financiación que requiere revisión) el cliente no elige una moneda.
+          items:
+            type: object
+            required: [id, moneda]
+            properties:
+              id: { type: integer }
+              moneda: { $ref: '#/components/schemas/Moneda' }
     VentaListaResponse:
       type: object
       required: [success, data]

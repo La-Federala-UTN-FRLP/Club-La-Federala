@@ -19,10 +19,13 @@ const VENTA_INCLUDE = {
     compradores: true,
     lote: { include: { propietario: true, fraccion: { select: { numero: true } } } },
     inmobiliaria: true,
-    /** Plan vigente (tabla ventas: Con plan / Sin plan; acceso Pagos en canceladas) */
+    /**
+     * Plan vigente (tabla ventas: Con plan / Sin plan; acceso Pagos en canceladas). La moneda es la
+     * del plan, en la que está expresado Venta.monto (#355, AI-066): la venta no tiene moneda propia.
+     */
     planPagos: {
         where: { esVigente: true },
-        select: { id: true },
+        select: { id: true, moneda: true },
     },
     _count: {
         select: {
