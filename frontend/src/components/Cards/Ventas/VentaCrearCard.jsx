@@ -14,6 +14,7 @@ import { mapVentaBackendError } from "../../../utils/ventaErrorMapper";
 import { isFederalaInmobiliaria } from "../../../utils/inmobiliariaHelpers.js";
 import { montoVentaDesdeReserva } from "../../../utils/reservaMontoVenta.js";
 import { fmtMontoSinMoneda } from "../../../utils/pagoUtils.js";
+import MontoMonedaInput from "../Base/MontoMonedaInput.jsx";
 
 const INITIAL_ERRORS = {
   numero: null,
@@ -37,6 +38,8 @@ export default function VentaCrearCard({
   const [inmobiliariaId, setInmobiliariaId] = useState("");
   const [numero, setNumero] = useState("");
   const [monto, setMonto] = useState("");
+  // AI-067: moneda pactada de la venta directa (USD por defecto). Desde una reserva se hereda.
+  const [moneda, setMoneda] = useState("USD");
   const [tipoPago, setTipoPago] = useState("");
   const [plazoEscritura, setPlazoEscritura] = useState("");
 
@@ -104,6 +107,7 @@ export default function VentaCrearCard({
       setInmobiliariaId("");
       setNumero("");
       setMonto("");
+      setMoneda("USD");
       setTipoPago("");
       setPlazoEscritura("");
       setFechaVenta(toDateInputValue(new Date()));
@@ -181,6 +185,15 @@ export default function VentaCrearCard({
   }, [reservaDelLote, inmobiliariaFreezeada]);
 
   const montoCongeladoPorReserva = Boolean(reservaDelLote);
+  const monedaVenta = reservaDelLote ? (reservaDelLote.moneda || "USD") : moneda;
+
+  // Cambiar la moneda no reinterpreta el número: se pide el importe acordado en la nueva moneda.
+  function cambiarMoneda(nueva) {
+    if (nueva === moneda) return;
+    setMoneda(nueva);
+    setMonto("");
+    if (errors.monto) clearFieldError("monto");
+  }
 
   useEffect(() => {
     if (!reservaDelLote) return;
@@ -251,6 +264,7 @@ export default function VentaCrearCard({
         compradorId: compradores[0]?.id ? Number(compradores[0].id) : undefined,
         fechaVenta: fromDateInputToISO(fechaVenta) || new Date().toISOString(),
         monto: montoNum,
+        moneda: monedaVenta,
         estado: "INICIADA",
         numero: numeroTrim,
         tipoPago: String(tipoPago).trim(),
@@ -422,22 +436,18 @@ export default function VentaCrearCard({
                 <div className="field-row">
                   <div className="field-label">MONTO</div>
                   {montoCongeladoPorReserva ? (
-                    <div className="field-value is-readonly" title="Definido por la reserva">
-                      {monto ? `${fmtMontoSinMoneda(monto)} USD` : "—"}
+                    <div className="field-value is-readonly" title="Definido por la reserva (monto y moneda)">
+                      {monto ? `${fmtMontoSinMoneda(monto)} ${monedaVenta}` : "—"}
                     </div>
                   ) : (
-                    <div className="field-value p0 venta-monto-wrapper">
-                      <input
-                        className={`field-input ${errors.monto ? "is-invalid" : ""}`}
-                        type="number"
-                        min="0"
-                        step="100"
-                        value={monto}
-                        onChange={(e) => { setMonto(e.target.value); if (errors.monto) clearFieldError("monto"); }}
-                        style={{ paddingRight: 50 }}
-                      />
-                      <span className="venta-monto-currency">USD</span>
-                    </div>
+                    <MontoMonedaInput
+                      value={monto}
+                      onChange={(v) => { setMonto(v); if (errors.monto) clearFieldError("monto"); }}
+                      moneda={moneda}
+                      onMonedaChange={cambiarMoneda}
+                      invalid={Boolean(errors.monto)}
+                      ariaLabel="Monto de la venta"
+                    />
                   )}
                 </div>
                 {errors.monto && <div className="fieldError">{errors.monto}</div>}

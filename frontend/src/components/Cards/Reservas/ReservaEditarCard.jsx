@@ -76,6 +76,10 @@ export default function ReservaEditarCard({
   const [saving, setSaving] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
   const [numeroBackendError, setNumeroBackendError] = useState(null);
+  // AI-067: rectificación de la moneda (solo sin seña, sin venta y sin negociación; lo decide el servidor).
+  const [monedaNueva, setMonedaNueva] = useState(null);
+  const [ofertaNueva, setOfertaNueva] = useState("");
+  useEffect(() => { setMonedaNueva(null); setOfertaNueva(""); }, [open, detalle?.id, detalle?.moneda]);
   const [generalError, setGeneralError] = useState(null);
   // R-02 / AI-063: una reserva consumida por una venta conserva seña, cliente, fechas y estado como
   // historial de esa venta. El backend rechaza cambiarlos (409); acá se muestran como solo lectura.
@@ -248,6 +252,18 @@ export default function ReservaEditarCard({
     const currentSena = data.montoSeña; // el form field se llama montoSeña en schema
     if (currentSena !== initialSena) {
        patch.seña = currentSena ?? null; // Si es undefined/null enviar null
+       // AI-067: la seña está en la moneda de la reserva; se envía la moneda vista (409 si cambió).
+       if (detalle?.moneda) patch.moneda = detalle.moneda;
+    }
+
+    // AI-067: rectificación de moneda con la oferta acordada en la nueva moneda (no se convierte).
+    if (monedaNueva && detalle?.moneda && monedaNueva !== detalle.moneda) {
+      const n = Number(ofertaNueva);
+      if (ofertaNueva === "" || !Number.isFinite(n) || n <= 0) {
+        throw new Error(`Indicá la oferta acordada en ${monedaNueva}.`);
+      }
+      patch.moneda = monedaNueva;
+      patch.ofertaInicial = n;
     }
 
     // Inmobiliaria
@@ -420,6 +436,14 @@ export default function ReservaEditarCard({
   // Detectar si estamos en proceso de reactivación
   const estadoEnReactivacion = isExpirada && estadoSeleccionado === "ACTIVA";
   const senaSoloLectura = estaEliminada || isInmobiliaria || isExpirada || consumida;
+  const monedaReserva = detalle?.moneda ?? "USD";
+  const senaActual = Number(detalle?.seña ?? detalle?.sena ?? 0) || 0;
+  // AI-067: se ofrece rectificar la moneda solo sin venta, sin seña y sin negociación (oferta actual =
+  // inicial y estado ACTIVA). El servidor lo vuelve a verificar con el lote bloqueado.
+  const monedaRectificable = !estaEliminada && !consumida && senaActual === 0 && detalle?.moneda != null
+    && String(detalle?.estado ?? "").toUpperCase() === "ACTIVA"
+    && Number(detalle?.ofertaActual ?? detalle?.ofertaInicial) === Number(detalle?.ofertaInicial);
+  const rectificando = monedaNueva != null && monedaNueva !== monedaReserva;
 
   return (
     <>
@@ -579,18 +603,47 @@ export default function ReservaEditarCard({
                   {errors.plazoReserva && <div className="fieldError">{errors.plazoReserva.message}</div>}
               </div>
 
-                {/* OFERTA INICIAL (Read Only) */}
+                {/* OFERTA INICIAL (solo lectura; AI-067: en la moneda de la reserva, rectificable antes de compromisos) */}
                 <div className="field-row">
                     <div className="field-label">OFERTA INICIAL</div>
-                    <div className="field-value is-readonly">
-                       {(() => {
-                         const valor = detalle?.ofertaInicial;
-                         if (valor == null || valor === '' || valor === undefined) return "Sin información";
-                         const num = typeof valor === 'number' ? valor : Number(String(valor).replace(/[^0-9.-]/g, ''));
-                         if (isNaN(num)) return "Sin información";
-                         return num.toLocaleString("es-AR", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
-                       })()}
-                    </div>
+                    {rectificando ? (
+                      <div className="field-value p0 venta-monto-wrapper">
+                        <input
+                          className="field-input"
+                          type="number"
+                          inputMode="decimal"
+                          min="0"
+                          step="0.01"
+                          aria-label={`Oferta acordada en ${monedaNueva}`}
+                          placeholder={`Oferta en ${monedaNueva}`}
+                          value={ofertaNueva}
+                          onChange={(e) => setOfertaNueva(e.target.value)}
+                          style={{ paddingRight: "76px" }}
+                        />
+                        <select className="venta-monto-currency-select" aria-label="Moneda de la reserva" value={monedaNueva}
+                          onChange={(e) => { setMonedaNueva(e.target.value); setOfertaNueva(""); }}>
+                          <option value="USD">USD</option>
+                          <option value="ARS">ARS</option>
+                        </select>
+                      </div>
+                    ) : (
+                      <div className="field-value is-readonly venta-monto-wrapper">
+                         {(() => {
+                           const valor = detalle?.ofertaInicial;
+                           if (valor == null || valor === '' || valor === undefined) return "Sin información";
+                           const num = typeof valor === 'number' ? valor : Number(String(valor).replace(/[^0-9.-]/g, ''));
+                           if (isNaN(num)) return "Sin información";
+                           return num.toLocaleString("es-AR", { style: "currency", currency: monedaReserva, minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                         })()}
+                         {monedaRectificable && (
+                           <select className="venta-monto-currency-select" aria-label="Moneda de la reserva" value={monedaReserva}
+                             onChange={(e) => { setMonedaNueva(e.target.value); setOfertaNueva(""); }}>
+                             <option value="USD">USD</option>
+                             <option value="ARS">ARS</option>
+                           </select>
+                         )}
+                      </div>
+                    )}
                 </div>
 
                 <div className={`fieldRow ${errors.montoSeña ? "hasError" : ""}`}>
@@ -603,14 +656,14 @@ export default function ReservaEditarCard({
                         type="number"
                         inputMode="decimal"
                         min="0"
-                        step="100"
+                        step="0.01"
                         {...register("montoSeña", { valueAsNumber: true })}
                         style={{ paddingRight: "50px" }}
                         disabled={senaSoloLectura}
                         readOnly={senaSoloLectura}
                       />
                       <span style={{ position: "absolute", right: "12px", top: "50%", transform: "translateY(-50%)", color: "#6B7280", fontSize: "13px", pointerEvents: "none", fontWeight: 500 }}>
-                         USD
+                         {rectificando ? monedaNueva : monedaReserva}
                       </span>
                     </div>
                 </div>

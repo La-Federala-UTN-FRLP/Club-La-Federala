@@ -213,7 +213,7 @@ export async function reemplazarPlanPagoVigente(
 ) {
   const venta = await prisma.venta.findUnique({
     where: { id: ventaId },
-    select: { id: true, estado: true, estadoOperativo: true, monto: true },
+    select: { id: true, estado: true, estadoOperativo: true, monto: true, moneda: true },
   });
 
   if (!venta) {
@@ -254,7 +254,7 @@ export async function reemplazarPlanPagoVigente(
     throw conflicto(MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO);
   }
 
-  await assertFinanciacionSinRevision(prisma, ventaId, venta.monto);
+  await assertFinanciacionSinRevision(prisma, ventaId, venta.monto, venta.moneda);
 
   if (payload.moneda != null && String(payload.moneda) !== planVigente.moneda) {
     const error = new Error('No se permite cambiar la moneda al reemplazar el plan') as Error & {
@@ -322,7 +322,7 @@ export async function reemplazarPlanPagoVigente(
       throw conflicto(MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO);
     }
 
-    await assertFinanciacionSinRevision(tx, ventaId, ventaBloqueada.monto);
+    await assertFinanciacionSinRevision(tx, ventaId, ventaBloqueada.monto, ventaBloqueada.moneda);
 
     if (payload.origen === 'CORRECCION' && (await tx.pagoRegistrado.count({ where: { ventaId } })) > 0) {
       throw conflicto(MENSAJE_CORRECCION_CON_PAGOS);

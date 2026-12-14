@@ -40,10 +40,12 @@ const ENTRADA: ResumenEntrada = {
         porEstado: { DISPONIBLE: 38, EN_PROMOCION: 3, RESERVADO: 7, VENDIDO: 112 },
     },
     ventas: {
+        moneda: 'USD',
         iniciadas: { cantidad: 3, montoUSD: MARCA_ENTRADA, cantidadAnterior: 5 },
         escrituradas: { cantidad: 2 },
         canceladas: { cantidad: 1 },
     },
+    ventasOtrasMonedas: [],
     cuotasVencidas: { moneda: 'USD', saldo: '7200.00', cuotas: 10, porFraccion: { '2': '4800.00', '3': '1800.00', '1': '600.00' } },
 };
 

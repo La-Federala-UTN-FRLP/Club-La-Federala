@@ -40,10 +40,12 @@ export default function ReservaVerCard({
         ? val
         : Number(String(val).replace(/[^\d.-]/g, ""));
     if (!isFinite(n)) return NA;
+    // AI-067: en la moneda pactada de la reserva, con centavos.
     return n.toLocaleString("es-AR", {
       style: "currency",
-      currency: "USD",
-      maximumFractionDigits: 0,
+      currency: res?.moneda || "USD",
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
     });
   };
 

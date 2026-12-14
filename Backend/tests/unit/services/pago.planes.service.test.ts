@@ -96,7 +96,7 @@ const sinEscrituras = () => {
 
 beforeEach(() => {
     jest.clearAllMocks();
-    prisma.venta.findUnique.mockResolvedValue({ id: 1, estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 9000, reservaConsumo: null });
+    prisma.venta.findUnique.mockResolvedValue({ id: 1, estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 9000, moneda: 'ARS', reservaConsumo: null });
     // Reemplazo: plan vigente (planVigenteUnico). Alta: existencia de un vigente (findFirst).
     prisma.planPago.vigente.mockResolvedValue({ id: 7, version: 1, moneda: 'ARS', nombre: 'Plan', estadoPlan: 'VIGENTE' });
     prisma.planPago.findFirst.mockResolvedValue({ id: 7 });
@@ -112,7 +112,7 @@ beforeEach(() => {
 
     saldoEnTx = sumas(9000, 1000);
     vigenteEnTx = { id: 7 };
-    mockTx.$queryRaw.mockResolvedValue([{ estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 9000 }]);
+    mockTx.$queryRaw.mockResolvedValue([{ estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 9000, moneda: 'ARS' }]);
     mockTx.planPago.findFirst.mockImplementation(async () => vigenteEnTx);
     mockTx.planPago.vigente.mockImplementation(async () => vigenteEnTx);
     despacharFindMany(mockTx.planPago, () => planesBase);
@@ -204,7 +204,7 @@ describe('reemplazarPlanPagoVigente (#399)', () => {
     });
 
     test('venta cancelada mientras esperaba el lock → 409 sin escrituras', async () => {
-        mockTx.$queryRaw.mockResolvedValue([{ estado: 'CANCELADA', estadoOperativo: 'OPERATIVO', monto: 9000 }]);
+        mockTx.$queryRaw.mockResolvedValue([{ estado: 'CANCELADA', estadoOperativo: 'OPERATIVO', monto: 9000, moneda: 'ARS' }]);
 
         await expect(reemplazo()).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_VENTA_CANCELADA_SIN_PLANES });
         sinEscrituras();
@@ -227,7 +227,7 @@ describe('reemplazarPlanPagoVigente (#399)', () => {
     });
 
     test('venta dada de baja mientras esperaba el lock → 409 sin escrituras', async () => {
-        mockTx.$queryRaw.mockResolvedValue([{ estado: 'INICIADA', estadoOperativo: 'ELIMINADO', monto: 9000 }]);
+        mockTx.$queryRaw.mockResolvedValue([{ estado: 'INICIADA', estadoOperativo: 'ELIMINADO', monto: 9000, moneda: 'ARS' }]);
 
         await expect(reemplazo()).rejects.toMatchObject({ statusCode: 409, message: 'La venta está eliminada' });
         sinEscrituras();
@@ -280,14 +280,14 @@ describe('createPlanPagoInicial (#399)', () => {
     });
 
     test('venta cancelada → 409 sin abrir la transacción', async () => {
-        prisma.venta.findUnique.mockResolvedValue({ id: 1, estado: 'CANCELADA', estadoOperativo: 'OPERATIVO', monto: 9000, reservaConsumo: null });
+        prisma.venta.findUnique.mockResolvedValue({ id: 1, estado: 'CANCELADA', estadoOperativo: 'OPERATIVO', monto: 9000, moneda: 'ARS', reservaConsumo: null });
 
         await expect(alta()).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_VENTA_CANCELADA_SIN_PLANES });
         expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     test('venta cancelada mientras esperaba el lock → 409 sin crear el plan', async () => {
-        mockTx.$queryRaw.mockResolvedValue([{ estado: 'CANCELADA', estadoOperativo: 'OPERATIVO', monto: 9000 }]);
+        mockTx.$queryRaw.mockResolvedValue([{ estado: 'CANCELADA', estadoOperativo: 'OPERATIVO', monto: 9000, moneda: 'ARS' }]);
 
         await expect(alta()).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_VENTA_CANCELADA_SIN_PLANES });
         expect(mockTx.planPago.create).not.toHaveBeenCalled();
@@ -307,7 +307,7 @@ describe('createPlanPagoInicial (#399)', () => {
     });
 
     test('el monto de la venta cambió mientras esperaba el lock → 409 sin crear el plan', async () => {
-        mockTx.$queryRaw.mockResolvedValue([{ estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 9500 }]);
+        mockTx.$queryRaw.mockResolvedValue([{ estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 9500, moneda: 'ARS' }]);
 
         await expect(alta()).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_MONTO_VENTA_CAMBIO });
         expect(mockTx.planPago.create).not.toHaveBeenCalled();

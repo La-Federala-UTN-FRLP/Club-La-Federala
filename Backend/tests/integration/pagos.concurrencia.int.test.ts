@@ -51,7 +51,7 @@ async function ventaSinPlan(monto = MONTO_VENTA) {
     const lote = await crearLote();
     await prisma.lote.update({ where: { id: lote.id }, data: { precio: D(monto) } });
     const comprador = await crearPersona();
-    const venta = await createVenta({
+    const venta = await createVenta({ moneda: 'ARS',
         loteId: lote.id, compradorId: comprador.id, numero: `V-${siguiente()}`,
         fechaVenta: new Date().toISOString(), monto: Number(monto), tipoPago: 'CUOTAS',
     } as any);

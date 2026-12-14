@@ -60,11 +60,11 @@ async function ventaSinPlanes() {
     const lote = await crearLote();
     await prisma.lote.update({ where: { id: lote.id }, data: { precio: D(10000) } });
     const cliente = await crearPersona();
-    await createReserva({
+    await createReserva({ moneda: 'ARS',
         fechaReserva: new Date().toISOString(), loteId: lote.id, clienteId: cliente.id, numero: `R-${siguiente()}`,
         fechaFinReserva: new Date(Date.now() + 15 * DIA).toISOString(), ofertaInicial: 10000, sena: 1000,
     }, ADMIN);
-    const venta = await createVenta({
+    const venta = await createVenta({ moneda: 'ARS',
         loteId: lote.id, compradorId: cliente.id, numero: `V-${siguiente()}`, fechaVenta: new Date().toISOString(),
         monto: 10000, tipoPago: 'CUOTAS',
     } as any);

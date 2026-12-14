@@ -5156,3 +5156,151 @@ Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.
 
 #### Evidencia / archivos relacionados
 ```
+
+### AI-067 — Vencimientos con el día de Buenos Aires y monto de la venta en la moneda de su plan (#348, #355)
+
+**Fecha:** 2026-12-14
+**Área:** Backend / Pagos, reportes y ventas; Frontend / Pagos y ventas
+**Herramientas:** Claude Code (Cursor)
+
+#### Problema
+
+- **#348.** `estaCuotaVencida` (`pagoState.rules.ts`) comparaba días con `setHours(0, 0, 0, 0)`, es decir, con la zona del proceso. Cloud Run corre en UTC: entre las 21:00 y las 24:00 de Argentina una cuota que vence hoy aparecía vencida en pagos (marca, contador del resumen) y el recargo por mora se aceptaba, mientras el reporte de cuotas vencidas (CCLF-55, AI-025) la dejaba afuera. Además, con el proceso en hora de Argentina, una cuota guardada a las 00:00Z (API con "YYYY-MM-DD") aparecía vencida durante todo su propio día. La pantalla de pagos mostraba ese vencimiento con `toLocaleDateString`, que en Argentina lo corre al día anterior.
+- **#355.** La ficha de la venta mostraba el monto en USD fijo y sin centavos, el listado en ARS fijo y sin centavos, y la edición con el rótulo "USD" fijo. El reporte de ventas y la pantalla de pagos usan la moneda del plan. La API de ventas solo informaba el id del plan vigente, sin su moneda.
+
+Reproducido antes de corregir:
+
+| Caso | Antes | Después |
+|---|---|---|
+| Vence 14/12 (00:00Z o 12:00Z), proceso en UTC, 14/12 21:30 y 23:30 de Argentina | vencida en pagos, no en el reporte; recargo aceptado | no vencida en los dos; recargo 409 |
+| Vence 14/12 00:00Z, proceso en hora de Argentina, 14/12 20:30 | vencida | no vencida |
+| 15/12 00:30 de Argentina | vencida | vencida (sin cambio) |
+| Ficha de una venta con plan en ARS de 18.000 | US$ 18.000 | $ 18.000,00 |
+| Listado de una venta con plan en USD de 18.000 | $ 18.000 | US$ 18.000,00 |
+| Monto 18.000,50 en ficha o listado | 18.001 | 18.000,50 |
+| Edición de una venta con plan en ARS | rótulo USD | rótulo ARS |
+| Vencimiento 14/12 00:00Z en pantalla de pagos (navegador en Argentina) | 13/12/2026 | 14/12/2026 |
+
+Integración con services reales (`pagos.vencimiento.int.test.ts`, proceso en UTC): con la regla anterior fallaban sus 3 tests; `ventas.moneda.int.test.ts` fallaba 3 de 3 con el `include` anterior.
+
+#### Prompt / intención
+
+D3.3: resolver #348 y #355 con cambios localizados, sin auditoría general, sin migraciones ni campo de moneda en `Venta`, sin conversiones ni cotizaciones, sin repetir ni modificar la política monetaria de #401 (PR aparte, no mergeado al empezar) y sin activar T-10. Presentar como pendiente toda ambigüedad funcional sobre monedas. Sin commits ni PR.
+
+#### Propuesta generada por IA
+
+- **Fechas.** Distinguir instantes reales ("ahora", `createdAt`, `fechaPago`) de fechas calendario guardadas como instante (`fechaVencimiento`). Nuevo módulo puro `domain/fechaNegocio/fechaNegocio.rules.ts` con `ZONA_NEGOCIO`, `diaNegocio(instante)` (día de Buenos Aires con `Intl` y zona explícita) y `diaCalendario(fecha)` (parte de fecha en UTC, la convención de AI-025 y de `pago.validation`). `estaCuotaVencida` compara `diaCalendario(vencimiento) < diaNegocio(ahora)` y conserva la condición de saldo. El reporte toma `fechaCorte`, `diaNegocio`, `diaVencimiento` y `ZONA_NEGOCIO` del mismo módulo, sin cambiar sus exports. Los llamadores (contexto de pagos, registro de pago, recargo, contexto de reemplazo) no cambian. Sin desplazamiento fijo de tres horas en la regla, sin tocar `TZ` global ni agregar dependencias. En el frontend, `fmtFechaVencimiento` (`lib/fechas.js`) muestra el día guardado en las tres pantallas de pagos que muestran vencimientos.
+- **Monedas.** La fuente autoritativa es `PlanPago.moneda` del plan vigente: `Venta` no tiene moneda, el plan debe cubrir el monto sin conversión, el reemplazo rechaza otra moneda y la corrección de monto la copia. Ningún camino deja planes en CANCELADO, así que el plan vigente y el último plan coinciden fuera de las financiaciones que requieren revisión. Exponer `moneda` en `planPagos` (solo vigentes) de la respuesta de ventas, documentarlo en la OpenAPI y agregar `monedaDeVenta` en el frontend: devuelve la moneda si todos los planes vigentes la comparten y null en otro caso (sin plan, o varios vigentes de monedas distintas). Ficha y listado con `fmtMonto` (formato de pagos, dos decimales); la edición rotula la moneda del plan.
+
+#### Validación humana
+
+- El alcance, la regla de vencimiento y las pruebas exigidas (14/12 a las 20:30, 21:30, 23:30 y 15/12 a las 00:30, proceso en UTC, cambio de mes y de año, pagos frente al reporte, recargos, cuotas pagas y parciales, PostgreSQL 17) los fijó la persona responsable en la consigna de D3.3.
+- La persona fijó que la moneda del plan se usa cuando está determinada y que las decisiones de la sección siguiente requieren su aprobación antes de cambiar reglas.
+- La revisión cruzada queda a cargo del PR.
+
+#### Decisión adoptada
+
+- **Regla de vencimiento (aprobada en la consigna):** una cuota con saldo está vencida cuando su fecha calendario de vencimiento es anterior al día actual de Buenos Aires; la que vence hoy no está vencida durante ese día. Una sola implementación para pagos, recargos y reporte. Registrada en RN-008.
+- **Moneda determinada:** ficha, listado y edición de la venta muestran la moneda del plan vigente, sin conversión, con dos decimales. Con varios planes vigentes de monedas distintas no se elige una: el importe va sin símbolo (y sin rótulo en la edición).
+- **Venta sin plan, sin cambio de regla:** alta, ficha y edición siguen en USD (convención de AI-020, `MONEDA_VENTA_SIN_PLAN`, también la del reporte de ventas); la pantalla de pagos sigue sin moneda ("se define al crear el plan"). El listado, que la mostraba en ARS sin respaldo en ninguna regla, ahora muestra el importe sin símbolo para no afirmar una moneda.
+- **Pendientes para aprobación (sin cambios en esta entrega):**
+  1. *Moneda de una venta sin plan.* Hoy: USD en alta, ficha, edición y reporte; sin moneda en pagos y listado. Alternativas: (a) USD hasta que exista el plan, en todas las pantallas; (b) "a definir" en todas y que el reporte las informe aparte; (c) elegir la moneda en el alta, lo que requiere persistirla en `Venta` (migración). Recomendación: (a) a corto plazo, porque coincide con el alta y el reporte, y (c) si el Club opera ventas en pesos desde el inicio.
+  2. *Elegir ARS después de un alta rotulada en USD.* El plan puede crearse en ARS sobre un monto cargado como USD, y el número no se convierte (US$ 18.000 pasa a ser $ 18.000). Alternativas: advertirlo al crear el plan; exigir que coincida con la moneda del alta (requiere persistirla); dejarlo como está. Recomendación: advertencia en el alta del plan, sin bloquear.
+  3. *Moneda de la reserva y de la seña.* `Reserva.sena`, las ofertas y `Lote.precio` no tienen moneda; el plan inicial resta la seña del monto sin conversión, así que hoy se asume la moneda del plan. Recomendación: confirmar que la seña se pacta en la moneda de la operación.
+  4. *Precio del lote y moneda de la financiación.* El precio de lista se muestra en USD por convención del frontend (AI-024; `Lote.precio` no tiene moneda) y la venta desde la reserva hereda la oferta como monto; no hay regla que relacione ese precio con un plan en ARS. Recomendación: documentar que el precio de lista es en USD y que una venta en ARS se pacta aparte.
+  5. *Filtro de monto del listado.* Compara importes de distintas monedas como un solo número y su rótulo dice USD. Alternativas: filtrar también por moneda; rotularlo sin moneda; quitar el rango. Recomendación: agregar el filtro por moneda junto al rango.
+  6. *Persistir la moneda en `Venta`.* Solo hace falta si se adopta 1(c) o 2 con bloqueo; requiere migración y backfill desde el plan.
+- **Fuera de alcance, informado:** las reservas vencen con `fechaFinReserva <= ahora` y el frontend guarda el fin a las 12:00Z (09:00 de Argentina del último día); las prioridades lo guardan a las 23:59:59Z (20:59 de Argentina); la promoción no tiene decidido si su día de fin se incluye (R-06). Son instantes, no fechas calendario, y sus reglas de expiración no cambian sin aprobación.
+
+#### Evidencia / archivos relacionados
+
+Verificado:
+
+- Backend (Node 22.23.4): `npm run typecheck` OK; `TZ=UTC npx jest --runInBand` 128 suites y 4558 tests OK; suites afectadas también con la zona de la máquina (America/Buenos_Aires), 24 suites y 638 tests OK; `npm run build` OK.
+- Integración contra PostgreSQL 17.12 descartable (`db-test`, migraciones existentes aplicadas a la base vacía, sin migraciones nuevas): `TZ=UTC npm run test:integration` 20 suites y 368 tests OK, con `pagos.vencimiento` y `ventas.moneda` nuevos.
+- Frontend: `vitest run` 26 archivos y 215 tests OK, incluidos los dos archivos nuevos (23 tests); `npm run lint:baseline` sin errores nuevos (111 frente a 112 del baseline, que no se poda en esta entrega); `npm run build` OK.
+- Pruebas nuevas: `pagoState.rules.test.ts` (cada caso con el proceso en UTC, Buenos Aires, Tokio y Los Ángeles), `fechaNegocio.rules.test.ts` (pagos y reporte deciden igual sobre una grilla de vencimientos e instantes), `fechas.vencimiento.test.js`, `VentaMoneda.test.jsx` (ficha, listado y edición en ARS, USD, sin plan, ambigua y con centavos).
+
+No verificado:
+
+- Recorrido manual en el navegador.
+
+Integración con `main` (a652f0e: #435/AI-064 precisión monetaria, #438/AI-065 resumen de IA, #440 auditoría de infraestructura, #439 errores de ventas y UX): la rama avanzó por fast-forward desde 2f04ebb y esta entrega se reaplicó encima sin conflictos ni marcadores. No se toca la aritmética de importes, M3 (`CUOTAS_NO_COINCIDEN_CON_PLAN`), `mapNumeroDuplicado` ni el resumen de IA. Archivos compartidos: `pagoState.rules.ts` (las funciones de #435 quedan intactas; esta entrega agrega un import y cambia solo `estaCuotaVencida`), `pagoState.rules.test.ts` (casos nuevos al final), `venta.service.ts` (`moneda` en el `include` del plan vigente, junto a la traducción de P2002 de #439), `VentaPagosPage.jsx` (solo el formato del vencimiento), `documentacionApi.yaml` (schema `Venta`), `reglas-negocio.md` (bullets al final de RN-008) y este archivo. Después de integrar: `npm run typecheck` OK; 30 suites unitarias dirigidas (precisión, vencimientos, pagos, ventas y número duplicado, reportes, resumen de IA, OpenAPI) con 864 tests OK; 8 suites de integración en PostgreSQL 17 (precisión, vencimientos, monedas, M3, coherencia, concurrencia de pagos, reportes) con 96 tests OK; frontend, 21 archivos dirigidos y 147 tests OK, lint sin errores nuevos. Esta entrada es AI-067: AI-064 y AI-065 ya estaban en `main`, y AI-066 lo usa el PR #441 (correcciones menores de #413), abierto al cerrar esta entrega.
+
+Archivos:
+
+- `Backend/src/domain/fechaNegocio/fechaNegocio.rules.ts` (nuevo)
+- `Backend/src/domain/pagoState/pagoState.rules.ts`
+- `Backend/src/services/reporte.service.ts`
+- `Backend/src/services/venta.service.ts`
+- `Backend/documents/documentacionApi.yaml`
+- `Backend/tests/unit/domain/pagoState.rules.test.ts`, `Backend/tests/unit/domain/fechaNegocio.rules.test.ts`
+- `Backend/tests/integration/pagos.vencimiento.int.test.ts`, `Backend/tests/integration/ventas.moneda.int.test.ts`
+- `frontend/src/lib/fechas.js`, `frontend/src/lib/fechas.vencimiento.test.js`
+- `frontend/src/pages/VentaPagosPage.jsx`, `frontend/src/components/Pagos/PagoRegistrarCard.jsx`, `frontend/src/components/Pagos/RecargoAplicarCard.jsx`
+- `frontend/src/utils/ventaState.js`
+- `frontend/src/components/Cards/Ventas/VentaVerCard.jsx`, `VentaEditarCard.jsx`, `VentaMoneda.test.jsx`
+- `frontend/src/components/Table/TablaVentas/utils/formatters.jsx`, `presets/ventas.table.jsx`
+- `docs/domain/reglas-negocio.md` (RN-008)
+- Issues #348 y #355 · CCLF-37 (V4), CCLF-54 (AI-020), CCLF-55 (AI-025)
+
+#### Fase B — Modelo comercial de monedas (aprobado)
+
+Integrado sobre `a652f0e` (fase A aprobada). Las decisiones funcionales B1 a B8 las aprobó la persona responsable; esta fase resuelve los pendientes 1 a 6 de arriba.
+
+**Modelo.**
+
+- `Reserva.moneda` y `Venta.moneda` (enum `Moneda` existente, `NOT NULL DEFAULT 'USD'`). `Venta.moneda` es la fuente autoritativa: el reporte de ventas, el resumen de IA, la ficha, el listado y la edición la leen; `MONEDA_VENTA_SIN_PLAN` se elimina. Lotes y promociones siguen en USD.
+- Reserva: oferta inicial, contraofertas y seña en su moneda. Venta directa: ARS o USD, USD por defecto. Venta desde la reserva: hereda su moneda (otra moneda es 400), y el consumo de la reserva se condiciona también a la moneda y a las ofertas leídas.
+- Plan: hereda `Venta.moneda`. `moneda` deja de ser obligatoria en el alta del plan; si llega distinta, 409. Reemplazo y corrección de monto ya copiaban la moneda del plan, que ahora coincide con la venta.
+- M3: `evaluarBaseFinanciacion` y `assertFinanciacionSinRevision` reciben la moneda de la venta (que `bloquearVenta` ya devuelve) y agregan la causa `MONEDA_PLAN_NO_COINCIDE_CON_VENTA`. Bloquea pagos y recargos igual que las demás causas.
+
+**Rectificaciones (antes de compromisos).**
+
+- Venta: solo directa, sin ningún plan y sin BOLETO ni ESCRITURA operativos. Moneda y monto van juntos (sin monto, 400). Con reserva, plan o documento, 409 con el motivo. Bajo `bloquearVenta`, el mismo lock del alta del plan y de `saveFileMetadata` para documentos contractuales.
+- Reserva: sin seña, sin venta, no eliminada y con una sola `OfertaReserva`. Moneda y oferta nueva van juntas; actualiza `ofertaInicial`, `ofertaActual` y el registro "Oferta Inicial". Bajo el lock del lote (`bloquearLote`), el mismo de la venta que la consume. La moneda reenviada sin cambio funciona como moneda esperada: si otra rectificación la cambió entretanto, 409.
+- **Regla conservadora a confirmar:** una reserva con contraofertas (más de una oferta registrada) no se rectifica, aunque no tenga seña. Las decisiones aprobadas no dicen qué hacer con la historia de negociación en la moneda anterior, y reescribirla reinterpretaría importes. Alternativa si el Club lo pide: permitirla y dejar la historia como está.
+
+**Migración `20261214120000_moneda_reserva_venta`.**
+
+Es aditiva y determinista:
+
+1. Si alguna venta tiene planes en más de una moneda, se detiene con `RAISE EXCEPTION` y lista sus ids, antes de cualquier cambio. No elige una moneda.
+2. Agrega las columnas con USD por defecto.
+3. `Venta.moneda` toma la moneda de sus planes (única, por el paso 1).
+4. `Reserva.moneda` toma la de la venta que la consumió.
+5. Las ventas sin plan y las reservas libres quedan en USD, la convención vigente desde AI-020.
+
+No modifica importes ni borra registros.
+
+**Despliegue y vuelta atrás.** La versión anterior del backend es compatible con el esquema, pero no con las reglas:
+
+- *Compatibilidad estructural.* El backend anterior arranca y opera sobre el esquema nuevo: ignora las dos columnas, que tienen valor por defecto, y sus altas quedan en USD.
+- *Sin compatibilidad funcional.* El backend anterior no aplica las reglas monetarias. Crea planes en cualquier moneda sin heredar la de la venta, no protege la moneda de reservas y ventas, y muestra o informa en USD algunas ventas en ARS sin plan. Un plan creado así en otra moneda queda en revisión M3 (`MONEDA_PLAN_NO_COINCIDE_CON_VENTA`) cuando vuelve el backend nuevo. No se corrige solo.
+- *Las columnas no se eliminan.* `Reserva.moneda` y `Venta.moneda` guardan la moneda pactada de cada operación, que no se reconstruye desde otros datos (una venta ARS sin plan, por ejemplo). Quitarlas o revertir el backfill pierde información económica.
+- *Ante un rollback de la aplicación:*
+  - conservar el esquema y el historial;
+  - restringir operativamente las escrituras que el backend anterior haría incompatibles: altas de planes, correcciones y refinanciaciones de ventas en ARS, y cambios de moneda;
+  - preferir una corrección hacia adelante.
+
+No se agregan mecanismos de rollback ni cambios de infraestructura. El procedimiento general de rollback de la aplicación sigue siendo el de `docs/cloud/g5/recuperacion.md`.
+
+**Frontend.**
+
+- Reserva y venta directa: selector de moneda junto al importe. Cambiar de moneda vacía el importe para pedirlo de nuevo.
+- Moneda heredada (venta desde reserva, venta con plan, plan nuevo): de solo lectura.
+- Importes con dos decimales.
+- Filtro de ventas por moneda. El rango de monto se aplica sobre una sola moneda: la elegida, o USD si se eligen varias o ninguna.
+
+**Reportes e IA.** Agregados por `Venta.moneda`: USD en `ventas` y cada otra moneda en `ventasOtrasMonedas`, con la instrucción de informarlas por separado y no sumar entre monedas. La oración determinista del inventario (#438) y el contrato público del resumen no cambian.
+
+**Seeds.** Staging: R09 (reserva ARS sin seña), V16 (venta ARS con plan de 12 cuotas en ARS) y V18 (venta ARS sin plan). `verify.ts` comprueba que la reserva consumida y los planes coincidan con la moneda de la venta. QA: moneda explícita, USD.
+
+**Pendiente con el Club.** No hay regla para pagos ni señas recibidos físicamente en otra moneda que la pactada (por ejemplo, una seña en pesos de una reserva en dólares). Hoy se registran en la moneda pactada, sin conversión ni cotización. Si el Club los necesita, hace falta una decisión sobre cotización y registro (fuera de alcance: sin conversiones, cotizaciones ni pagos multimoneda).
+
+**Verificado (fase B).**
+
+- Backend: `tsc` (src y tests) OK; `TZ=UTC npx jest` 130 suites y 4634 tests OK; `npm run build` OK; `prisma migrate diff` contra la base migrada, vacío.
+- Integración PostgreSQL 17 (`TZ=UTC`): 22 suites y 415 tests OK. Incluye la nueva `monedas.modelo.int.test.ts` (22 tests: herencia, rectificaciones y rechazos, los 3 pares de concurrencia en ambos órdenes, M3, reporte, backfill y aborto de la migración ante una contradicción).
+- Frontend: `vitest run` 34 archivos y 262 tests OK; `npm run lint:baseline` sin errores nuevos; `npm run build` OK.
+- No verificado: recorrido manual en el navegador, migración sobre una copia de staging, Vertex AI real (solo mocks).

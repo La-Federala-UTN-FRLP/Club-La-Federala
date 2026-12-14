@@ -317,7 +317,7 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
   const saldoReemplazo = planVigente ? await calcularSaldoPendienteRealPlan(planVigente.id, db) : null;
   // Misma evaluación que bloquea el reemplazo en el servidor: si el plan inicial no coincide con
   // monto − seña, el saldo a refinanciar no es determinable y el frontend muestra el aviso.
-  const baseFinanciacion = await evaluarBaseFinanciacion(db, ventaId, venta.monto);
+  const baseFinanciacion = await evaluarBaseFinanciacion(db, ventaId, venta.monto, venta.moneda);
   const pagosPlanVigente = planVigente
     ? roundMoney2(pagos.filter((p) => p.planPagoId === planVigente.id).reduce((acc, p) => acc + toNum(p.monto), 0))
     : null;
@@ -359,6 +359,8 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
       numero: venta.numero,
       fechaVenta: venta.fechaVenta,
       monto: toNum(venta.monto),
+      // AI-067: moneda pactada de la venta; el plan (y sus cuotas, pagos y recargos) la hereda.
+      moneda: venta.moneda,
       estado: venta.estado,
       estadoCobro: venta.estadoCobro,
       lote: venta.lote,
@@ -421,7 +423,8 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
 interface CreatePlanPayload {
   nombre: string;
   tipoFinanciacion: string;
-  moneda: string;
+  /** Opcional (AI-067): el plan hereda la moneda de la venta; si viene, debe ser esa. */
+  moneda?: string;
   cantidadCuotas: number;
   montoTotalPlanificado: number;
   fechaInicio: string;
@@ -437,6 +440,11 @@ interface CreatePlanPayload {
   observaciones?: string;
 }
 
+/** AI-067: la financiación hereda la moneda de la venta; no se crea un plan en otra moneda. */
+export function mensajeMonedaPlanDistinta(monedaVenta: string): string {
+  return `La venta está pactada en ${monedaVenta}: el plan de pagos se crea en esa moneda. Revisá la venta y volvé a armar el cronograma. No se hicieron cambios.`;
+}
+
 export async function createPlanPagoInicial(
   ventaId: number,
   payload: CreatePlanPayload,
@@ -449,6 +457,7 @@ export async function createPlanPagoInicial(
       estado: true,
       estadoOperativo: true,
       monto: true,
+      moneda: true,
       reservaConsumo: { select: { sena: true } },
     },
   });
@@ -465,6 +474,12 @@ export async function createPlanPagoInicial(
     throw error;
   }
   assertVentaAdmitePlanes(venta);
+
+  if (payload.moneda != null && payload.moneda !== venta.moneda) {
+    const error = new Error(mensajeMonedaPlanDistinta(venta.moneda)) as Error & { statusCode?: number };
+    error.statusCode = 409;
+    throw error;
+  }
 
   const montoVenta = toNum(venta.monto);
   const rc = venta.reservaConsumo;
@@ -537,7 +552,15 @@ export async function createPlanPagoInicial(
     // Revisión de #434: sin plan vigente pero con versiones anteriores (por ejemplo, una cadena sin la
     // versión 1), el alta no crea la versión faltante: la financiación requiere revisión. Sin planes,
     // la regla no objeta nada.
-    await assertFinanciacionSinRevision(tx, ventaId, ventaBloqueada.monto);
+    await assertFinanciacionSinRevision(tx, ventaId, ventaBloqueada.monto, ventaBloqueada.moneda);
+
+    // AI-067: el plan se crea en la moneda de la venta, releída con la venta bloqueada. Si se rectificó
+    // la moneda después de preparar el cronograma, sus importes estaban en otra moneda: 409, sin crear.
+    if (payload.moneda != null && payload.moneda !== ventaBloqueada.moneda) {
+      const error = new Error(mensajeMonedaPlanDistinta(ventaBloqueada.moneda)) as any;
+      error.statusCode = 409;
+      throw error;
+    }
 
     const reservaVigente = await tx.reserva.findUnique({ where: { ventaId }, select: { sena: true } });
     const senaVigente =
@@ -554,7 +577,7 @@ export async function createPlanPagoInicial(
         nombre: payload.nombre,
         estadoPlan: 'VIGENTE',
         tipoFinanciacion: payload.tipoFinanciacion as any,
-        moneda: payload.moneda as any,
+        moneda: ventaBloqueada.moneda,
         cantidadCuotas: payload.cantidadCuotas,
         montoTotalPlanificado: payload.montoTotalPlanificado,
         montoFinanciado,
@@ -646,7 +669,7 @@ async function releerCuotaDelPlanVigente(
   }
   assertVentaAdmitePagos(venta);
   // M3 (AI-063): sin una base de financiación coherente no se registran pagos ni recargos.
-  await assertFinanciacionSinRevision(tx, ventaId, venta.monto);
+  await assertFinanciacionSinRevision(tx, ventaId, venta.monto, venta.moneda);
 
   const plan = await planVigenteUnico(tx, ventaId, { include: PLAN_INCLUDE });
   if (!plan) {

@@ -1,6 +1,6 @@
 // src/components/Table/TablaVentas/presets/ventas.table.jsx
 import React from 'react';
-import { fmtMoney, fmtEstado } from '../utils/formatters';
+import { fmtMontoVenta, fmtEstado } from '../utils/formatters';
 import StatusBadge from '../cells/StatusBadge';
 import { ESTADO_COBRO_LABELS, isVentaFinalizada } from '../../../../utils/ventaState';
 
@@ -34,7 +34,7 @@ export const ventasTablePreset = {
 
   // makeColumns recibe helpers con { cells, fmt }, pero aquí evitamos depender de getters
   makeColumns({ cells = {}, fmt = {}, getters = {} } = {}) {
-    const money = fmt.fmtMoney || fmtMoney;
+    const montoVenta = fmt.fmtMontoVenta || fmtMontoVenta;
     const getLoteMapId =
       getters?.getLoteMapId ||
       ((v) => v?.lote?.mapId ?? v?.lotMapId ?? v?.lote?.id ?? v?.loteId ?? '—');
@@ -82,7 +82,8 @@ export const ventasTablePreset = {
       {
         id: 'monto',
         titulo: 'Monto',
-        accessor: (v) => money(v.monto ?? v.amount),
+        // #355: moneda del plan vigente; antes ARS fijo para todas las ventas.
+        accessor: (v) => montoVenta(v),
         align: 'right',
       },
       {

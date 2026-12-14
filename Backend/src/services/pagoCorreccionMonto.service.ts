@@ -104,7 +104,7 @@ export async function corregirMontoVenta(ventaId: number, payload: CorregirMonto
     if (noCorregible) throw conflicto(noCorregible);
     if (!planVigente) throw conflicto(MENSAJE_CORRECCION_MONTO_SIN_PLAN);
 
-    const base = await assertFinanciacionSinRevision(tx, ventaId, montoAnterior);
+    const base = await assertFinanciacionSinRevision(tx, ventaId, montoAnterior, venta.moneda);
     const sena = new Decimal(base.senaConsiderada);
     const montoNuevo = new Decimal(payload.montoNuevo);
     if (montoNuevo.equals(montoAnterior)) throw errorCon(400, MENSAJE_CORRECCION_MONTO_IGUAL);

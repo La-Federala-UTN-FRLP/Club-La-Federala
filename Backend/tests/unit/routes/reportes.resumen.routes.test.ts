@@ -48,7 +48,8 @@ const CUIT = /\b\d{2}-?\d{8}-?\d\b/;
 const DNI = /\b\d{1,2}\.?\d{3}\.?\d{3}\b/;
 const TELEFONO = /\b(?:\+?54\s?)?(?:11|[2-9]\d{2,3})[\s-]?\d{3,4}[\s-]?\d{4}\b/;
 /** JSON sin las fechas ISO, que no son datos personales y confundirían los patrones numéricos. */
-const sinFechas = (json: string) => json.replace(/\d{4}-\d{2}-\d{2}/g, '');
+// Montos con 2 decimales entre comillas ("9000000.00", ventas en ARS de AI-067): son importes, no DNI.
+const sinFechas = (json: string) => json.replace(/\d{4}-\d{2}-\d{2}/g, '').replace(/"\d+\.\d{2}"/g, '""');
 
 /** Respuesta del SDK con el JSON dado como texto. */
 function respuestaSdk(salida: unknown) {
@@ -189,6 +190,7 @@ describe('REP-A6 — resumen con IA sobre el set ficticio', () => {
                 porEstado: Object.fromEntries(i.totales.porEstado.map((e: { estado: string; cantidad: number }) => [e.estado, e.cantidad])),
             },
             ventas: {
+                moneda: 'USD',
                 iniciadas: {
                     cantidad: v.tarjetas.iniciadas.cantidad,
                     montoUSD: v.tarjetas.iniciadas.montoUSD,
@@ -197,6 +199,13 @@ describe('REP-A6 — resumen con IA sobre el set ficticio', () => {
                 escrituradas: { cantidad: v.tarjetas.escrituradas.cantidad },
                 canceladas: { cantidad: v.tarjetas.canceladas.cantidad },
             },
+            // AI-067: las ventas en ARS llegan aparte, sin sumarse a las de USD (609 y 610 del set).
+            ventasOtrasMonedas: [{
+                moneda: 'ARS',
+                iniciadas: { cantidad: 1, monto: '9000000.00', cantidadAnterior: 1 },
+                escrituradas: { cantidad: 0 },
+                canceladas: { cantidad: 1 },
+            }],
             // Conteo manual del set (cuotaVencida.fake.ts): USD 4051.09, fracción 2 → 902–906 y fracción 1 → 909.
             cuotasVencidas: { moneda: 'USD', saldo: c.saldoVencido, cuotas: c.cuotas, porFraccion: { '1': '300.33', '2': '3750.76' } },
         });

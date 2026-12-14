@@ -64,12 +64,12 @@ async function ventaDesdeReserva(monto: string, sena: number | undefined) {
     const lote = await crearLote();
     await prisma.lote.update({ where: { id: lote.id }, data: { precio: D(monto) } });
     const cliente = await crearPersona();
-    const reserva = await createReserva({
+    const reserva = await createReserva({ moneda: 'ARS',
         fechaReserva: new Date().toISOString(), loteId: lote.id, clienteId: cliente.id, numero: `R-${siguiente()}`,
         fechaFinReserva: new Date(Date.now() + 15 * DIA).toISOString(), ofertaInicial: Number(monto),
         ...(sena !== undefined ? { sena } : {}),
     }, ADMIN);
-    const venta = await createVenta({
+    const venta = await createVenta({ moneda: 'ARS',
         loteId: lote.id, compradorId: cliente.id, numero: `V-${siguiente()}`, fechaVenta: new Date().toISOString(),
         monto: Number(monto), tipoPago: 'CUOTAS',
     } as any);
@@ -409,7 +409,7 @@ describe('Casos J–L — revisión, atomicidad e historial', () => {
 describe('Base de la financiación con correcciones de monto (sección 9)', () => {
     const base = async (ventaId: number) => {
         const venta = await prisma.venta.findUniqueOrThrow({ where: { id: ventaId } });
-        const b = await evaluarBaseFinanciacion(prisma, ventaId, venta.monto);
+        const b = await evaluarBaseFinanciacion(prisma, ventaId, venta.monto, venta.moneda);
         return { coherente: b.coherente, causa: b.causa };
     };
     const COHERENTE = { coherente: true, causa: null };
@@ -529,7 +529,7 @@ describe('Base de la financiación con correcciones de monto (sección 9)', () =
 describe('Conservación del saldo entre versiones (cierre de D3.2A, punto 4)', () => {
     const base = async (ventaId: number) => {
         const venta = await prisma.venta.findUniqueOrThrow({ where: { id: ventaId } });
-        const b = await evaluarBaseFinanciacion(prisma, ventaId, venta.monto);
+        const b = await evaluarBaseFinanciacion(prisma, ventaId, venta.monto, venta.moneda);
         return { coherente: b.coherente, causa: b.causa };
     };
     const COHERENTE = { coherente: true, causa: null };

@@ -91,6 +91,8 @@ export default function PlanCrearForm({
   saldoAPlanificarBloqueado = undefined,
   montoSenaReserva = undefined,
   monedaResumen = "ARS",
+  /** AI-067: moneda pactada de la venta. El plan inicial la hereda y no se elige otra. */
+  monedaVenta = undefined,
 }) {
   const isReemplazo = mode === "reemplazo";
   const isCorreccionMonto = mode === "correccionMonto" && Boolean(correccionMontoContext);
@@ -120,7 +122,9 @@ export default function PlanCrearForm({
   const monedaReemplazo = reemplazoContext?.moneda;
 
   const monedaCorreccion = correccionMontoContext?.moneda;
+  const monedaHeredada = !isVersionNueva && (monedaVenta === "ARS" || monedaVenta === "USD") ? monedaVenta : null;
   const initialValues = useMemo(() => {
+    const conMoneda = (v) => (monedaHeredada ? { ...v, moneda: monedaHeredada } : v);
     if (isCorreccionMonto) {
       return { ...getDefaultValues(), moneda: monedaCorreccion ?? "ARS", montoTotalPlanificado: "" };
     }
@@ -137,23 +141,23 @@ export default function PlanCrearForm({
     if (!isReemplazo && saldoAPlanificarBloqueado != null) {
       const n = Number(saldoAPlanificarBloqueado);
       if (!Number.isNaN(n) && n > 0) {
-        return {
+        return conMoneda({
           ...getDefaultValues(),
           montoTotalPlanificado: n.toFixed(2),
-        };
+        });
       }
     }
     if (!isReemplazo && montoVentaBloqueado != null) {
       const n = Number(montoVentaBloqueado);
       if (!Number.isNaN(n) && n > 0) {
-        return {
+        return conMoneda({
           ...getDefaultValues(),
           montoTotalPlanificado: n.toFixed(2),
-        };
+        });
       }
     }
-    return getDefaultValues();
-  }, [isCorreccionMonto, monedaCorreccion, isReemplazo, saldoReemplazo, monedaReemplazo, montoVentaBloqueado, saldoAPlanificarBloqueado]);
+    return conMoneda(getDefaultValues());
+  }, [isCorreccionMonto, monedaCorreccion, isReemplazo, saldoReemplazo, monedaReemplazo, montoVentaBloqueado, saldoAPlanificarBloqueado, monedaHeredada]);
 
   const montoPlanReadonly =
     isVersionNueva ||
@@ -859,10 +863,10 @@ export default function PlanCrearForm({
                         <div className="field-label" title="Moneda *">
                           Moneda *
                         </div>
-                        {isVersionNueva ? (
-                          <div className="field-value is-readonly">
+                        {isVersionNueva || monedaHeredada ? (
+                          <div className="field-value is-readonly" title={monedaHeredada ? "Moneda pactada de la venta" : undefined}>
                             <input type="hidden" {...register("moneda")} />
-                            {formValues.moneda ?? monedaReemplazo ?? monedaCorreccion ?? "—"}
+                            {formValues.moneda ?? monedaHeredada ?? monedaReemplazo ?? monedaCorreccion ?? "—"}
                           </div>
                         ) : (
                           <div className="field-value p0">

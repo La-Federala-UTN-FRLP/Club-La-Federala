@@ -134,6 +134,7 @@ export default function VentasPage() {
     fechaVentaMax: null,
     montoMin: null,
     montoMax: null,
+    monedas: [],
     estados: [],
     estadoOperativo: "OPERATIVO", // Default: mostrar solo operativas
   }));
@@ -588,6 +589,7 @@ export default function VentasPage() {
             fechaVentaMax: null,
             montoMin: null,
             montoMax: null,
+            monedas: [],
             estados: [],
             estadoOperativo: "OPERATIVO",
           });

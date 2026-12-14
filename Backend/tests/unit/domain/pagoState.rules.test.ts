@@ -196,3 +196,66 @@ describe('obtenerPrimeraCuotaPendiente', () => {
         expect(cuotas.map((c) => c.numeroCuota)).toEqual(snapshot);
     });
 });
+
+/**
+ * #348: el día de referencia es el día calendario de Buenos Aires, no el del proceso. Cloud Run corre
+ * en UTC: entre las 21:00 y las 24:00 de Argentina el proceso ya está en el día siguiente.
+ * Cada caso corre con varias zonas del proceso y el resultado no puede cambiar.
+ */
+describe('estaCuotaVencida con el día de Buenos Aires (#348)', () => {
+    const ZONAS_PROCESO = ['UTC', 'America/Argentina/Buenos_Aires', 'Asia/Tokyo', 'America/Los_Angeles'];
+    const tzOriginal = process.env.TZ;
+
+    afterEach(() => {
+        if (tzOriginal === undefined) delete process.env.TZ;
+        else process.env.TZ = tzOriginal;
+    });
+
+    /** Evalúa con cada zona del proceso y exige el mismo resultado en todas. */
+    function vencidaEnTodasLasZonas(vence: string, ahora: string, saldo = 1_000): boolean {
+        const resultados = ZONAS_PROCESO.map((tz) => {
+            process.env.TZ = tz;
+            return estaCuotaVencida(new Date(vence), saldo, new Date(ahora));
+        });
+        expect(new Set(resultados).size).toBe(1);
+        return resultados[0];
+    }
+
+    // Vencimiento del 14/12/2026 en las dos representaciones que guardan los caminos de alta:
+    // 00:00Z (API con "YYYY-MM-DD") y 12:00Z (frontend).
+    describe.each(['2026-12-14T00:00:00.000Z', '2026-12-14T12:00:00.000Z'])('vence el 14/12 (%s)', (vence) => {
+        test.each([
+            ['14/12 20:30 de Argentina', '2026-12-14T23:30:00Z', false],
+            ['14/12 21:30 de Argentina (15/12 en UTC)', '2026-12-15T00:30:00Z', false],
+            ['14/12 23:30 de Argentina (15/12 en UTC)', '2026-12-15T02:30:00Z', false],
+            ['14/12 23:59:59 de Argentina', '2026-12-15T02:59:59Z', false],
+            ['15/12 00:00 de Argentina', '2026-12-15T03:00:00Z', true],
+            ['15/12 00:30 de Argentina', '2026-12-15T03:30:00Z', true],
+        ])('%s → vencida = %s', (_caso, ahora, esperado) => {
+            expect(vencidaEnTodasLasZonas(vence, ahora)).toBe(esperado);
+        });
+    });
+
+    test('cuota parcialmente pagada (saldo > 0) sigue la misma regla de día', () => {
+        expect(vencidaEnTodasLasZonas('2026-12-14T12:00:00Z', '2026-12-15T02:30:00Z', 0.01)).toBe(false);
+        expect(vencidaEnTodasLasZonas('2026-12-14T12:00:00Z', '2026-12-15T03:30:00Z', 0.01)).toBe(true);
+    });
+
+    test('cuota pagada (saldo 0) nunca está vencida', () => {
+        expect(vencidaEnTodasLasZonas('2026-12-01T12:00:00Z', '2026-12-15T03:30:00Z', 0)).toBe(false);
+    });
+
+    test('cambio de mes: vence el 30/11', () => {
+        expect(vencidaEnTodasLasZonas('2026-11-30T00:00:00Z', '2026-12-01T02:30:00Z')).toBe(false); // 30/11 23:30 AR
+        expect(vencidaEnTodasLasZonas('2026-11-30T00:00:00Z', '2026-12-01T03:00:00Z')).toBe(true); // 01/12 00:00 AR
+    });
+
+    test('cambio de año: vence el 31/12', () => {
+        expect(vencidaEnTodasLasZonas('2026-12-31T12:00:00Z', '2027-01-01T02:59:59Z')).toBe(false); // 31/12 23:59:59 AR
+        expect(vencidaEnTodasLasZonas('2026-12-31T12:00:00Z', '2027-01-01T03:00:00Z')).toBe(true); // 01/01 00:00 AR
+    });
+
+    test('vencimiento futuro no está vencido', () => {
+        expect(vencidaEnTodasLasZonas('2026-12-15T00:00:00Z', '2026-12-15T02:30:00Z')).toBe(false);
+    });
+});

@@ -89,6 +89,9 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
         if (!v.compradores.some((c) => c.id === v.compradorId)) falla(`${v.numero}: comprador principal fuera de compradores`);
         if (v.inmobiliariaId && v.compradores.some((c) => c.inmobiliariaId !== v.inmobiliariaId)) falla(`${v.numero}: comprador de otra inmobiliaria`);
         const r = v.reservaConsumo;
+        // AI-067: Venta.moneda es la autoritativa; la reserva consumida y todos los planes la comparten.
+        if (r && r.moneda !== v.moneda) falla(`${v.numero}: moneda ${v.moneda} distinta de la de su reserva (${r.moneda})`);
+        if (v.planPagos.some((p) => p.moneda !== v.moneda)) falla(`${v.numero}: plan en una moneda distinta de la venta`);
         if (r) {
             if (!v.compradores.some((c) => c.id === r.clienteId)) falla(`${v.numero}: el cliente de la reserva no es comprador`);
             if (r.inmobiliariaId !== v.inmobiliariaId) falla(`${v.numero}: inmobiliaria distinta de la reserva`);

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getVentaById } from "../../../lib/api/ventas";
 import { canEditByEstadoOperativo } from "../../../utils/estadoOperativo";
-import { isVentaFinalizada, ESTADO_COBRO_LABELS } from "../../../utils/ventaState";
+import { isVentaFinalizada, ESTADO_COBRO_LABELS, monedaDeVenta, tienePlanVigente } from "../../../utils/ventaState";
+import { fmtMonto, fmtMontoSinMoneda } from "../../../utils/pagoUtils";
 
 /**
  * VentaVerCard
@@ -108,11 +109,24 @@ export default function VentaVerCard({
         ? val
         : Number(String(val).replace(/[^\d.-]/g, ""));
     if (!isFinite(n)) return NA;
+    // Dos decimales: los importes se guardan al centavo y antes se redondeaban al entero.
     return n.toLocaleString("es-AR", {
       style: "currency",
       currency: "USD",
-      maximumFractionDigits: 0,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
     });
+  };
+
+  // #355 / AI-067: el monto está en la moneda pactada de la venta (venta.moneda); no se convierte.
+  // - Respuestas sin `moneda`: la del plan vigente; con planes de monedas distintas, sin símbolo.
+  // - Sin moneda ni plan: USD, el valor por defecto de la venta.
+  const fmtMontoVenta = (v) => {
+    if (isBlank(v?.monto)) return NA;
+    const moneda = monedaDeVenta(v);
+    if (moneda) return fmtMonto(v.monto, moneda);
+    if (tienePlanVigente(v)) return fmtMontoSinMoneda(v.monto);
+    return fmtMoney(v.monto);
   };
 
   const fmtDate = (d) => {
@@ -201,7 +215,7 @@ export default function VentaVerCard({
   // COMPRADORES va siempre al final fuera de las columnas (full-width) para mantener simetría.
   const leftPairs = [
     ["LOTE N°", safe(sale?.lote?.mapId ?? sale?.lotMapId ?? sale?.loteId)],
-    ["MONTO", fmtMoney(sale?.monto)],
+    ["MONTO", fmtMontoVenta(sale)],
     ["ESTADO DE VENTA", titleCaseEstado(sale?.estado)],
     ["ESTADO DE COBRO", estadoCobroLabel],
     ["INMOBILIARIA", safe(sale?.inmobiliaria?.nombre)],

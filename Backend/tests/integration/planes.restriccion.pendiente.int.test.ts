@@ -28,7 +28,7 @@ let n = 0;
 async function ventaSinPlan() {
     const lote = await crearLote();
     const comprador = await crearPersona();
-    const venta = await createVenta({
+    const venta = await createVenta({ moneda: 'ARS',
         loteId: lote.id, compradorId: comprador.id, numero: `VR-${++n}`, fechaVenta: new Date().toISOString(),
         monto: 1000, tipoPago: 'CUOTAS',
     } as any);

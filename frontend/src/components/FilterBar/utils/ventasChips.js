@@ -10,6 +10,10 @@ const getLabel = (x) => {
   return String(x);
 };
 
+/** AI-067: moneda sobre la que se aplica el rango de monto: la única elegida, o USD. */
+export const monedaDelRango = (monedas) =>
+  Array.isArray(monedas) && monedas.length === 1 ? getLabel(monedas[0]) : "USD";
+
 export const nice = (s) =>
   getLabel(s)
     .replace(/_/g, " ")
@@ -71,19 +75,26 @@ export function ventasChipsFrom(applied, catalogs = {}) {
     }
   }
 
+  // AI-067: moneda pactada de la venta.
+  (applied.monedas || []).forEach((v) =>
+    arr.push({ k: "monedas", v, label: `Moneda: ${getLabel(v)}` })
+  );
+
   if (
     applied.monto &&
     (applied.monto.min !== null || applied.monto.max !== null)
   ) {
+    // El rango se aplica sobre una sola moneda (AI-067): la elegida, o USD si no se eligió una sola.
+    const mon = monedaDelRango(applied.monedas);
     if (applied.monto.min !== null && applied.monto.max !== null) {
       arr.push({
         k: "monto",
-        label: `Monto: ${applied.monto.min} - ${applied.monto.max} USD`,
+        label: `Monto: ${applied.monto.min} - ${applied.monto.max} ${mon}`,
       });
     } else if (applied.monto.min !== null) {
-      arr.push({ k: "monto", label: `Monto: ≥ ${applied.monto.min} USD` });
+      arr.push({ k: "monto", label: `Monto: ≥ ${applied.monto.min} ${mon}` });
     } else if (applied.monto.max !== null) {
-      arr.push({ k: "monto", label: `Monto: ≤ ${applied.monto.max} USD` });
+      arr.push({ k: "monto", label: `Monto: ≤ ${applied.monto.max} ${mon}` });
     }
   }
 

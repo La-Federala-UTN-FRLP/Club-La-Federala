@@ -2531,8 +2531,8 @@ paths:
         duración que termina el día anterior a `desde`, con las mismas métricas. Cada venta cuenta por
         su propia fecha: iniciada por `fechaVenta`, escriturada por `fechaEscrituraReal` (estado
         ESCRITURADO) y cancelada por `fechaCancelacion` (estado CANCELADA). Se excluyen las ventas
-        dadas de baja lógica. La moneda de una venta es la de su plan de pagos (USD si no tiene plan):
-        las tarjetas suman solo USD y cada otra moneda va aparte en `otrasMonedas`, sin convertir.
+        dadas de baja lógica. Cada venta cuenta en su moneda pactada (`Venta.moneda`, AI-067): las
+        tarjetas suman solo USD y cada otra moneda va aparte en `otrasMonedas`, sin convertir.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       parameters:
@@ -3390,6 +3390,11 @@ components:
         sena: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], nullable: true }
         numero: { type: string, minLength: 3, maxLength: 30 }
         ofertaInicial: { $ref: '#/components/schemas/NumeroEntrada' }
+        moneda:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: >-
+            Moneda pactada (AI-067), USD si no viene. Oferta, contraofertas y seña están en esta moneda. No
+            se compara con el precio del lote (USD) ni se convierte.
         fechaFinReserva: { $ref: '#/components/schemas/FechaEntrada' }
     ReservaActualizar:
       type: object
@@ -3406,10 +3411,21 @@ components:
         estado: { $ref: '#/components/schemas/EstadoReserva' }
         numero: { type: string, minLength: 3, maxLength: 30 }
         fechaFinReserva: { $ref: '#/components/schemas/FechaEntrada' }
+        moneda:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: >-
+            Rectificación de la moneda (AI-067). Si difiere de la vigente exige `ofertaInicial` en la nueva
+            moneda (400 si falta) y se admite solo en una reserva no consumida, operativa, sin seña y sin
+            negociación (la oferta inicial es su único registro de ofertas); si no, 409 sin cambios.
+            Reemplaza la oferta inicial, la actual y el registro "Oferta Inicial". Reenviar la moneda
+            vigente no rectifica: es la moneda esperada (409 si otra operación la cambió).
+        ofertaInicial:
+          allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
+          description: Solo junto con una rectificación de `moneda` (si no, 400).
     Reserva:
       type: object
       description: Reserva con sus relaciones de presentación (cliente, inmobiliaria, lote).
-      required: [id, numero, fechaReserva, estado, estadoOperativo, loteId, clienteId, ofertaInicial, ofertaActual, fechaFinReserva, createdAt]
+      required: [id, numero, fechaReserva, estado, estadoOperativo, loteId, clienteId, moneda, ofertaInicial, ofertaActual, fechaFinReserva, createdAt]
       properties:
         id: { type: integer }
         numero: { type: string }
@@ -3422,6 +3438,9 @@ components:
         clienteId: { type: integer }
         inmobiliariaId: { type: integer, nullable: true, description: null = La Federala }
         sena: { allOf: [{ $ref: '#/components/schemas/Decimal' }], nullable: true }
+        moneda:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: Moneda pactada de la reserva (AI-067), la de `sena`, las ofertas y su historial.
         ofertaInicial: { $ref: '#/components/schemas/Decimal' }
         ofertaActual: { $ref: '#/components/schemas/Decimal' }
         fechaFinReserva: { type: string, format: date-time }
@@ -3443,6 +3462,11 @@ components:
         monto: { $ref: '#/components/schemas/NumeroEntrada' }
         motivo: { type: string }
         action: { type: string, enum: [CONTRAOFERTAR, ACEPTAR, RECHAZAR] }
+        moneda:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: >-
+            Moneda con la que se preparó la oferta (AI-067). Opcional; si viene y no es la de la reserva
+            (se rectificó mientras tanto), 409 sin registrar la oferta.
     OfertaReserva:
       type: object
       required: [id, reservaId, monto, nombreEfector, ownerType, createdAt]
@@ -3472,6 +3496,11 @@ components:
         loteId: { $ref: '#/components/schemas/IdEntrada' }
         fechaVenta: { $ref: '#/components/schemas/FechaEntrada' }
         monto: { $ref: '#/components/schemas/NumeroEntrada' }
+        moneda:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: >-
+            Moneda pactada (AI-067). Venta directa: ARS o USD, USD si no viene; no se compara con el precio
+            del lote ni se convierte. Venta desde una reserva: la de la reserva (si viene otra, 400).
         estado: { $ref: '#/components/schemas/EstadoVenta' }
         estadoCobro: { $ref: '#/components/schemas/EstadoCobro' }
         plazoEscritura: { $ref: '#/components/schemas/FechaEntrada' }
@@ -3491,6 +3520,13 @@ components:
       properties:
         fechaVenta: { $ref: '#/components/schemas/FechaEntrada' }
         monto: { $ref: '#/components/schemas/NumeroEntrada' }
+        moneda:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: >-
+            Rectificación de la moneda pactada (AI-067). Si difiere de la vigente exige `monto` en la nueva
+            moneda (400 si falta). Solo en una venta directa (sin reserva consumida), sin ningún plan de
+            pagos y sin boleto ni escritura operativos; si no, 409 sin cambios. Se decide con la venta
+            bloqueada, igual que el alta de planes y la carga de documentos contractuales.
         estado: { $ref: '#/components/schemas/EstadoVenta' }
         estadoCobro: { $ref: '#/components/schemas/EstadoCobro' }
         plazoEscritura: { $ref: '#/components/schemas/FechaEntrada' }
@@ -3505,13 +3541,18 @@ components:
     Venta:
       type: object
       description: Venta con sus relaciones de presentación (lote, compradores, inmobiliaria).
-      required: [id, numero, loteId, fechaVenta, monto, estado, estadoOperativo, estadoCobro, tipoPago, compradorId, createdAt]
+      required: [id, numero, loteId, fechaVenta, monto, moneda, estado, estadoOperativo, estadoCobro, tipoPago, compradorId, createdAt]
       properties:
         id: { type: integer }
         numero: { type: string }
         loteId: { type: integer }
         fechaVenta: { type: string, format: date-time }
         monto: { $ref: '#/components/schemas/Decimal' }
+        moneda:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: >-
+            Moneda pactada de la venta y de `monto` (AI-067), fuente autoritativa: el plan de pagos, sus
+            cuotas, pagos y recargos están en esta moneda. Sin conversiones.
         estado: { $ref: '#/components/schemas/EstadoVenta' }
         estadoPrevio: { allOf: [{ $ref: '#/components/schemas/EstadoVenta' }], nullable: true }
         estadoOperativo: { $ref: '#/components/schemas/EstadoOperativo' }
@@ -3526,6 +3567,24 @@ components:
         inmobiliariaId: { type: integer, nullable: true, description: null = La Federala }
         createdAt: { type: string, format: date-time }
         updateAt: { type: string, format: date-time, nullable: true }
+        planPagos:
+          type: array
+          description: >-
+            Plan de pagos vigente de la venta (vacío si no tiene plan). Su `moneda` es la de la venta
+            (AI-067); si difiere, la financiación requiere revisión (MONEDA_PLAN_NO_COINCIDE_CON_VENTA).
+            La moneda de `monto` es siempre `moneda` de la venta.
+          items:
+            type: object
+            required: [id, moneda]
+            properties:
+              id: { type: integer }
+              moneda: { $ref: '#/components/schemas/Moneda' }
+        reservaConsumo:
+          type: object
+          nullable: true
+          description: Reserva que consumió la venta (AI-067, la venta hereda su moneda). null en una venta directa.
+          properties:
+            id: { type: integer }
     VentaListaResponse:
       type: object
       required: [success, data]
@@ -3553,11 +3612,13 @@ components:
         descripcion: { type: string }
     PlanPagoCrear:
       type: object
-      required: [nombre, tipoFinanciacion, cantidadCuotas, fechaInicio, cuotas, moneda, montoTotalPlanificado]
+      required: [nombre, tipoFinanciacion, cantidadCuotas, fechaInicio, cuotas, montoTotalPlanificado]
       description: >-
         `cantidadCuotas` debe coincidir con `cuotas.length`, sin números repetidos ni vencimientos
         anteriores a `fechaInicio`. CONTADO no admite anticipo; ANTICIPO_CUOTAS lo exige (> 0 y menor al total).
-        Total, anticipo y cuotas admiten hasta 2 decimales (si no, 400; #401).
+        Total, anticipo y cuotas admiten hasta 2 decimales (si no, 400; #401). El plan se crea en la moneda
+        de la venta (AI-067): `moneda` es opcional y, si viene distinta (por ejemplo, la venta se rectificó
+        mientras se armaba el cronograma), 409 sin crear el plan.
       properties:
         nombre: { type: string, minLength: 1, maxLength: 100 }
         tipoFinanciacion: { $ref: '#/components/schemas/TipoFinanciacion' }
@@ -3825,7 +3886,8 @@ components:
                 no es corrección de monto no financia el saldo de la anterior (Σ exigible − Σ pagos de
                 esa versión) (#315, AI-063), o si el capital de las cuotas de alguna versión no suma su
                 importe nominal (monto planificado, menos anticipo en CUOTAS_FIJAS y PERSONALIZADO; los
-                recargos no cuentan) (#401, AI-064). Todas las comparaciones son exactas al centavo. Pago, recargo, reemplazo, corrección de monto y alta sobre
+                recargos no cuentan) (#401, AI-064), o si algún plan está en una moneda distinta de la de la
+                venta (AI-067). Todas las comparaciones son exactas al centavo. Pago, recargo, reemplazo, corrección de monto y alta sobre
                 una cadena incompleta responden 409 sin escrituras; la consulta no se restringe. Una
                 venta sin planes no requiere revisión; una versión histórica sin origen ni motivo
                 tampoco, por sí sola.
@@ -3840,6 +3902,7 @@ components:
                 - CORRECCION_MONTO_INCONSISTENTE
                 - REEMPLAZO_NO_CONSERVA_SALDO
                 - CUOTAS_NO_COINCIDEN_CON_PLAN
+                - MONEDA_PLAN_NO_COINCIDE_CON_VENTA
                 - null
             montoPlanInicial:
               type: number

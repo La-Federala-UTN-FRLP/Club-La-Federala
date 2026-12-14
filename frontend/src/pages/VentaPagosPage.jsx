@@ -6,6 +6,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { ArrowLeft, Wallet, CalendarRange, History } from "lucide-react";
 import { getPagosContextByVentaId } from "../lib/api/pagos";
 import { fmtFecha } from "../components/Table/TablaVentas/utils/formatters";
+import { fmtFechaVencimiento } from "../lib/fechas";
 import { getLoteIdFormatted } from "../components/Table/TablaLotes/utils/getters";
 import PlanCrearForm from "../components/Pagos/PlanCrearForm";
 import PagoRegistrarCard from "../components/Pagos/PagoRegistrarCard";
@@ -261,7 +262,8 @@ export default function VentaPagosPage() {
     [versionOptions]
   );
 
-  const moneda = data?.planVigente?.moneda ?? "ARS";
+  // AI-067: la moneda pactada de la venta es la autoritativa; el plan la hereda.
+  const moneda = data?.venta?.moneda ?? data?.planVigente?.moneda ?? "ARS";
   const monedaVistaPlan = planVista.plan?.moneda ?? moneda;
 
   // Cuota habilitada: primera del plan vigente con saldoPendiente > 0, ordenada por numeroCuota ASC
@@ -471,14 +473,13 @@ export default function VentaPagosPage() {
               </span>
               <span
                 className="vp-context-item"
-                title={
-                  planVigente
-                    ? undefined
-                    : "Monto de la venta; la moneda de cobro queda definida al crear el plan de pago."
-                }
+                title={venta?.moneda ? "Monto en la moneda pactada de la venta; el plan de pago la hereda." : undefined}
               >
                 <span className="vp-context-label">Monto venta:</span>{" "}
-                {planVigente ? fmtMonto(venta?.monto, planVigente.moneda) : fmtMontoSinMoneda(venta?.monto)}
+                {/* AI-067: la moneda pactada de la venta; sin ella (respuesta anterior), la del plan. */}
+                {venta?.moneda
+                  ? fmtMonto(venta?.monto, venta.moneda)
+                  : planVigente ? fmtMonto(venta?.monto, planVigente.moneda) : fmtMontoSinMoneda(venta?.monto)}
               </span>
               <span className="vp-context-item">
                 <span className="vp-context-label">Lote:</span> {loteDisplay}
@@ -836,7 +837,7 @@ export default function VentaPagosPage() {
                     <tr key={c.id} className={rowClass || undefined}>
                       <td>{c.numeroCuota}</td>
                       <td>{c.tipoCuota ?? "—"}</td>
-                      <td>{fmtFecha(c.fechaVencimiento)}</td>
+                      <td>{fmtFechaVencimiento(c.fechaVencimiento)}</td>
                       <td className="vp-cell-num vp-cell-recargo">
                         {fmtMonto(c.montoRecargoManual ?? 0, monedaVistaPlan)}
                       </td>
@@ -937,6 +938,7 @@ export default function VentaPagosPage() {
           saldoAPlanificarBloqueado={data?.planificacion?.saldoAPlanificar}
           montoSenaReserva={data?.planificacion?.montoSenaReserva}
           monedaResumen={moneda}
+          monedaVenta={data?.venta?.moneda}
           onSuccess={handlePlanCreado}
           onCancel={() => cerrarYActualizar(() => setShowFormPlan(false))}
         />

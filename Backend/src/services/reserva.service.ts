@@ -1,6 +1,6 @@
 // src/services/reserva.service.ts
 import prisma from '../config/prisma'; 
-import { EstadoLote, EstadoReserva, EstadoPrioridad, OwnerPrioridad, EstadoOperativo, Prisma } from '../generated/prisma';
+import { EstadoLote, EstadoReserva, EstadoPrioridad, OwnerPrioridad, EstadoOperativo, Moneda, Prisma } from '../generated/prisma';
 import { assertInmobiliariaAsignable } from '../utils/inmobiliaria.utils';
 import { assertLoteOperableFor, assertReservaUnicaVigente, whereReservaOcupaLote } from '../domain/loteState/loteState.rules';
 import { liberarLoteDeOperacion } from './promocion.service';
@@ -185,6 +185,61 @@ function reservaCambioError(): Error {
   return err;
 }
 
+export const MENSAJE_RESERVA_MONEDA_SIN_OFERTA =
+  'Al cambiar la moneda de la reserva indicá también la oferta acordada en la nueva moneda: el número anterior no se convierte.';
+export const MENSAJE_RESERVA_OFERTA_NO_EDITABLE =
+  'La oferta inicial solo se modifica al rectificar la moneda de la reserva; las ofertas siguientes se registran como contraofertas.';
+export const MENSAJE_RESERVA_MONEDA_CONSUMIDA =
+  'La reserva ya fue consumida por una venta: su moneda forma parte de esa venta y no se modifica. No se hicieron cambios.';
+export const MENSAJE_RESERVA_MONEDA_CON_SENA =
+  'La reserva tiene una seña registrada en su moneda: la moneda ya no se modifica. No se hicieron cambios.';
+export const MENSAJE_RESERVA_MONEDA_CON_NEGOCIACION =
+  'La reserva ya tiene contraofertas, aceptación o rechazo registrados en su moneda: cambiarla reinterpretaría esos importes. No se hicieron cambios.';
+export const MENSAJE_RESERVA_MONEDA_CAMBIO =
+  'La moneda de la reserva cambió mientras se preparaba la operación. Actualizá la página y revisá los importes. No se hicieron cambios.';
+
+/**
+ * Rectificación de la moneda de una reserva (AI-067, B2). Se llama dentro de la transacción, con el lote
+ * bloqueado: es el lock que toman las ofertas, las transiciones, la edición de la seña y la venta que
+ * consume la reserva, así que se serializa con todas ellas y decide sobre la reserva vigente.
+ * Solo se rectifica una reserva no consumida, operativa, sin seña (la seña se recibió en su moneda) y sin
+ * negociación: con la oferta inicial como único registro de ofertas. Con contraofertas, aceptación o
+ * rechazo, esos importes quedaron en la moneda anterior (OfertaReserva no guarda moneda) y cambiarla los
+ * reinterpretaría en silencio. Cambiar la moneda exige la oferta acordada en la nueva moneda, que
+ * reemplaza la oferta inicial, la actual y el registro "Oferta Inicial" en la misma transacción.
+ * Reenviar la moneda vigente no rectifica nada: funciona como la moneda esperada de la edición (por
+ * ejemplo, de la seña). Si otra operación la rectificó antes, 409 sin escribir.
+ */
+async function aplicarRectificacionMoneda(
+  tx: Prisma.TransactionClient,
+  id: number,
+  monedaLeida: Moneda,
+  body: { moneda?: Moneda; ofertaInicial?: number },
+  dataToUpdate: Record<string, unknown>,
+): Promise<void> {
+  if (body.moneda === undefined) return;
+  const vigente = await tx.reserva.findUniqueOrThrow({
+    where: { id },
+    select: { ventaId: true, sena: true, moneda: true, estadoOperativo: true },
+  });
+  const conflicto = (mensaje: string) => {
+    const err: any = new Error(mensaje);
+    err.status = 409;
+    return err;
+  };
+  if (vigente.moneda !== monedaLeida) throw conflicto(MENSAJE_RESERVA_MONEDA_CAMBIO);
+  if (body.moneda === monedaLeida) return;
+  if (vigente.ventaId != null) throw conflicto(MENSAJE_RESERVA_MONEDA_CONSUMIDA);
+  if (vigente.estadoOperativo === EstadoOperativo.ELIMINADO) throw conflicto('La reserva está eliminada. No se hicieron cambios.');
+  if (vigente.sena != null && new Prisma.Decimal(vigente.sena).gt(0)) throw conflicto(MENSAJE_RESERVA_MONEDA_CON_SENA);
+  if ((await tx.ofertaReserva.count({ where: { reservaId: id } })) > 1) throw conflicto(MENSAJE_RESERVA_MONEDA_CON_NEGOCIACION);
+
+  dataToUpdate.moneda = body.moneda;
+  dataToUpdate.ofertaInicial = body.ofertaInicial;
+  dataToUpdate.ofertaActual = body.ofertaInicial;
+  await tx.ofertaReserva.updateMany({ where: { reservaId: id }, data: { monto: body.ofertaInicial } });
+}
+
 /**
  * Reactivación (CANCELADA/RECHAZADA/EXPIRADA → ACTIVA), dentro de la transacción y con el lote ya
  * bloqueado: revalida sobre el estado vigente lo que updateReserva comprobó antes de abrirla y marca
@@ -340,6 +395,7 @@ export async function createReserva(
     numero: string;                 // Número de reserva (obligatorio y único)
     fechaFinReserva: string;     // Fecha de fin de la reserva
     ofertaInicial: number;       // Oferta inicial (obligatoria)
+    moneda?: Moneda;             // AI-067: moneda pactada (USD por defecto)
   },
   user?: { role: string; inmobiliariaId?: number | null }
 ): Promise<any> {
@@ -482,6 +538,9 @@ export async function createReserva(
             ...(body.sena !== undefined ? { sena: body.sena } : {}),
             ofertaInicial: body.ofertaInicial,
             ofertaActual: body.ofertaInicial, // Inicialmente igual a la inicial
+            // AI-067: oferta, contraofertas y seña quedan en esta moneda. No se compara con el precio
+            // del lote (USD) ni se convierte.
+            moneda: body.moneda ?? Moneda.USD,
             estado: EstadoReserva.ACTIVA, // Siempre nace activa salvo logica especial, pero simplifiquemos
             numero: body.numero,
             fechaFinReserva: new Date(body.fechaFinReserva),
@@ -546,6 +605,8 @@ export async function updateReserva(
     sena: number;
     numero: string;
     fechaFinReserva: string;
+    moneda: Moneda;
+    ofertaInicial: number;
   }>,
   user?: { role: string; inmobiliariaId?: number | null }
 ): Promise<any> {
@@ -553,12 +614,25 @@ export async function updateReserva(
     // Obtener reserva actual para validaciones
     const reservaActual = await prisma.reserva.findUnique({
       where: { id },
-      select: { inmobiliariaId: true, loteId: true, loteEstadoAlCrear: true, ...SELECT_PROTECCION_RESERVA }
+      select: { inmobiliariaId: true, loteId: true, loteEstadoAlCrear: true, moneda: true, ...SELECT_PROTECCION_RESERVA }
     });
 
     if (!reservaActual) {
       const err: any = new Error('La reserva no existe');
       err.status = 404;
+      throw err;
+    }
+
+    // AI-067: la oferta inicial solo cambia junto con una rectificación de moneda, que la exige.
+    const rectificaMoneda = body.moneda !== undefined && body.moneda !== reservaActual.moneda;
+    if (body.ofertaInicial !== undefined && !rectificaMoneda) {
+      const err: any = new Error(MENSAJE_RESERVA_OFERTA_NO_EDITABLE);
+      err.status = 400;
+      throw err;
+    }
+    if (rectificaMoneda && body.ofertaInicial === undefined) {
+      const err: any = new Error(MENSAJE_RESERVA_MONEDA_SIN_OFERTA);
+      err.status = 400;
       throw err;
     }
 
@@ -678,7 +752,7 @@ export async function updateReserva(
       }
 
       // Filtrar campos permitidos para INMOBILIARIA (similar a TECNICO en updatedLote)
-      const allowedFields = ['fechaReserva', 'clienteId', 'sena', 'estado', 'fechaFinReserva'];
+      const allowedFields = ['fechaReserva', 'clienteId', 'sena', 'estado', 'fechaFinReserva', 'moneda', 'ofertaInicial'];
       const filtered: Record<string, any> = {};
       Object.keys(body || {}).forEach((field) => {
         if (allowedFields.includes(field)) {
@@ -779,9 +853,10 @@ export async function updateReserva(
       //   reserva vigente ni prioridad activa, y lo marca RESERVADO con una escritura condicionada.
       row = await prisma.$transaction(async (tx) => {
         await bloquearLote(tx, reservaActual.loteId);
+        await aplicarRectificacionMoneda(tx, id, reservaActual.moneda, body, dataToUpdate);
 
         const { count } = await tx.reserva.updateMany({
-          where: { id, estado: reservaActual.estado, ventaId: null },
+          where: { id, estado: reservaActual.estado, ventaId: null, moneda: reservaActual.moneda },
           data: dataToUpdate,
         });
         if (count !== 1) throw reservaCambioError();
@@ -811,6 +886,7 @@ export async function updateReserva(
           select: SELECT_PROTECCION_RESERVA,
         });
         protegerReservaConsumida(vigente, dataToUpdate);
+        await aplicarRectificacionMoneda(tx, id, reservaActual.moneda, body, dataToUpdate);
         if (Object.keys(dataToUpdate).length === 0) {
           return tx.reserva.findUniqueOrThrow({ where: { id }, include: reservaInclude });
         }
@@ -1067,6 +1143,14 @@ export async function createOfertaReserva(reservaId: number, data: any, user: an
     throw err;
   }
 
+  // AI-067: la oferta está en la moneda de la reserva. Si el formulario se preparó con otra (la moneda se
+  // rectificó mientras tanto), el importe no corresponde: 409 sin registrar la oferta.
+  if (data.moneda != null && data.moneda !== reserva.moneda) {
+    const err: any = new Error(MENSAJE_RESERVA_MONEDA_CAMBIO);
+    err.status = 409;
+    throw err;
+  }
+
   const action: ReservaOfertaAction = data.action ?? 'CONTRAOFERTAR';
   const estadoDestino = getReservaStateForOfertaAction(reserva.estado, action);
   if (estadoDestino === null) {
@@ -1116,7 +1200,7 @@ export async function createOfertaReserva(reservaId: number, data: any, user: an
     await bloquearLote(tx, reserva.loteId);
 
     const { count } = await tx.reserva.updateMany({
-      where: { id: reservaId, estado: reserva.estado, ventaId: null },
+      where: { id: reservaId, estado: reserva.estado, ventaId: null, moneda: reserva.moneda },
       data: {
         ofertaActual: data.monto,
         estado: estadoDestino,

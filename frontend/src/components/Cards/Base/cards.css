@@ -859,6 +859,21 @@ select.field {
   font-weight: 500;
 }
 
+/* Selector de moneda (AI-067) en el lugar del rótulo: mismo tono y tamaño, sin cambiar el diseño. */
+.venta-monto-currency-select {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  color: #374151;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
 /* Banners de alerta informativa (venta eliminada, cancelada, etc.) */
 .venta-alert {
   margin-bottom: 1rem;

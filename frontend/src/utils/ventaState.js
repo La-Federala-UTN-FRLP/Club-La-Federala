@@ -183,6 +183,25 @@ export function tienePlanVigente(venta) {
 }
 
 /**
+ * Moneda en la que está expresado el monto de la venta (#355, AI-067): `venta.moneda`, la moneda pactada
+ * y autoritativa (el plan la hereda). Sin ese campo (respuesta anterior al modelo de monedas), la del plan
+ * vigente si es única.
+ *
+ * Devuelve null cuando no está determinada: sin moneda ni plan vigente, o con más de un plan vigente de
+ * monedas distintas (financiación que requiere revisión), donde no se elige una.
+ * @param {{ moneda?: string, planPagos?: Array<{ moneda?: string }> } | null | undefined} venta
+ * @returns {"ARS"|"USD"|null}
+ */
+export function monedaDeVenta(venta) {
+  if (venta?.moneda === "ARS" || venta?.moneda === "USD") return venta.moneda;
+  if (!tienePlanVigente(venta)) return null;
+  const monedas = new Set(venta.planPagos.map((p) => p?.moneda));
+  if (monedas.size !== 1) return null;
+  const [moneda] = monedas;
+  return moneda === "ARS" || moneda === "USD" ? moneda : null;
+}
+
+/**
  * Verifica si el estadoCobro es editable según el estado de la venta
  * @param {string} estado - Estado actual de la venta
  * @returns {boolean}
