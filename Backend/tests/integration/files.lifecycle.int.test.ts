@@ -4,7 +4,7 @@ import { deleteFileById, purgeFileById, restoreFileById, sustituirArchivo } from
 import { getObjectStorage } from '../../src/storage';
 import { authHeader, useTestWebEnv } from '../support/http';
 import { PDF } from '../support/documentFiles';
-import { crearLote, esperarBloqueados, prisma, resetDb, resultado, retenerLock } from './support/db';
+import { crearLote, crearUsuario, esperarBloqueados, prisma, resetDb, resultado, retenerLock } from './support/db';
 
 jest.mock('../../src/storage', () => ({ getObjectStorage: jest.fn() }));
 
@@ -38,10 +38,8 @@ beforeEach(async () => {
     hasObject.mockClear();
     putObject.mockClear();
     jest.mocked(getObjectStorage).mockReturnValue({ deleteObject, hasObject, putObject, getSignedReadUrl: jest.fn() });
-    const [admin, gestor] = await prisma.$transaction([
-        prisma.user.create({ data: { username: 'admin-test', email: 'admin@example.invalid', password: 'sin-login', role: 'ADMINISTRADOR' } }),
-        prisma.user.create({ data: { username: 'gestor-test', email: 'gestor@example.invalid', password: 'sin-login', role: 'GESTOR' } }),
-    ]);
+    const admin = await crearUsuario('ADMINISTRADOR', { username: 'admin-test', email: 'admin@example.invalid' });
+    const gestor = await crearUsuario('GESTOR', { username: 'gestor-test', email: 'gestor@example.invalid' });
     adminId = admin.id;
     gestorId = gestor.id;
     const eliminado = await archivo('ELIMINADO');
