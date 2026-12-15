@@ -6,7 +6,7 @@ Workflow: [`.github/workflows/frontend-ci.yml`](../../.github/workflows/frontend
 
 En cada pull request hacia `main` que modifique `frontend/**`, `firebase.json` (lo verifican los tests de preparación) o el propio workflow: apertura, nuevos commits y reapertura. Un commit nuevo en el mismo PR cancela la ejecución anterior. Su grupo de concurrencia es propio: no cancela ni espera al [CI del backend](ci-backend.md). Los PRs que solo tocan el backend o la documentación no lo disparan.
 
-También lo invoca el [CD de staging](../cloud/g5/despliegue-continuo.md) (`workflow_call`) sobre `main`. Ahí no hay merge commit ni rama base, así que la comparación del baseline, que solo corre en `pull_request`, se reemplaza por un paso que exige `refs/heads/main` e informa que el baseline de `main` es la referencia. `lint:baseline` y `test:lint-baseline` corren igual. El CD compila además el build final de Hosting con la API real de staging (job `build-web`).
+También lo invoca el [CD de staging](../cloud/g5/despliegue-continuo.md) (`workflow_call`) sobre `main`. Ahí no hay merge commit ni rama base, así que la comparación del baseline, que solo corre en `pull_request`, se reemplaza por un paso que exige `refs/heads/main` e informa que el baseline de `main` es la referencia. `lint:baseline` y `test:lint-baseline` corren igual. El CD compila además el build final de Hosting (job `build-web`).
 
 ## Qué valida
 
@@ -18,11 +18,11 @@ Un único job en `ubuntu-24.04` con Node.js 24 (Vite 6 exige `>=22`), desde `fro
 | ESLint sin errores nuevos | `npm run lint:baseline` | Ningún error de ESLint fuera de la deuda heredada (ver abajo). |
 | Baseline sin ampliaciones | `node scripts/lint-baseline.js --compare` contra el baseline de la rama base | El PR no agrega entradas ni aumenta cantidades del baseline. |
 | Tests del baseline | `npm run test:lint-baseline` | El mecanismo de comparación sigue rechazando lo que debe (12 tests). |
-| Tests de preparación | `npm run test:preparation` | Guard de Hosting, `firebase.json` y transporte HTTP con `fetch` simulado, sin red (9 tests). |
+| Tests de preparación | `npm run test:preparation` | Guard de Hosting, `firebase.json` y transporte HTTP con `fetch` simulado, sin red. |
 | Build | `npm run build` | El build genérico documentado en CONTRIBUTING y README compila. |
-| Guard de Hosting sin URL | `npm run build:hosting`, sin `VITE_API_BASE_URL` | Tiene que fallar con el mensaje del guard: comprueba que `vite.config.js` sigue conectado a `config/hosting.js`. |
-| Build de Hosting | `npm run build:hosting` con la API ficticia | El artefacto que se publicaría en Firebase Hosting compila con el contrato de G4. |
-| Verificar artefacto | `grep` sobre `dist/assets` | El bundle contiene la URL ficticia y `dist/index.html` existe. |
+| Guard de Hosting | `npm run build:hosting` con `VITE_RBAC_DISABLE_UI=true` | Tiene que fallar con el mensaje del guard: comprueba que `vite.config.js` sigue conectado a `config/hosting.js`. |
+| Build de Hosting | `npm run build:hosting` | El artefacto que se publicaría en Firebase Hosting compila. |
+| Verificar artefacto | `grep` sobre `dist` | `dist/index.html` existe y el bundle no contiene la URL de ningún backend. |
 
 Se mantienen los dos builds. Usan el mismo compilador, pero validan contratos distintos: el genérico lee `.env.production` y es el que indican CONTRIBUTING y el README, y el de Hosting ignora los `.env`, aplica el guard y produce el artefacto de Firebase. Cada uno tarda unos 15 s.
 
@@ -47,15 +47,14 @@ Límites conocidos:
 
 ## Build de Hosting sin servicios reales
 
-- `VITE_API_BASE_URL=https://api.example.invalid/api` solo en el step del build de Hosting. El dominio `.invalid` está reservado y nunca resuelve (RFC 6761). No es la URL de staging y el CI no hace ninguna solicitud HTTP.
-- La URL cumple el guard de G4 (HTTPS, remota, `/api`, sin credenciales, query ni fragmento). El guard no se modificó.
+- El build no necesita la URL de la API: el frontend llama a `/api` en su propio origen y el rewrite está en `firebase.json` ([mismo origen](../architecture/identidad-y-acceso.md#mismo-origen)). El CI no hace ninguna solicitud HTTP.
 - `VITE_REPORTES_MOCK`, `VITE_AUTH_USE_MOCK` y `VITE_RBAC_DISABLE_UI` quedan ausentes. El guard los rechaza si llegan con otro valor que `false`.
-- No se escriben archivos `.env`: el modo `hosting` usa `envDir: false` y solo lee el entorno del proceso. Un `.env.local` plantado con otra URL y `VITE_RBAC_DISABLE_UI=true` no llegó al bundle en la validación local.
-- `firebase.json` no se modifica. Los tests de preparación solo lo leen.
+- No se escriben archivos `.env`: el modo `hosting` usa `envDir: false` y solo lee el entorno del proceso. Un `.env.local` plantado con `VITE_RBAC_DISABLE_UI=true` no llegó al bundle en la validación local.
+- Los tests de preparación leen `firebase.json` y exigen el rewrite de `/api` antes que el de la SPA.
 
 ## CI y CD
 
-Este workflow solo valida. No publica en Firebase Hosting, no construye ni sube imágenes, no usa Workload Identity Federation ni secretos, no accede a Google Cloud, Cloud SQL ni staging, y el token de GitHub es de solo lectura (`contents: read`, checkout sin credenciales). Un build de CI no es un artefacto aprobado para publicar: la URL real de la API sigue pendiente del contrato de acceso de G4 (C1/C3).
+Este workflow solo valida. No publica en Firebase Hosting, no construye ni sube imágenes, no usa Workload Identity Federation ni secretos, no accede a Google Cloud, Cloud SQL ni staging, y el token de GitHub es de solo lectura (`contents: read`, checkout sin credenciales). Lo que se publica es el build del CD, no el de este workflow.
 
 ## Cómo interpretar el resultado
 
@@ -73,10 +72,9 @@ npm run lint:baseline
 npm run test:lint-baseline
 npm run test:preparation
 npm run build
-npm run build:hosting   # debe fallar: falta VITE_API_BASE_URL
-VITE_API_BASE_URL=https://api.example.invalid/api npm run build:hosting
-grep -rqF "https://api.example.invalid/api" dist/assets && echo "URL ficticia en el bundle"
-rm -rf dist   # no dejar un artefacto con la API ficticia donde firebase.json lo publicaría
+VITE_RBAC_DISABLE_UI=true npm run build:hosting   # debe fallar: flag de desarrollo
+npm run build:hosting
+grep -rqE 'run\.app|localhost:3000' dist && echo "ERROR: URL de backend en el bundle"
 ```
 
 ## Evidencia de validación

@@ -5,6 +5,8 @@ Commit de código y pruebas: `13ce4e700a0a0a87b00ba63a1cbd5e2d6446a67d`.
 Estado: **implementado y validado localmente; H1 pendiente; C1 BLOQUEADO; C3 pendiente; T5 no iniciado**.
 Refs #290 y #302. PR #375 y #376 ya integradas; esta preparación no modifica esas PRs.
 
+> **Nota (D4.2A):** en Cloud Run con `LOGIN_CLIENT_IP_MODE=legacy` el límite por origen ya no se aplica. H1 y C1 siguen abiertos, y con Firebase Hosting delante de la API hay que volver a validar la cadena de proxies. Ver [límites del login](../../architecture/identidad-y-acceso.md#límites-del-login).
+
 ## Alcance y autorización
 
 El coordinador autorizó P1: rama/worktree independientes, código experimental inactivo por defecto,

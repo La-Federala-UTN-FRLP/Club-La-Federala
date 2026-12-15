@@ -84,6 +84,7 @@ La fuente canónica es `frontend/src/assets/Mapa La Federala - Interactivo.svg`,
 - **Motivo:** los usuarios se autentican con el JWT de la aplicación, no con identidades de Google. Con el IAM Check activo, el navegador recibía 403 de Google y el frontend mostraba `Failed to fetch`.
 - **Se mantiene:** JWT, RBAC, rate limiting del login, CORS restringido a `https://la-federala-staging-utn.web.app` y el resto de las protecciones de la aplicación. No se agregaron bindings `allUsers`. Cloud SQL sigue privado y el bucket sigue privado (URLs firmadas).
 - **Deuda técnica de seguridad:** el rate limiter del login funciona en modo `legacy` (`LOGIN_CLIENT_IP_MODE=legacy`, `LOGIN_OBSERVATION_ENABLED=off`). Detrás de Cloud Run puede compartir la cuota de intentos entre clientes. Diez intentos fallidos desde cualquier origen pueden bloquear el login de todos durante 15 minutos (por instancia). Es aceptable para staging con datos ficticios. No es apto para producción ni para exposición pública sostenida de datos reales.
+- **Cambio de D4.2 (al desplegarse):** las sesiones opacas en cookie reemplazan al JWT, el navegador llega a la API a través de Hosting (`/api`) y el límite por origen deja de aplicarse en Cloud Run en modo `legacy`, así que los fallos de una persona ya no bloquean a las demás. Actúan el límite por cuenta y el general, también en memoria. Siguen pendientes la IP real del cliente y los contadores compartidos: [límites del login](../../architecture/identidad-y-acceso.md#límites-del-login).
 - **El CD lo preserva:** el IAM Check es una anotación del servicio (`run.googleapis.com/invoker-iam-disabled`), no de la revisión. El Staging CD solo cambia la imagen, `GOOGLE_CLOUD_PROJECT` y el tráfico (`gcloud run deploy --no-traffic` y `update-traffic`), sin flags de IAM, así que la hereda. El smoke del CD sigue esperando `/health` 200 y `/api/lotes` 401 de la aplicación, que es lo que responde el servicio abierto.
 
 Comprobación después de cada CD:
@@ -95,11 +96,11 @@ $U = 'https://federala-staging-api-28822223940.southamerica-east1.run.app'
 # Esperado: true
 curl.exe -s -o NUL -w "%{http_code}`n" "$U/health"        # Esperado: 200
 curl.exe -s "$U/api/lotes"                                 # Esperado: {"success":false,"code":"UNAUTHORIZED",...}
-curl.exe -s -o NUL -D - -X OPTIONS -H "Origin: https://la-federala-staging-utn.web.app" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: content-type,authorization" "$U/api/auth/login"
+curl.exe -s -o NUL -D - -X OPTIONS -H "Origin: https://la-federala-staging-utn.web.app" -H "Access-Control-Request-Method: POST" -H "Access-Control-Request-Headers: content-type,x-csrf-protection" "$U/api/auth/login"
 # Esperado: 204 con Access-Control-Allow-Origin: https://la-federala-staging-utn.web.app
 ```
 
-Cierre de emergencia (solo ante incidente: acceso a datos sin JWT, origen ajeno aceptado, 5xx sostenidos, costo anómalo o datos reales en staging):
+Cierre de emergencia (solo ante incidente: acceso a datos sin sesión, origen ajeno aceptado, 5xx sostenidos, costo anómalo o datos reales en staging):
 
 ```powershell
 gcloud run services update federala-staging-api --project=la-federala-staging-utn --region=southamerica-east1 --invoker-iam-check --quiet
@@ -274,7 +275,9 @@ npm run --silent seed:staging -- open --key="$PRIV" --sobre="$SOBRE_FILE"
    Invoke-Seed @('apply', '--target=staging', "--expect-db=$DB", "--confirm=$HASH", '--rotate-passwords') -EnvVars "SEED_CREDENTIALS_PUBLIC_KEY=$PUB" -Timeout '900s'
    $EXEC_APPLY = $EXEC
    ```
-   Luego, paso 7. La rotación no toca al administrador preexistente ni a otros datos.
+   Luego, paso 7. La rotación no toca al administrador preexistente ni a otros datos. Desde D4.2A también cierra las sesiones abiertas de los 7 usuarios.
+
+**Al desplegar D4.2A** las contraseñas guardadas con bcrypt dejan de servir. Correr esta misma rotación con la imagen nueva: conserva los usuarios y sus ids. El administrador preexistente se restablece aparte: [Transición desde JWT y bcrypt](../../architecture/identidad-y-acceso.md#transición-desde-jwt-y-bcrypt).
 
 ### 8. Verify
 

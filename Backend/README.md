@@ -102,7 +102,6 @@ Validado en `src/config/bootstrapWeb.ts` **antes** de abrir el puerto.
 |---|---|---|
 | `NODE_ENV` | sí (`development` \| `test` \| `production`) | — |
 | `DATABASE_URL` | sí | — |
-| `JWT_SECRET` | sí | — |
 | `STORAGE_PROVIDER` | no | `supabase` (`supabase` \| `gcs`) |
 | `SUPABASE_URL` | sí, si el proveedor es `supabase` | — |
 | `SUPABASE_SERVICE_KEY` | sí, si el proveedor es `supabase` | — |
@@ -110,20 +109,19 @@ Validado en `src/config/bootstrapWeb.ts` **antes** de abrir el puerto.
 | `GCS_BUCKET` | sí, si el proveedor es `gcs` | — |
 | `FRONTEND_URL` | sí si `NODE_ENV=production` | opcional en dev/test |
 | `PORT` | no | `3000` |
-| `JWT_EXPIRES_IN` | no | `2h` |
+| `SESSION_COOKIE_INSECURE_LOCAL` | no | `false` |
 
 Reglas de validación (el proceso no arranca si fallan):
 
 - `STORAGE_PROVIDER`: ausente o vacío equivale a `supabase`. Cualquier valor distinto de `supabase` o `gcs` es un error.
 - Con `supabase`, `SUPABASE_URL` tiene que ser una URL y `SUPABASE_SERVICE_KEY` no puede estar vacía. `GCS_BUCKET` se ignora.
 - Con `gcs`, `GCS_BUCKET` es el nombre del bucket (sin `gs://` ni barras). `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` y `SUPABASE_BUCKET` pueden omitirse.
-- `JWT_SECRET`: en `production`, al menos 32 caracteres. En development/test basta un valor no vacío.
-- `JWT_EXPIRES_IN`: duración con unidad (`2h`, `30m`, `1d`); un número sin unidad se rechaza.
+- `SESSION_COOKIE_INSECURE_LOCAL`: `true` solo para desarrollo por HTTP (cookie de sesión sin `Secure`). En `production` el proceso no arranca con `true`.
 - `FRONTEND_URL`: un único origin (sin path ni CSV); requerido en `production`.
 
 La validación no abre un cliente de storage. Files elige el adaptador según `STORAGE_PROVIDER` y crea el cliente en la primera operación. Con `gcs` hacen falta Application Default Credentials y, para las URLs firmadas, `iam.serviceAccounts.signBlob`. Detalle en `docs/architecture/backend.md`.
 
-Rotar `JWT_SECRET` invalida todos los JWT emitidos.
+Sesiones, contraseñas y límites del login: [identidad-y-acceso.md](../docs/architecture/identidad-y-acceso.md).
 
 El cliente del proveedor activo se crea en la primera operación de storage, no al importar las rutas.
 
@@ -167,7 +165,7 @@ JavaScript compilado: `node dist/server.js`. El build genera Prisma Client, comp
 
 ## Health y shutdown
 
-`GET /health` → `200` `{"status":"ok"}`. Solo liveness (proceso HTTP vivo). Sin JWT. No comprueba DB ni Supabase.
+`GET /health` → `200` `{"status":"ok"}`. Solo liveness (proceso HTTP vivo). Sin sesión. No comprueba DB ni Supabase.
 
 `SIGTERM` / `SIGINT` → drena HTTP, desconecta Prisma, `exitCode` 0. Si el cierre no termina en 10 s: salida forzada con código 1.
 

@@ -8,7 +8,7 @@ Entorno **local y descartable** para ejecutar la Guía de QA funcional (épica #
 
 - Docker Desktop iniciado.
 - Node.js y las dependencias del backend instaladas (`cd Backend && npm ci`).
-- `Backend/.env.qa` (no versionado). Para crearlo, copiá `Backend/.env.qa.example` y completá los `<...>` con valores aleatorios: la contraseña de la base, un `JWT_SECRET` de 48+ caracteres y las `QA_PASS_*`.
+- `Backend/.env.qa` (no versionado). Para crearlo, copiá `Backend/.env.qa.example` y completá los `<...>` con valores aleatorios: la contraseña de la base y las `QA_PASS_*`. Si tu `.env.qa` es anterior a D4.2A, quitá `JWT_SECRET` y `JWT_EXPIRES_IN`, agregá `SESSION_COOKIE_INSECURE_LOCAL=true` y volvé a correr `npm run seed:qa`: las contraseñas guardadas con bcrypt ya no sirven.
 
 ### Storage desactivado
 
@@ -145,16 +145,16 @@ En otra terminal, desde `frontend/`:
 bash:
 
 ```bash
-VITE_API_BASE_URL=http://localhost:3001/api VITE_API_FORCE_ABSOLUTE=true npm run dev
+API_PROXY_TARGET=http://localhost:3001 npm run dev
 ```
 
 PowerShell:
 
 ```powershell
-$env:VITE_API_BASE_URL = "http://localhost:3001/api"; $env:VITE_API_FORCE_ABSOLUTE = "true"; npm run dev
+$env:API_PROXY_TARGET = "http://localhost:3001"; npm run dev
 ```
 
-Abrir http://localhost:5173. `VITE_API_FORCE_ABSOLUTE=true` es necesario: sin esa variable, en desarrollo el frontend usa el proxy de Vite, que apunta a `:3000` (el backend contra Supabase). El CORS del backend admite `http://localhost:5173` fuera de `production`.
+Abrir http://localhost:5173. `API_PROXY_TARGET` es necesaria: sin ella el proxy de Vite apunta a `:3000` (el backend contra Supabase). El navegador solo ve `/api` en `:5173`, el origen que el backend autoriza fuera de `production`.
 
 ## Cuentas QA
 
@@ -224,7 +224,7 @@ Los IDs son los de una base recién creada y seedeada en este orden: pueden camb
 Con la base y el backend QA levantados, desde `Backend/` (igual en bash y en PowerShell):
 
 ```bash
-# Reiniciar antes el backend QA: el rate limit de login es en memoria y por IP.
+# Reiniciar antes el backend QA: los límites del login son en memoria.
 npm run qa:api
 ```
 
@@ -232,7 +232,7 @@ npm run qa:api
 - Genera `docs/qa/resultados/api-permisos-<YYYY-MM-DD>.csv` (`ID;Estado;Ambiente;Hallazgo;Evidencia`, UTF-8 con BOM para pegar en Excel) y un `.md` con totales, el detalle de cada subcaso y cada FAIL con prioridad sugerida, pasos y archivo sospechado.
 - Restaura todo lo que modifica (inmobiliaria B, cuentas auxiliares, altas temporales) y verifica la restauración al final, aunque falle a mitad de camino. Si la restauración reporta problemas, el comando sale con código 2: corré `npm run seed:qa`.
 - Usa Prisma contra la base QA solo para buscar los IDs, verificar que un rechazo no escribió nada y restaurar.
-- No imprime tokens ni contraseñas.
-- **Al terminar, localhost queda bloqueado para login durante 15 minutos** (ACC-05/06 se ejecutan al final). Reiniciá el backend QA antes de seguir con pruebas manuales.
+- No imprime credenciales de sesión ni contraseñas.
+- **Al terminar, la cuenta `qa.aux.ratelimit@federala.test` queda bloqueada para login durante 15 minutos** (ACC-05/06 se ejecutan al final). Las demás pueden entrar; reiniciar el backend QA la libera.
 
-Elecciones de implementación: `fetch` nativo de Node y `dotenv`/`bcrypt` que ya tiene el backend, sin dependencias nuevas. La carga de `.env.qa` la hace cada script (`seed:qa`, `qa:api`); para la CLI de Prisma y el backend se usa la carga en la terminal (bash o PowerShell) o `node --env-file`.
+Elecciones de implementación: `fetch` nativo de Node y `dotenv`/`argon2` que ya tiene el backend, sin dependencias nuevas. La carga de `.env.qa` la hace cada script (`seed:qa`, `qa:api`); para la CLI de Prisma y el backend se usa la carga en la terminal (bash o PowerShell) o `node --env-file`.

@@ -10,12 +10,13 @@ El foco del front es: **tablero reutilizable**, **barra de filtros reutilizable*
 - **Cómo ejecutar los tests**
   1. Instalá las dependencias (`npm ci`).
   2. Corré `npm run test:preparation` para configuración de Hosting y transporte HTTP con fetch simulado, sin red.
-  3. Corré `npm run lint:baseline` y `npm run build`. `lint:baseline` falla solo con errores de ESLint nuevos respecto de la deuda heredada en `eslint-baseline.json`; `npm run lint` muestra todos los hallazgos. No existe un script `npm test` ni una suite general de componentes en este checkout.
-  4. Los PRs que tocan el frontend corren estas validaciones en GitHub Actions: ver [CI del frontend](../docs/development/ci-frontend.md).
+  3. Corré `npm run lint:baseline` y `npm run build`. `lint:baseline` falla solo con errores de ESLint nuevos respecto de la deuda heredada en `eslint-baseline.json`; `npm run lint` muestra todos los hallazgos.
+  4. Corré `npm test` para los tests de componentes, sesión y transporte (Vitest + Testing Library).
+  5. Los PRs que tocan el frontend corren estas validaciones en GitHub Actions: ver [CI del frontend](../docs/development/ci-frontend.md).
 
 - **Alcance de la suite de preparación**
-  - Guard de build Hosting, sitio verificado, directorio estático y configuración de fallback SPA; no navegación real en Hosting.
-  - Base `/api`, JSON, Bearer, multipart sin Content-Type manual, 401 y 403.
+  - Guard de build Hosting, sitio verificado, directorio estático y rewrites (`/api` y fallback SPA); no navegación real en Hosting.
+  - Mismo origen, JSON, cabecera CSRF, multipart sin Content-Type manual, 401 y 403.
   - URL firmada, consultas de reportes reales, catálogo con total y exportación binaria con respuestas simuladas; no valida CORS ni servicios reales.
 
 ---
@@ -27,35 +28,28 @@ El foco del front es: **tablero reutilizable**, **barra de filtros reutilizable*
 - **lucide-react** (iconos)
 - **dnd-kit** (drag & drop en selector de columnas)
 - **ES Modules / Vite** (dev server y build)
-- **Fetch API** con capa HTTP propia (header `Authorization: Bearer`, manejo de 401)
+- **Fetch API** con capa HTTP propia (mismo origen, cabecera CSRF y manejo de 401)
 
 ---
 
 ## Configuración (variables de entorno)
 
-Copiar `.env.example` a `.env.local` (no versionado). No hay secretos en el frontend.
+No hace falta ninguna. Para cambiarlas, copiar `.env.example` a `.env.local` (no versionado). No hay secretos en el frontend.
 
 | Variable | Uso |
 |---|---|
-| `VITE_API_BASE_URL` | **Canónica.** Base de la API incluyendo `/api` (por ejemplo `https://<backend>/api`). En development, si apunta a localhost, se usa el proxy de Vite (`/api`). |
-| `VITE_API_FORCE_ABSOLUTE` | `true`: usar `VITE_API_BASE_URL` tal cual también en development. Opcional. |
-| `VITE_AUTH_TOKEN_KEY` | Clave de localStorage del token. Opcional (default `lf_token`). |
+| `API_PROXY_TARGET` | Backend al que el servidor de desarrollo reenvía `/api`. Por defecto, `http://localhost:3000`. No llega al bundle. |
 | `VITE_RBAC_DISABLE_UI` | `true` desactiva el gating visual por rol, solo para maquetar. No usar fuera de desarrollo. |
-| `VITE_API_BASE` | Compatibilidad temporal: se lee solo si falta `VITE_API_BASE_URL`. No usar en configuraciones nuevas. |
 
-`VITE_API_URL` no existe: no usarla. Si tu `.env` local todavía tiene `VITE_AUTH_REFRESH_*`, `VITE_AUTH_ME_PATH`, `VITE_AUTH_LOGIN_PATH` o `VITE_API_URL`, borralas: el código ya no las lee.
+La URL de la API no se configura: el frontend siempre llama a `/api` en su propio origen. Si en tu `.env` quedan `VITE_API_*`, `VITE_AUTH_*` o `VITE_PROXI_TARGET`, borralas: el código ya no las lee.
 
-Sin `VITE_API_BASE_URL`, el build genérico usa `/api` relativo al propio dominio del frontend. Ese artefacto no sirve para la arquitectura de llamadas directas a Cloud Run desde Hosting.
+### Firebase Hosting
 
-### Preparación de Firebase Hosting (sin publicar)
+`npm run build:hosting` genera `dist`. Este modo ignora todos los archivos `.env` y rechaza los flags legacy `VITE_REPORTES_MOCK`, `VITE_AUTH_USE_MOCK` y `VITE_RBAC_DISABLE_UI` si no están ausentes o en `false`. Reportes siempre consulta la API: su mock fue eliminado en main y no se restaura aquí. No pasar secretos con prefijo `VITE_`: se publican en el bundle.
 
-`npm run build:hosting` genera `dist` y exige `VITE_API_BASE_URL` en el entorno del proceso: URL HTTPS REAL aprobada de Cloud Run, terminada en `/api`. El contrato de acceso sigue pendiente: C1 bloqueado y C3 no aprobado. No hay URL API aprobada incorporada en esta preparación. Vite incorpora las variables públicas al compilar; cambiarlas requiere otro build, no una variable de runtime en Hosting.
+El `firebase.json` de la raíz selecciona el sitio existente `la-federala-staging-utn`, sirve `frontend/dist`, envía `/api` y `/api/**` al servicio `federala-staging-api` de Cloud Run y después aplica el fallback a `/index.html` para BrowserRouter. El orden importa: gana el primer rewrite que coincide. C2 aprobó reutilizar ese DEFAULT_SITE y proyecto homónimo con billing Blaze existente; no se requieren apps Firebase, Analytics ni SDK para servir el frontend estático. El origen `https://la-federala-staging-utn.web.app` fue comprobado por API; `la-federala-staging-utn.firebaseapp.com` es el dominio estándar documentado, sin prueba HTTP/DNS en esta tarea. No hay `.firebaserc`. Publica solo el [CD de staging](../docs/cloud/g5/despliegue-continuo.md): no ejecutar `firebase init` ni `firebase deploy` a mano. `vite preview` no emula Firebase Hosting. El rewrite a Cloud Run [todavía no se comprobó en staging](../docs/architecture/identidad-y-acceso.md#firebase-hosting-qué-falta-comprobar).
 
-Este modo ignora todos los archivos `.env` y rechaza los flags legacy `VITE_REPORTES_MOCK`, `VITE_AUTH_USE_MOCK` y `VITE_RBAC_DISABLE_UI` si no están ausentes o en `false`. Reportes siempre consulta la API: su mock fue eliminado en main y no se restaura aquí. No pasar secretos con prefijo `VITE_`: se publican en el bundle. El build verifica el formato, no la autorización ni la accesibilidad del servicio.
-
-El `firebase.json` de la raíz selecciona el sitio existente `la-federala-staging-utn`, sirve `frontend/dist` y configura fallback a `/index.html` para BrowserRouter. C2 aprobó reutilizar ese DEFAULT_SITE y proyecto homónimo con billing Blaze existente; no se requieren apps Firebase, Analytics ni SDK para servir el frontend estático. El origen `https://la-federala-staging-utn.web.app` fue comprobado por API; `la-federala-staging-utn.firebaseapp.com` es el dominio estándar documentado, sin prueba HTTP/DNS en esta tarea. No hay rewrite de API ni `.firebaserc`. No ejecutar `firebase init` ni `firebase deploy` como parte de esta tarea. `vite preview` no emula Firebase Hosting y la configuración no acredita recargas reales.
-
-Pendientes y evidencia de preparación: [informe T2](../docs/cloud/g4/t2-frontend.md).
+Evidencia de la preparación original, anterior al rewrite de API: [informe T2](../docs/cloud/g4/t2-frontend.md).
 
 ---
 
@@ -106,7 +100,7 @@ src/
       reservas.js             # idem
       ...
     http/
-      http.js                 # capa HTTP (Bearer, headers, 401 → logout)
+      http.js                 # capa HTTP (/api, CSRF, 401 → cierra la sesión)
     filters/
       applyLoteFilters.js     # filtros en front 
   pages/
@@ -145,9 +139,10 @@ src/
   > Más adelante, los mismos params se enviarán al backend sin cambiar la UI.
 
 ### 4) Autenticación y Autorización (RBAC)
-- **Bearer JWT, sin cookies:** `POST /auth/login` devuelve el token y el usuario; el token se guarda en `localStorage` (`lf_token`) y viaja en `Authorization: Bearer` en cada request (`lib/http/http.js` y los fetch de archivos en `lib/api/archivos.js`). Sin `credentials: "include"`.
-- **No hay refresh de sesión ni `/auth/me`.** Un `401` (token ausente, vencido o inválido) limpia la sesión y redirige a `/login`; solo decide el status, no el texto del body. Al vencer el token hay que volver a loguearse.
-- **AuthProvider** guarda el usuario (con su rol) y expone la sesión a la UI.
+- **Sesión en una cookie `HttpOnly`:** JavaScript no la lee ni la guarda, y no hay nada de autenticación en `localStorage`. Al cargar, **AuthProvider** pregunta quién es con `/auth/me` y expone el usuario (con su rol) a la UI.
+- **Todo pedido a la API pasa por `lib/http/http.js`**, que agrega la cabecera CSRF a las escrituras. Un `401` cierra la sesión local y lleva a `/login`; un `403` no. Solo decide el status, no el texto del body.
+- Las consultas que no nacen de una acción del usuario llevan `{ passive: true }`, para no mantener viva la sesión de alguien que se fue.
+- Detalle: [identidad-y-acceso.md](../docs/architecture/identidad-y-acceso.md#implementado-en-d42b-frontend-y-mismo-origen).
 - La autorización real la hace el backend: la UI solo oculta lo que el rol no puede usar.
 - **RBAC en UI**: helpers en `lib/auth/rbac.ui` gobiernan:
   - qué **acciones** por fila se muestran,

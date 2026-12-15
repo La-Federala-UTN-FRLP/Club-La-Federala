@@ -10,7 +10,7 @@ Estado: **implementado y validado en staging**. PR #384 fusionado el 29/11/2026,
 workflow_dispatch en main (modo preflight | deploy)
  └─ guard ─ origen permitido + tests de los scripts del CD
      ├─ backend-ci ─┐                       (mismos workflows que los PR, sobre el SHA exacto)
-     ├─ frontend-ci ─ build-web ────────────┤ build de Hosting con la API real → artefacto + SHA256SUMS
+     ├─ frontend-ci ─ build-web ────────────┤ build de Hosting → artefacto + SHA256SUMS
      └─ docker-ci ── scan ──────────────────┤ imágenes validadas → artefacto → Trivy + política
                                             ▼
                          preflight (WIF, solo lectura) ── estado previo, migraciones nuevas
@@ -97,7 +97,7 @@ Esto resuelve el pendiente de G5.2: el CD invoca `backend-ci.yml`, `frontend-ci.
 | Artefacto | Contenido | Retención | Verificación |
 |---|---|---|---|
 | `cd-images` | `runtime.tar`, `migrate.tar`, `SHA256SUMS` | 1 día | `scan` y `publish` comprueban `SHA256SUMS` y lo comparan con las salidas de Docker CI. `publish` exige que el ID cargado sea el validado |
-| `hosting-dist` | `dist/` y `SHA256SUMS` | 1 día | `deploy-hosting` comprueba `SHA256SUMS`, la URL de la API en el bundle y la ausencia de APIs de prueba |
+| `hosting-dist` | `dist/` y `SHA256SUMS` | 1 día | `deploy-hosting` comprueba `SHA256SUMS`, que el bundle no contenga la URL de un backend y que el primer rewrite de `firebase.json` envíe `/api` al servicio |
 | `trivy-reports` | JSON de Trivy de las dos imágenes | 30 días | — |
 | `estado-previo` y `evidencia-despliegue` | Revisión, imágenes y versión de Hosting previas; resultado por etapa y digests | 90 días | Sin valores sensibles |
 
@@ -218,29 +218,32 @@ Hallazgos con fix que no bloquean y deben revisarse antes de producción:
   3. Smoke test sobre la URL de la candidata.
   4. Promoción al 100 % y smoke test sobre la URL del servicio.
 - **Job de vencimientos (`update-expirations`):** solo la imagen, con el mismo digest que la API. Verifica que comando, identidad, variables, reintentos y timeout no cambiaron. No lo ejecuta y no toca Cloud Scheduler.
-- **Hosting (`deploy-hosting`):** publica el build de `build-web`, compilado con `VITE_API_BASE_URL=https://federala-staging-api-28822223940.southamerica-east1.run.app/api` y los tres flags en `false`, validados por el guard de `config/hosting.js`. Usa `firebase deploy --only hosting --project la-federala-staging-utn` con ADC federadas. No usa `FIREBASE_TOKEN` ni toca otros productos de Firebase ni `firebase.json`.
+- **Hosting (`deploy-hosting`):** publica el build de `build-web`, compilado con los tres flags en `false`, validados por el guard de `config/hosting.js`. El bundle no lleva la URL de la API: el navegador llama a `/api` y el rewrite de `firebase.json` lo envía a `federala-staging-api`. Usa `firebase deploy --only hosting --project la-federala-staging-utn` con ADC federadas. No usa `FIREBASE_TOKEN` ni toca otros productos de Firebase ni `firebase.json`.
+  - **Permiso por confirmar:** la documentación de Firebase no dice qué permiso sobre Cloud Run necesita quien publica un rewrite. El deployer tiene `run.developer` sobre el servicio. Si la primera publicación falla por permisos, proponer el que falte en la revisión; no ampliarlos por adelantado.
 
 ## Smoke tests
 
-**Backend:** la autenticación IAM de Cloud Run va en `X-Serverless-Authorization`, con el ID token del deployer, que nunca se imprime. Así queda libre `Authorization`, que es el header del JWT de negocio:
+**Backend:** la autenticación IAM de Cloud Run va en `X-Serverless-Authorization`, con el ID token del deployer, que nunca se imprime. No usa credenciales de la aplicación ni inicia sesión:
 
 - `/health` responde 200 con `{"status":"ok"}`, `X-Request-Id` (UUID) y `Cache-Control: no-store`;
-- `/api/lotes` **sin JWT de negocio** responde 401 con `{"success":false,"code":"UNAUTHORIZED"}` y `X-Request-Id`. Verifica que la app responde conforme a su contrato detrás de IAM.
+- `/api/lotes` **sin sesión** responde 401 con `{"success":false,"code":"UNAUTHORIZED"}` y `Cache-Control: no-store`;
+- un logout sin cookie responde 403 `CSRF_REJECTED` si falta `X-CSRF-Protection`, y 204 con esa cabecera y el origen del sitio. Esto último falla, antes de promover la revisión, si `FRONTEND_URL` no es exactamente el sitio publicado.
 
-`/health` **no** prueba la conexión a PostgreSQL. La verificación funcional con usuarios es de G4.
+Nada de esto prueba la conexión a PostgreSQL, los permisos de `federala_app` ni un login real. La verificación funcional con usuarios es de G4.
 
 **Hosting:** contra `https://la-federala-staging-utn.web.app`:
 
 - el `index.html` servido es idéntico (sha256) al del build;
-- el asset JS principal responde 200 y contiene la API de staging;
-- `/reportes` devuelve el mismo index (rewrite SPA).
+- el asset JS principal responde 200 y es el del build;
+- `/reportes` devuelve el mismo index (rewrite SPA);
+- las comprobaciones de `/api` se repiten a través del sitio: prueban que el rewrite llega a Cloud Run y conserva `Origin` y la cabecera CSRF.
 
-No se afirma que el login desde el navegador funcione: el acceso público del backend sigue pendiente de G4.
+El paso de la cookie y el login se comprueban a mano: [qué falta comprobar](../../architecture/identidad-y-acceso.md#firebase-hosting-qué-falta-comprobar).
 
 **Audiencia del ID token:** la documentación de Cloud Run sobre autenticación servicio a servicio indica que, al invocar una revisión por traffic tag, la audiencia sigue siendo la URL del servicio principal.
 
 - El preflight lee `status.url` del servicio real (`https://federala-staging-api-mycbztjbea-rj.a.run.app`) y el token se emite con esa audiencia, también para la URL con tag de la candidata.
-- El preflight verifica además que la URL fija del workflow (`…-28822223940.southamerica-east1.run.app`, la del frontend) figure entre las URLs del servicio (`run.googleapis.com/urls`).
+- El preflight verifica además que la URL fija del workflow (`…-28822223940.southamerica-east1.run.app`, la del smoke después de promover) figure entre las URLs del servicio (`run.googleapis.com/urls`).
 - El token lo genera `google-github-actions/auth` con `token_format: id_token`, por impersonación: `roles/iam.workloadIdentityUser` alcanza y no hace falta TokenCreator. La action lo enmascara, se pasa solo por variable de entorno al script y nunca se imprime.
 - Las credenciales de los demás pasos son `external_account` y se renuevan solas mientras el job esté vivo. El ID token dura 1 h y se emite justo antes del smoke.
 
@@ -257,7 +260,7 @@ El resumen de la ejecución deja la consulta de Logs Explorer para la revisión 
 - JSON con `severity`;
 - `requestId` igual al header `X-Request-Id`;
 - el campo `trace` del log de la app igual al del log de requests (requiere `GOOGLE_CLOUD_PROJECT`, que este despliegue configura);
-- el escaneo de JWT, `Bearer` y `password` sin coincidencias (consultas en [observabilidad-finops.md](observabilidad-finops.md)).
+- el escaneo de `__session`, `Bearer` y `password` sin coincidencias (consultas en [observabilidad-finops.md](observabilidad-finops.md)).
 
 El uptime monitoring y la QA funcional dependen de G4.
 
@@ -279,6 +282,8 @@ El job `report` corre siempre: muestra el resultado de cada etapa, qué recurso 
 ## Rollback
 
 Los valores `<…>` salen del artefacto `estado-previo` o del resumen de la ejecución. La base de datos no se revierte. Antes de volver a una revisión anterior hay que confirmar que es compatible con las migraciones aplicadas.
+
+**Estos comandos no sirven siempre.** Con una versión previa a D4.2 (JWT), la API y Hosting solo funcionan si se revierten juntos, y quien ya tenga la contraseña restablecida no puede entrar. En ese caso se corrige hacia adelante: [Transición en staging](../../architecture/identidad-y-acceso.md#transición-en-staging).
 
 ```bash
 P=la-federala-staging-utn; R=southamerica-east1

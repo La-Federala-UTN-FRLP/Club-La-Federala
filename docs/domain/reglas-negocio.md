@@ -37,7 +37,7 @@ El backend limita reservas y prioridades al alcance de la inmobiliaria. Todas la
 ### Justificación
 Protege información entre agencias.
 ### Impacto en el sistema
-JWT, autorización y servicios.
+Sesión, autorización y servicios.
 ### Ejemplo
 Una inmobiliaria no consulta reservas de otra.
 ### Estado
@@ -199,11 +199,12 @@ Una inmobiliaria puede tener cero, una o varias cuentas de acceso (#402).
 - **Rol e inmobiliaria:** una cuenta INMOBILIARIA pertenece a exactamente una inmobiliaria; las demás, a ninguna. No se vinculan cuentas a una inmobiliaria dada de baja.
 - **Estados:** solo entra una cuenta activa. Las cuentas se desactivan y reactivan, no se borran, y su email no pasa a otra identidad.
 - **Baja de la inmobiliaria:** corta el acceso de sus cuentas sin cambiar el estado de cada una; reactivarla no reactiva cuentas inactivas.
+- **Sesiones:** desactivar una cuenta, cambiar su contraseña, rol, email o inmobiliaria, o dar de baja su inmobiliaria cierra sus sesiones en el momento. Reactivarla no las recupera: hay que volver a entrar.
 - **Administración:** el ADMINISTRADOR administra cualquier cuenta; el GESTOR, solo las de TECNICO e INMOBILIARIA. Siempre queda al menos un administrador activo.
 ### Justificación
 Cada persona entra con su propia cuenta, sin compartir contraseñas, y la operación comercial sigue siendo de la inmobiliaria.
 ### Impacto en el sistema
-`User.inmobiliariaId`, `User.estado`, `AuditoriaUsuario`, `usuario.service`, login y `authenticate`. Diseño en [identidad-y-acceso.md](../architecture/identidad-y-acceso.md).
+`User.inmobiliariaId`, `User.estado`, `Sesion`, `AuditoriaUsuario`, `usuario.service`, login y `authenticate`. Diseño en [identidad-y-acceso.md](../architecture/identidad-y-acceso.md).
 ### Ejemplo
 Quique y María son de Inmobiliaria Norte. Quique carga una reserva: es de Inmobiliaria Norte y María puede verla y operar sobre ella. Si se desactiva la cuenta de Quique, la reserva no cambia.
 ### Estado
