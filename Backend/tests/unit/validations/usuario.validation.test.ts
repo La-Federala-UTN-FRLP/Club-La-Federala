@@ -2,8 +2,8 @@ import {
     createUsuarioSchema, 
     updateUsuarioSchema,
     getUsuarioSchema,
-    deleteUsuarioSchema
 } from '../../../src/validations/usuario.validation';
+import { createInmobiliariaSchema, updateInmobiliariaSchema } from '../../../src/validations/inmobiliaria.validation';
 
 //--- Tests para createUsuarioSchema ---
 describe('createUsuarioSchema', () => {
@@ -191,25 +191,39 @@ describe('getUsuarioSchema', () => {
     });
 });
 
-//--- Tests para deleteUsuarioSchema ---
-describe('deleteUsuarioSchema', () => {
-    test('debe validar correctamente un ID válido para eliminar', () => {
-        // ARRANGE
-        const validParams = { id: '1' };
+//--- D4.1: alta sin contraseña e inmobiliaria de la cuenta ---
+describe('cuenta pendiente e inmobiliariaId', () => {
+    const base = { username: 'testuser', rol: 'INMOBILIARIA', email: 'test@example.com' };
 
-        // ACT & ASSERT
-        expect(() => deleteUsuarioSchema.parse(validParams)).not.toThrow();
+    test('la contraseña es opcional: la cuenta nace pendiente', () => {
+        expect(createUsuarioSchema.safeParse(base).success).toBe(true);
     });
 
-    test('debe rechazar un ID inválido para eliminar', () => {
-        // ARRANGE
-        const invalidParams = { id: '0' };
+    test.each([['entero', 5, true], ['string canónico', '5', true], ['null', null, true], ['cero', 0, false], ['texto', 'x', false]])(
+        'inmobiliariaId %s', (_caso, inmobiliariaId, valido) => {
+            expect(createUsuarioSchema.safeParse({ ...base, inmobiliariaId }).success).toBe(valido);
+            expect(updateUsuarioSchema.safeParse({ inmobiliariaId }).success).toBe(valido);
+        },
+    );
 
-        // ACT & ASSERT
-        expect(() => deleteUsuarioSchema.parse(invalidParams)).toThrow();
+    test('el estado no forma parte del contrato de alta ni de edición', () => {
+        const alta = createUsuarioSchema.safeParse({ ...base, estado: 'ACTIVO' });
+        expect(alta.success && alta.data).not.toHaveProperty('estado');
+        expect(updateUsuarioSchema.safeParse({ estado: 'ACTIVO' }).success).toBe(false);
     });
 });
 
+describe('inmobiliarias: el vínculo con la cuenta se administra desde usuarios', () => {
+    test.each([5, '5', null])('userId %p se rechaza en el alta y en la edición', (userId) => {
+        for (const r of [
+            createInmobiliariaSchema.safeParse({ nombre: 'A', razonSocial: 'A SA', userId }),
+            updateInmobiliariaSchema.safeParse({ nombre: 'A', userId }),
+        ]) {
+            expect(r.success).toBe(false);
+            expect(r.error!.issues[0].message).toMatch(/administración de usuarios/);
+        }
+    });
+});
 
 //--- Normalización: trim/minúsculas antes de validar; password exacta ---
 describe('normalización de usuario (create y update)', () => {

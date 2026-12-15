@@ -129,14 +129,14 @@ describe('OpenAPI — inventario vs rutas reales', () => {
         expect(documented).toEqual(real);
     });
 
-    test('el freeze cubre 86 operaciones /api más GET /health', () => {
-        expect(REAL.filter((r) => r.key.includes(' /api/'))).toHaveLength(86);
+    test('el freeze cubre 87 operaciones /api más GET /health', () => {
+        expect(REAL.filter((r) => r.key.includes(' /api/'))).toHaveLength(87);
         expect(REAL.map((r) => r.key)).toContain('GET /health');
     });
 
     test('rutas retiradas no existen ni están documentadas', () => {
         for (const key of [
-            'DELETE /api/ventas/{id}', 'DELETE /api/reservas/{id}', 'DELETE /api/inmobiliarias/{id}',
+            'DELETE /api/ventas/{id}', 'DELETE /api/reservas/{id}', 'DELETE /api/inmobiliarias/{id}', 'DELETE /api/usuarios/{id}',
             'POST /api/ubicaciones', 'PUT /api/ubicaciones/{id}', 'DELETE /api/ubicaciones/{id}',
             'POST /api/auth/refresh', 'GET /api/auth/me',
         ]) {

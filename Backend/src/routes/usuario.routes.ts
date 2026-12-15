@@ -2,7 +2,7 @@ import { Router } from 'express';
 import * as usuarioController from '../controllers/usuario.controller';
 import { validate, validateParams } from '../middlewares/validation.middleware';
 import { authenticate, authorize } from '../middlewares/auth.middleware';
-import { createUsuarioSchema, updateUsuarioSchema, getUsuarioSchema, deleteUsuarioSchema } from '../validations/usuario.validation';
+import { createUsuarioSchema, updateUsuarioSchema, getUsuarioSchema } from '../validations/usuario.validation';
 
 const router = Router();
 
@@ -38,13 +38,23 @@ router.put(
     validate(updateUsuarioSchema),
     usuarioController.actualizarUsuario);
 
-// DELETE /api/Usuarios/:id
-// Solo ADMINISTRADOR elimina usuarios.
-router.delete(
-    '/:id',
+// No hay DELETE: una cuenta se desactiva y conserva su identidad y su historial.
+// Qué cuentas puede administrar cada rol lo decide usuario.service.
+
+// PATCH /api/Usuarios/:id/desactivar
+router.patch(
+    '/:id/desactivar',
     authenticate,
-    authorize('ADMINISTRADOR'),
-    validateParams(deleteUsuarioSchema),  
-    usuarioController.eliminarUsuario);
+    authorize('ADMINISTRADOR', 'GESTOR'),
+    validateParams(getUsuarioSchema),
+    usuarioController.desactivarUsuario);
+
+// PATCH /api/Usuarios/:id/reactivar
+router.patch(
+    '/:id/reactivar',
+    authenticate,
+    authorize('ADMINISTRADOR', 'GESTOR'),
+    validateParams(getUsuarioSchema),
+    usuarioController.reactivarUsuario);
 
 export const usuarioRoutes = router;

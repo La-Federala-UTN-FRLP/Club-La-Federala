@@ -15,7 +15,7 @@ const future = () => Math.floor(Date.now() / 1000) + 3600;
 let warn: jest.SpyInstance;
 
 beforeEach(() => {
-    findUser.mockReset().mockResolvedValue({ id: 7, email: 'actor@example.com', role: 'GESTOR', inmobiliaria: null });
+    findUser.mockReset().mockResolvedValue({ id: 7, email: 'actor@example.com', role: 'GESTOR', estado: 'ACTIVO', inmobiliaria: null });
     list.mockReset().mockResolvedValue({ lotes: [], total: 0 });
     warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 });

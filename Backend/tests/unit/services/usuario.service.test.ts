@@ -1,249 +1,152 @@
-import { getAllUsers, getUsuarioById, createUser, updateUser, deleteUser } from '../../../src/services/usuario.service';
-import prisma from '../../../src/config/prisma';
+// Contrato de datos de usuario.service con Prisma mockeado: qué se selecciona, qué se escribe y qué se
+// audita. La matriz de permisos está en tests/unit/security/usuarios.privilegios.authz.test.ts; las
+// reglas que dependen de la base y la concurrencia, en tests/integration/usuarios.*.int.test.ts.
+import { getAllUsers, getUsuarioById, createUser, updateUser, desactivarUsuario, reactivarUsuario } from '../../../src/services/usuario.service';
+import prismaReal from '../../../src/config/prisma';
 import bcrypt from 'bcrypt';
-import type { PostUsuarioRequest, PutUsuarioRequest, Rol } from '../../../src/types/interfacesCCLF';
 
-// ARRANGE GLOBAL: Mockeamos Prisma y bcrypt a nivel de módulo.
-jest.mock('../../../src/config/prisma', () => ({
-    user: {
-        findMany: jest.fn(),
-        findUnique: jest.fn(),
-        create: jest.fn(),
-        update: jest.fn(),
-        delete: jest.fn(),
-    },
-}));
-
-jest.mock('bcrypt', () => ({
-    hash: jest.fn(),
-}));
-
-// Actor con privilegios completos: estos tests cubren el contrato de datos, no la autorización
-// (la matriz ADMINISTRADOR/GESTOR está en tests/unit/security/usuarios.privilegios.authz.test.ts).
-const ADMIN = { role: 'ADMINISTRADOR' };
-
-// ARRANGE GLOBAL: Limpiamos los mocks después de cada prueba.
-afterEach(() => {
-    jest.clearAllMocks();
+jest.mock('../../../src/config/prisma', () => {
+    const cliente: any = {
+        user: { findMany: jest.fn(), findUnique: jest.fn(), create: jest.fn(), update: jest.fn(), count: jest.fn() },
+        auditoriaUsuario: { create: jest.fn() },
+        $executeRaw: jest.fn(),
+        $queryRaw: jest.fn(),
+    };
+    cliente.$transaction = jest.fn((fn: (tx: unknown) => unknown) => fn(cliente));
+    return { __esModule: true, default: cliente };
 });
 
-//--- Tests para getAllUsers ---
-describe('getAllUsers', () => {
-    test('debe retornar una lista de usuarios', async () => {
-        // ARRANGE: Usamos roles válidos según la definición de 'Rol'.
-        const mockUsers = [
-            { id: 1, username: 'justina', email: 'justi@test.com', role: 'GESTOR' as Rol }, // CAMBIO: 'USER' -> 'GESTOR'
-            { id: 2, username: 'carlos', email: 'carlos@test.com', role: 'ADMINISTRADOR' as Rol }, // CAMBIO: 'ADMIN' -> 'ADMINISTRADOR'
-        ];
-        (prisma.user.findMany as jest.Mock).mockResolvedValue(mockUsers);
+jest.mock('bcrypt', () => ({ hash: jest.fn() }));
 
-        // ACT
-        const result = await getAllUsers();
+const prisma = prismaReal as unknown as {
+    user: Record<'findMany' | 'findUnique' | 'create' | 'update' | 'count', jest.Mock>;
+    auditoriaUsuario: { create: jest.Mock };
+    $executeRaw: jest.Mock;
+    $queryRaw: jest.Mock;
+};
 
-        // ASSERT
-        expect(result).toEqual(mockUsers);
-        expect(prisma.user.findMany).toHaveBeenCalledWith({
-            orderBy: { id: 'asc' },
-            omit: { password: true },
-        });
+const ADMIN = { id: 1 };
+const OBJETIVO = {
+    id: 7, role: 'TECNICO', email: 'tecnico@test.com', estado: 'ACTIVO',
+    activadoAt: new Date('2026-01-01') as Date | null, inmobiliariaId: null as number | null,
+};
+let objetivo: typeof OBJETIVO;
+
+beforeEach(() => {
+    objetivo = { ...OBJETIVO };
+    (bcrypt.hash as jest.Mock).mockResolvedValue('hashed_password');
+    prisma.user.findUnique.mockImplementation(async ({ where }: { where: { id?: number; email?: string } }) => {
+        if (where.id === ADMIN.id) return { role: 'ADMINISTRADOR', estado: 'ACTIVO' };
+        return where.id === OBJETIVO.id ? objetivo : null;
     });
+    prisma.user.create.mockImplementation(async ({ data }: { data: object }) => ({ id: 10, ...data }));
+    prisma.user.update.mockImplementation(async ({ where }: { where: { id: number } }) => ({ id: where.id }));
+    prisma.$queryRaw.mockResolvedValue([{ estadoOperativo: 'OPERATIVO' }]);
+});
 
+const updateData = () => prisma.user.update.mock.calls[0][0].data;
+const eventos = () => prisma.auditoriaUsuario.create.mock.calls.map(([{ data }]) => data);
+
+describe('consultas', () => {
     // D5: sin paginación, el listado es completo. Antes un take: 10 fijo ocultaba usuarios.
-    test('devuelve más de 10 usuarios: sin tope fijo', async () => {
-        const muchos = Array.from({ length: 12 }, (_, i) => ({ id: i + 1, username: `u${i + 1}`, email: `u${i + 1}@test.com`, role: 'GESTOR' as Rol }));
-        (prisma.user.findMany as jest.Mock).mockResolvedValue(muchos);
+    test('el listado no tiene tope y usa una selección explícita sin la contraseña', async () => {
+        prisma.user.findMany.mockResolvedValue(Array.from({ length: 12 }, (_, i) => ({ id: i + 1 })));
+        expect(await getAllUsers()).toHaveLength(12);
+        const args = prisma.user.findMany.mock.calls[0][0];
+        expect(args).not.toHaveProperty('take');
+        expect(Object.keys(args.select).sort()).toEqual(['createdAt', 'email', 'estado', 'id', 'inmobiliaria', 'role', 'username']);
+    });
 
-        const result = await getAllUsers();
-
-        expect(result).toHaveLength(12);
-        expect((prisma.user.findMany as jest.Mock).mock.calls[0][0]).not.toHaveProperty('take');
+    test('usuario inexistente → 404', async () => {
+        await expect(getUsuarioById(999)).rejects.toMatchObject({ statusCode: 404, message: 'Usuario no encontrado' });
     });
 });
 
-//--- Tests para getUsuarioById ---
-describe('getUsuarioById', () => {
-    test('debe retornar un usuario cuando existe', async () => {
-        // ARRANGE
-        const mockUser = { id: 1, username: 'justina', email: 'justi@test.com', role: 'GESTOR' as Rol }; // CAMBIO: 'USER' -> 'GESTOR'
-        (prisma.user.findUnique as jest.Mock).mockResolvedValue(mockUser);
-
-        // ACT
-        const result = await getUsuarioById(1);
-
-        // ASSERT
-        expect(result).toEqual(mockUser);
-        expect(prisma.user.findUnique).toHaveBeenCalledWith({
-            where: { id: 1 },
-            omit: { password: true },
-        });
-    });
-
-    test('debe lanzar un error 404 cuando el usuario no existe', async () => {
-        // ARRANGE
-        (prisma.user.findUnique as jest.Mock).mockResolvedValue(null);
-
-        // ACT & ASSERT
-        await expect(getUsuarioById(999)).rejects.toThrow('Usuario no encontrado');
-        await expect(getUsuarioById(999)).rejects.toHaveProperty('statusCode', 404);
-    });
-});
-
-//--- Tests para createUser ---
 describe('createUser', () => {
-    test('debe crear un nuevo usuario exitosamente', async () => {
-        // ARRANGE: Ya estaba correcto aquí.
-        const newUserRequest: PostUsuarioRequest = {
-            username: 'nuevoUsuario',
-            email: 'nuevo@test.com',
-            password: 'password123',
-            rol: 'ADMINISTRADOR',
-        };
-        const createdUser = { id: 3, username: 'nuevoUsuario', email: 'nuevo@test.com', role: 'ADMINISTRADOR' as Rol };
-        
-        (prisma.user.findUnique as jest.Mock).mockResolvedValue(null);
-        (bcrypt.hash as jest.Mock).mockResolvedValue('hashed_password');
-        (prisma.user.create as jest.Mock).mockResolvedValue(createdUser);
+    const alta = { username: '  nuevo  ', email: ' Nuevo@Test.com ', password: 'password123', rol: 'GESTOR' as const };
 
-        // ACT
-        const result = await createUser(newUserRequest, ADMIN);
-
-        // ASSERT
+    test('con contraseña nace ACTIVO, normalizado, y registra la creación sin datos sensibles', async () => {
+        await createUser(alta, ADMIN);
         expect(bcrypt.hash).toHaveBeenCalledWith('password123', 10);
-        expect(prisma.user.create).toHaveBeenCalledWith({
-            data: {
-                username: 'nuevoUsuario',
-                email: 'nuevo@test.com',
-                password: 'hashed_password',
-                role: 'ADMINISTRADOR',
-            },
-            omit: { password: true },
+        const { data, select } = prisma.user.create.mock.calls[0][0];
+        expect(data).toEqual({
+            username: 'nuevo', email: 'nuevo@test.com', role: 'GESTOR', inmobiliariaId: null,
+            password: 'hashed_password', estado: 'ACTIVO', activadoAt: expect.any(Date),
         });
-        expect(result).toEqual({ usuario: createdUser, message: 'Usuario creado con éxito' });
+        expect(select).not.toHaveProperty('password');
+        expect(eventos()).toEqual([
+            { actorId: 1, targetUserId: 10, accion: 'CREACION', detalles: { rol: 'GESTOR', estado: 'ACTIVO', inmobiliariaId: null } },
+        ]);
     });
 
-    test('debe lanzar un error 409 si el email ya existe', async () => {
-        // ARRANGE
-        const newUserRequest: PostUsuarioRequest = {
-            username: 'justina',
-            email: 'justi@test.com',
-            password: 'password123',
-            rol: 'GESTOR',
-        };
-        const existingUser = { id: 1, ...newUserRequest };
-        (prisma.user.findUnique as jest.Mock).mockResolvedValue(existingUser);
-
-        // ACT & ASSERT
-        await expect(createUser(newUserRequest, ADMIN)).rejects.toThrow('Email ya registrado');
-        await expect(createUser(newUserRequest, ADMIN)).rejects.toHaveProperty('statusCode', 409);
+    test('sin contraseña nace PENDIENTE_ACTIVACION, sin hash ni fecha de activación', async () => {
+        await createUser({ ...alta, password: undefined }, ADMIN);
         expect(bcrypt.hash).not.toHaveBeenCalled();
+        expect(prisma.user.create.mock.calls[0][0].data).toMatchObject({ password: null, estado: 'PENDIENTE_ACTIVACION', activadoAt: null });
+    });
+
+    test('email ya registrado → 409 sin escrituras', async () => {
+        prisma.user.findUnique.mockImplementation(async ({ where }: { where: { id?: number } }) =>
+            (where.id === ADMIN.id ? { role: 'ADMINISTRADOR', estado: 'ACTIVO' } : { id: 3 }));
+        await expect(createUser(alta, ADMIN)).rejects.toMatchObject({ statusCode: 409, message: 'Email ya registrado' });
         expect(prisma.user.create).not.toHaveBeenCalled();
+        expect(eventos()).toEqual([]);
+    });
+
+    test('toma el lock de administración antes de leer nada', async () => {
+        await createUser(alta, ADMIN);
+        expect(prisma.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(prisma.user.findUnique.mock.invocationCallOrder[0]);
     });
 });
 
-//--- Tests para updateUser ---
 describe('updateUser', () => {
-    test('debe actualizar un usuario exitosamente (con contraseña)', async () => {
-        // ARRANGE
-        const updateRequest: PutUsuarioRequest = {
-            username: 'justinaActualizada',
-            password: 'newPassword',
-        };
-        const updatedUser = { id: 1, username: 'justinaActualizada', email: 'justi@test.com', role: 'TECNICO' as Rol }; 
-
-        (bcrypt.hash as jest.Mock).mockResolvedValue('new_hashed_password');
-        (prisma.user.update as jest.Mock).mockResolvedValue(updatedUser);
-
-        // ACT
-        const result = await updateUser(1, updateRequest, ADMIN);
-        
-        // ASSERT
-        expect(bcrypt.hash).toHaveBeenCalledWith('newPassword', 10);
-        expect(prisma.user.update).toHaveBeenCalledWith({
-            where: { id: 1 },
-            data: expect.objectContaining({ 
-                username: 'justinaActualizada',
-                password: 'new_hashed_password',
-            }),
-            omit: { password: true }
-        });
-        expect(result).toEqual({ user: updatedUser, message: 'El usuario se actualizo con exito' });
+    test('usuario inexistente → 404', async () => {
+        await expect(updateUser(999, { username: 'x' }, ADMIN)).rejects.toMatchObject({ statusCode: 404 });
     });
 
-    test('debe lanzar un error 404 si el usuario a actualizar no existe', async () => {
-        // ARRANGE
-        const updateRequest: PutUsuarioRequest = { username: 'noexiste' };
-        const prismaError = { code: 'P2025' };
-        (prisma.user.update as jest.Mock).mockRejectedValue(prismaError);
-
-        // ACT & ASSERT
-        await expect(updateUser(999, updateRequest, ADMIN)).rejects.toThrow('Usuario no encontrado');
-        await expect(updateUser(999, updateRequest, ADMIN)).rejects.toHaveProperty('statusCode', 404);
-    });
-});
-
-//--- Tests para deleteUser ---
-describe('deleteUser', () => {
-    test('debe eliminar un usuario exitosamente', async () => {
-        // ARRANGE
-        (prisma.user.delete as jest.Mock).mockResolvedValue({ id: 1 });
-
-        // ACT
-        const result = await deleteUser({ idUsuario: 1 });
-        
-        // ASSERT
-        expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 1 } });
-        expect(result).toEqual({ message: 'Usuario eliminado con éxito' });
-    });
-
-    test('debe lanzar un error 404 si el usuario a eliminar no existe', async () => {
-        // ARRANGE
-        const prismaError = { code: 'P2025' };
-        (prisma.user.delete as jest.Mock).mockRejectedValue(prismaError);
-        
-        // ACT & ASSERT
-        await expect(deleteUser({ idUsuario: 999 })).rejects.toThrow('Usuario no encontrado');
-        await expect(deleteUser({ idUsuario: 999 })).rejects.toHaveProperty('statusCode', 404);
-    });
-});
-
-//--- Contrato de actualización: solo campos públicos, rol → role ---
-describe('updateUser — contrato de actualización', () => {
-    beforeEach(() => {
-        (bcrypt.hash as jest.Mock).mockResolvedValue('hashed_password');
-        (prisma.user.update as jest.Mock).mockResolvedValue({ id: 7 });
-    });
-
-    function updateData() {
-        return (prisma.user.update as jest.Mock).mock.calls[0][0].data;
-    }
-
-    test('el rol del contrato público se persiste como role', async () => {
-        await updateUser(7, { rol: 'GESTOR' }, ADMIN);
-        expect(updateData()).toEqual({ role: 'GESTOR' });
-    });
-
-    test('propiedades fuera del contrato no llegan a Prisma', async () => {
+    test('propiedades fuera del contrato (id, role, estado, activadoAt, relaciones) no llegan a Prisma', async () => {
         await updateUser(7, {
-            username: 'nuevo',
-            id: 99,
-            role: 'ADMINISTRADOR',
-            createdAt: new Date('2020-01-01'),
-            uplodedFiles: { deleteMany: {} },
-            inmobiliaria: { disconnect: true },
-            persona: { disconnect: true },
+            username: 'nuevo', id: 99, role: 'ADMINISTRADOR', estado: 'INACTIVO', activadoAt: null,
+            createdAt: new Date('2020-01-01'), uplodedFiles: { deleteMany: {} }, persona: { disconnect: true },
         } as any, ADMIN);
-        expect(updateData()).toEqual({ username: 'nuevo' });
+        expect(updateData()).toEqual({ username: 'nuevo', role: 'TECNICO', email: 'tecnico@test.com', inmobiliariaId: null });
+        expect(eventos()).toEqual([]);
     });
 
     test('normaliza username y email', async () => {
         await updateUser(7, { username: '  juan  ', email: '  Usuario@Mail.COM ' }, ADMIN);
-        expect(updateData()).toEqual({ username: 'juan', email: 'usuario@mail.com' });
+        expect(updateData()).toMatchObject({ username: 'juan', email: 'usuario@mail.com' });
+        expect(eventos()).toEqual([
+            expect.objectContaining({ accion: 'CAMBIO_EMAIL', detalles: { anterior: 'tecnico@test.com', nuevo: 'usuario@mail.com' } }),
+        ]);
     });
 
-    test('hashea la password exacta, sin trim', async () => {
+    test('hashea la password exacta, sin trim, y no la audita', async () => {
         await updateUser(7, { password: '  clave segura  ' }, ADMIN);
         // Comparación booleana para no volcar la password en el mensaje de fallo.
         expect((bcrypt.hash as jest.Mock).mock.calls[0][0] === '  clave segura  ').toBe(true);
-        expect(updateData()).toEqual({ password: 'hashed_password' });
+        expect(updateData().password).toBe('hashed_password');
+        expect(eventos()).toEqual([]);
     });
+
+    test('una cuenta nunca activada no recibe contraseña por esta vía → 409', async () => {
+        objetivo = { ...OBJETIVO, estado: 'PENDIENTE_ACTIVACION', activadoAt: null };
+        await expect(updateUser(7, { password: 'password123' }, ADMIN)).rejects.toMatchObject({ statusCode: 409 });
+        expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    test('TECNICO → INMOBILIARIA registra rol e inmobiliaria por separado', async () => {
+        await updateUser(7, { rol: 'INMOBILIARIA', inmobiliariaId: 4 }, ADMIN);
+        expect(eventos().map((e) => [e.accion, e.detalles])).toEqual([
+            ['CAMBIO_ROL', { anterior: 'TECNICO', nuevo: 'INMOBILIARIA' }],
+            ['CAMBIO_INMOBILIARIA', { anterior: null, nuevo: 4 }],
+        ]);
+    });
+});
+
+test('desactivar una cuenta inactiva o reactivar una activa → 409 sin evento', async () => {
+    await expect(reactivarUsuario(7, ADMIN)).rejects.toMatchObject({ statusCode: 409 });
+    objetivo = { ...OBJETIVO, estado: 'INACTIVO' };
+    await expect(desactivarUsuario(7, ADMIN)).rejects.toMatchObject({ statusCode: 409 });
+    expect(eventos()).toEqual([]);
 });

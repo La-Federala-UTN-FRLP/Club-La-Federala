@@ -292,7 +292,6 @@ export async function createInmobiliaria(req: PostInmobiliariaRequest): Promise<
             razonSocial: req.razonSocial,
             contacto: req.contacto ?? undefined,
             comxventa: req.comxventa != null ? new Prisma.Decimal(req.comxventa) : undefined,
-            user: req.userId != null ? { connect: { id: req.userId } } : undefined,
             maxPrioridadesActivas: req.maxPrioridadesActivas ?? undefined,
             createdAt: new Date(),
             // Por defecto nace OPERATIVA (aunque Prisma lo hace por default, es bueno ser explícito)
@@ -341,7 +340,6 @@ export async function updateInmobiliaria(idActual: number, updateData: PutInmobi
   if (updateData.razonSocial !== undefined) updatePayload.razonSocial = updateData.razonSocial;
   if (updateData.contacto !== undefined) updatePayload.contacto = updateData.contacto;
   if (updateData.comxventa !== undefined) updatePayload.comxventa = new Prisma.Decimal(updateData.comxventa);
-  if (updateData.userId !== undefined) updatePayload.userId = updateData.userId;
   if (updateData.maxPrioridadesActivas !== undefined) updatePayload.maxPrioridadesActivas = updateData.maxPrioridadesActivas;
 
   const [updated, metrics] = await Promise.all([

@@ -4,6 +4,7 @@ import jwt, { Secret, SignOptions } from 'jsonwebtoken';
 import { LoginRequest, LoginResponse } from '../types/auth.types';
 import { Role } from '../generated/prisma';
 import { getWebEnv } from '../config/env';
+import { esIdentidadOperativa } from './authIdentity.service';
 
 type JWTPayload = { 
     sub: number;
@@ -21,15 +22,20 @@ export async function login(data: LoginRequest): Promise<LoginResponse> {
   // 1. Buscar usuario con su inmobiliaria incluida (los emails se guardan normalizados)
   const user = await prisma.user.findUnique({
     where: { email: data.email.trim().toLowerCase() },
-    include: { inmobiliaria: true }
+    select: {
+      id: true, username: true, email: true, role: true, createdAt: true,
+      password: true, estado: true,
+      inmobiliaria: { select: { id: true, nombre: true, estadoOperativo: true } },
+    },
   });
 
-  // 2. Verificar password (siempre una comparación bcrypt, exista o no el usuario)
+  // 2. Verificar password (siempre una comparación bcrypt, exista o no el usuario, y también si la
+  // cuenta está pendiente de activación y todavía no tiene contraseña)
   const validPassword = await bcrypt.compare(data.password, user?.password ?? DUMMY_PASSWORD_HASH);
-  // D1: el usuario de una inmobiliaria dada de baja (ELIMINADO) no entra. Se chequea después de
-  // bcrypt y con la misma respuesta que unas credenciales inválidas: no revela que la cuenta existe.
-  const inmobiliariaDeBaja = user?.inmobiliaria?.estadoOperativo === 'ELIMINADO';
-  if (!user || !validPassword || inmobiliariaDeBaja) {
+  // Una cuenta que no puede operar (pendiente, inactiva, o de una inmobiliaria dada de baja) no entra.
+  // Se chequea después de bcrypt y con la misma respuesta que unas credenciales inválidas: no revela
+  // que la cuenta existe ni su estado.
+  if (!user || !validPassword || !esIdentidadOperativa(user)) {
     const error = new Error('Credenciales inválidas') as any;
     error.statusCode = 401;
     throw error;
@@ -57,13 +63,16 @@ export async function login(data: LoginRequest): Promise<LoginResponse> {
 
   const token = jwt.sign(payload, JWT_SECRET, { algorithm: 'HS256', expiresIn: EXPIRES_IN } as SignOptions);
   
-  // 4. Retornar sin password, pero incluyendo inmobiliariaId e inmobiliariaNombre
-  const { password: _, inmobiliaria, ...userWithoutPassword } = user;
+  // 4. Retornar solo los campos del contrato (nunca la password)
   return {
     user: {
-      ...userWithoutPassword,
-      inmobiliariaId: inmobiliaria?.id ?? null,
-      inmobiliariaNombre: inmobiliaria?.nombre ?? null,
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+      createdAt: user.createdAt,
+      inmobiliariaId,
+      inmobiliariaNombre: user.inmobiliaria?.nombre ?? null,
     },
     token,
   };

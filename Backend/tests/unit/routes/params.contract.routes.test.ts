@@ -44,7 +44,8 @@ jest.mock('../../../src/services/pago.service', () => ({
 jest.mock('../../../src/services/usuario.service', () => ({
     getUsuarioById: jest.fn(),
     updateUser: jest.fn(),
-    deleteUser: jest.fn(),
+    desactivarUsuario: jest.fn(),
+    reactivarUsuario: jest.fn(),
 }));
 
 jest.mock('../../../src/services/inmobiliaria.service', () => ({
@@ -202,12 +203,8 @@ const RUTAS: Ruta[] = [
     // Usuarios
     { ruta: 'GET /api/usuarios/:id', enviar: (id) => get(`/api/usuarios/${id}`), service: mock(usuarioService.getUsuarioById) },
     { ruta: 'PUT /api/usuarios/:id', enviar: (id) => put(`/api/usuarios/${id}`, { username: 'nuevo' }), service: mock(usuarioService.updateUser) },
-    {
-        ruta: 'DELETE /api/usuarios/:id',
-        enviar: (id) => del(`/api/usuarios/${id}`),
-        service: mock(usuarioService.deleteUser),
-        idRecibido: ([req]) => req.idUsuario,
-    },
+    { ruta: 'PATCH /api/usuarios/:id/desactivar', enviar: (id) => patch(`/api/usuarios/${id}/desactivar`), service: mock(usuarioService.desactivarUsuario) },
+    { ruta: 'PATCH /api/usuarios/:id/reactivar', enviar: (id) => patch(`/api/usuarios/${id}/reactivar`), service: mock(usuarioService.reactivarUsuario) },
 
     // Inmobiliarias
     {

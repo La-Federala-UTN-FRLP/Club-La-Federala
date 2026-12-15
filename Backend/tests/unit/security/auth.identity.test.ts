@@ -14,14 +14,14 @@ jest.mock('../../../src/services/lote.service', () => ({
 
 jest.mock('../../../src/services/usuario.service', () => ({
     getAllUsers: jest.fn(),
-    deleteUser: jest.fn(),
+    desactivarUsuario: jest.fn(),
 }));
 
 import request from 'supertest';
 import app from '../../../src/app';
 import prismaReal from '../../../src/config/prisma';
 import { getAllLotes } from '../../../src/services/lote.service';
-import { getAllUsers, deleteUser } from '../../../src/services/usuario.service';
+import { getAllUsers, desactivarUsuario } from '../../../src/services/usuario.service';
 import { bearer, signTestToken, useTestWebEnv } from '../../support/http';
 
 const prisma = prismaReal as unknown as {
@@ -30,7 +30,7 @@ const prisma = prismaReal as unknown as {
 };
 const getAllLotesMock = getAllLotes as jest.Mock;
 const getAllUsersMock = getAllUsers as jest.Mock;
-const deleteUserMock = deleteUser as jest.Mock;
+const desactivarMock = desactivarUsuario as jest.Mock;
 
 useTestWebEnv({ authIdentity: 'db' });
 
@@ -39,7 +39,7 @@ let consoleSpies: jest.SpyInstance[] = [];
 beforeEach(() => {
     getAllLotesMock.mockResolvedValue({ lotes: [], total: 0 });
     getAllUsersMock.mockResolvedValue([]);
-    deleteUserMock.mockResolvedValue({ message: 'ok' });
+    desactivarMock.mockResolvedValue({ message: 'ok' });
     consoleSpies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) =>
         jest.spyOn(console, m).mockImplementation(() => undefined),
     );
@@ -52,7 +52,7 @@ afterEach(() => {
 
 /** Fila que devuelve la consulta de identidad (forma del select de User + relación inmobiliaria). */
 function dbUser(id: number, role: string, inmobiliariaId: number | null = null) {
-    return { id, email: `user${id}@mail.com`, role, inmobiliaria: inmobiliariaId == null ? null : { id: inmobiliariaId } };
+    return { id, email: `user${id}@mail.com`, role, estado: 'ACTIVO', inmobiliaria: inmobiliariaId == null ? null : { id: inmobiliariaId, estadoOperativo: 'OPERATIVO' } };
 }
 
 function token(claims: { sub?: unknown; role: string; inmobiliariaId?: number }) {
@@ -77,6 +77,14 @@ describe('JWT válido de un usuario que ya no existe', () => {
         expect(getAllLotesMock).not.toHaveBeenCalled();
         expect(consoleOutput()).not.toContain(jwt);
     });
+});
+
+test.each(['PENDIENTE_ACTIVACION', 'INACTIVO'])('JWT vigente de una cuenta %s → 401 genérico', async (estado) => {
+    prisma.user.findUnique.mockResolvedValue({ ...dbUser(7, 'ADMINISTRADOR'), estado });
+    const res = await request(app).get('/api/lotes').set(bearer(token({ sub: 7, role: 'ADMINISTRADOR' })));
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ success: false, code: 'UNAUTHORIZED', message: 'Token inválido', error: 'Token inválido' });
+    expect(getAllLotesMock).not.toHaveBeenCalled();
 });
 
 describe('consulta de identidad', () => {
@@ -123,11 +131,11 @@ describe('rol vigente desde la DB', () => {
         expect(getAllUsersMock).not.toHaveBeenCalled();
     });
 
-    test('JWT dice ADMINISTRADOR, la DB dice GESTOR → DELETE /api/usuarios/3 403', async () => {
-        prisma.user.findUnique.mockResolvedValue(dbUser(7, 'GESTOR'));
-        const res = await request(app).delete('/api/usuarios/3').set(bearer(token({ sub: 7, role: 'ADMINISTRADOR' })));
+    test('JWT dice ADMINISTRADOR, la DB dice TECNICO → PATCH /api/usuarios/3/desactivar 403', async () => {
+        prisma.user.findUnique.mockResolvedValue(dbUser(7, 'TECNICO'));
+        const res = await request(app).patch('/api/usuarios/3/desactivar').set(bearer(token({ sub: 7, role: 'ADMINISTRADOR' })));
         expect(res.status).toBe(403);
-        expect(deleteUserMock).not.toHaveBeenCalled();
+        expect(desactivarMock).not.toHaveBeenCalled();
     });
 
     test('JWT dice TECNICO, la DB dice GESTOR → GET /api/usuarios 200 (rige la DB)', async () => {
@@ -176,12 +184,12 @@ describe('tenant vigente desde la DB (Prioridades, service real)', () => {
         expect(prisma.prioridad.update).toHaveBeenCalledTimes(1);
     });
 
-    test('JWT tenant 5, DB sin inmobiliaria → el token no conserva el tenant: 403 (regla de Prioridades)', async () => {
+    test('JWT tenant 5, DB sin inmobiliaria → la cuenta no es operativa: 401', async () => {
         prisma.user.findUnique.mockResolvedValue(dbUser(20, 'INMOBILIARIA', null));
 
         const res = await request(app).get('/api/prioridades').set(bearer(JWT_TENANT_5()));
 
-        expect(res.status).toBe(403);
+        expect(res.status).toBe(401);
         expect(prisma.prioridad.findMany).not.toHaveBeenCalled();
     });
 });
