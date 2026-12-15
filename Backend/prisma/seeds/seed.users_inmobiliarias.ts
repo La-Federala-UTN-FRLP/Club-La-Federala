@@ -13,9 +13,9 @@
 
 import { randomBytes } from "crypto";
 import { PrismaClient, Role, EstadoOperativo, EstadoUsuario } from "../../src/generated/prisma";
-import bcrypt from "bcrypt";
 import dotenv from "dotenv";
 import { openDevSeedClient } from "../../scripts/guards/localDatabase";
+import { hashPassword } from "../../src/services/password.service";
 
 // Cargar variables de entorno (no pisa las ya definidas)
 dotenv.config({ quiet: true });
@@ -31,7 +31,7 @@ const prisma = seedTarget.prisma;
 // Contraseña aleatoria, desconocida para todos. Antes eran fijas y estaban en el repositorio:
 // volver a correr el seed las reemplaza también en bases locales ya cargadas.
 async function randomPasswordHash(): Promise<string> {
-  return bcrypt.hash(randomBytes(24).toString("base64url"), 10);
+  return hashPassword(randomBytes(24).toString("base64url"));
 }
 
 // Loggear fingerprint de DB
@@ -153,7 +153,8 @@ async function main() {
       const hashedPassword = await randomPasswordHash();
       await prisma.user.update({
         where: { id: userData.id },
-        data: { ...cuenta, password: hashedPassword },
+        // Contraseña nueva: las sesiones abiertas con la anterior se cierran.
+        data: { ...cuenta, password: hashedPassword, sesiones: { updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } } } },
       });
       console.log(`  ✓ Actualizado: ${userData.email} (ID: ${userData.id})`);
     } else {

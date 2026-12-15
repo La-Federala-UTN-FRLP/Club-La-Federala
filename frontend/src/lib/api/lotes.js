@@ -1,7 +1,7 @@
 // src/lib/api/lotes.js
 // Cliente de API para LOTES. Devuelve SIEMPRE { data: Array<LoteUI> }.
 
-import { http } from "../http/http"; // usa Authorization y maneja 401
+import { http } from "../http/http"; // mismo origen, CSRF y manejo de 401
 
 const PRIMARY = "/lotes";
 

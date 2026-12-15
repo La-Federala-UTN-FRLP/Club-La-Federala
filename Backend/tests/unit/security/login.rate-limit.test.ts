@@ -1,8 +1,8 @@
-// Rate limiting de POST /api/auth/login (app real, login mockeado).
+// Límite por origen de POST /api/auth/login (app real, login mockeado).
 //
-// Política: 10 intentos FALLIDOS por cliente cada 15 minutos; el 11.º recibe 429. Los logins
-// exitosos no consumen cupo. El limiter corre antes del login y no mira JWT, req.user ni email.
-// Cada test usa su propio cliente (IP) para no compartir bucket: sin sleeps ni timers falsos.
+// Política: 50 intentos fallidos por cliente cada 15 minutos; el siguiente recibe 429. Los logins exitosos
+// no consumen cupo. Cada test usa su propio cliente (IP) y cada intento su propio email, para no chocar
+// con el límite por cuenta: ese y el general están en login.limites.test.ts.
 jest.mock('../../../src/services/auth.service', () => ({
     login: jest.fn(),
 }));
@@ -15,28 +15,36 @@ import request from 'supertest';
 import app from '../../../src/app';
 import { login } from '../../../src/services/auth.service';
 import { getAllLotes } from '../../../src/services/lote.service';
-import { authHeader, useTestWebEnv } from '../../support/http';
+import { LOGIN_RATE_LIMIT_MAX_FAILED } from '../../../src/middlewares/loginRateLimit.middleware';
+import { loginLimits } from '../../../src/utils/loginLimits';
+import { authHeader, CSRF, useTestWebEnv } from '../../support/http';
 
 const loginMock = login as jest.Mock;
 const getAllLotesMock = getAllLotes as jest.Mock;
 
 useTestWebEnv();
 
-const LIMITE = 10;
+const LIMITE = LOGIN_RATE_LIMIT_MAX_FAILED;
 const PASSWORD_OK = 'clave-correcta';
 const RENDER_ORIGINAL = process.env.RENDER;
 const MODE_ORIGINAL = process.env.LOGIN_CLIENT_IP_MODE;
+let intento = 0;
+let warn: jest.SpyInstance;
 
 beforeEach(() => {
+    loginLimits.reset();
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     // Login simulado: solo PASSWORD_OK es válida.
     loginMock.mockImplementation(async ({ password }: { password: string }) => {
-        if (password === PASSWORD_OK) return { user: { id: 1 }, token: 'jwt' };
+        if (password === PASSWORD_OK) return { user: { id: 1 }, credencial: 'credencial' };
         throw Object.assign(new Error('Credenciales inválidas'), { statusCode: 401 });
     });
     getAllLotesMock.mockResolvedValue({ lotes: [], total: 0 });
 });
 
 afterEach(() => {
+    warn.mockRestore();
+    delete process.env.K_SERVICE;
     if (MODE_ORIGINAL === undefined) delete process.env.LOGIN_CLIENT_IP_MODE;
     else process.env.LOGIN_CLIENT_IP_MODE = MODE_ORIGINAL;
     if (RENDER_ORIGINAL === undefined) delete process.env.RENDER;
@@ -47,7 +55,7 @@ afterEach(() => {
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 async function intentar(headers: Record<string, string>, password = 'incorrecta') {
-    const res = await request(app).post('/api/auth/login').set(headers).send({ email: 'alguien@mail.com', password });
+    const res = await request(app).post('/api/auth/login').set({ ...headers, ...CSRF }).send({ email: `persona${++intento}@mail.com`, password });
     await flush();
     return res;
 }
@@ -143,27 +151,43 @@ describe('POST /api/auth/login fuera de Render (cliente = req.ip)', () => {
     });
 });
 
+describe('origen que no identifica a un cliente', () => {
+    // En Cloud Run, con el modo por defecto, la dirección del socket es la del proxy de Google.
+    test('Cloud Run sin un modo verificado: los fallos de unos no bloquean a otros', async () => {
+        delete process.env.RENDER;
+        process.env.K_SERVICE = 'federala-api';
+        for (let i = 0; i < LIMITE + 1; i++) {
+            expect((await intentar({ 'X-Forwarded-For': '203.0.113.90' })).status).toBe(401);
+        }
+        expect((await intentar({}, PASSWORD_OK)).status).toBe(200);
+    });
+});
+
 describe('log del 429', () => {
     beforeEach(() => {
         process.env.RENDER = 'true';
     });
 
-    test('registra solo evento y ruta fija; nunca IP/key, email, password ni Authorization', async () => {
-        const cliente = { 'CF-Connecting-IP': '203.0.113.77', Authorization: 'Bearer token-que-no-debe-aparecer' };
-        const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    test('registra evento, ruta fija y motivo; nunca IP, email, password, cookie ni Authorization', async () => {
+        const cliente = {
+            'CF-Connecting-IP': '203.0.113.77',
+            Authorization: 'Bearer token-que-no-debe-aparecer',
+            Cookie: '__session=credencial-que-no-debe-aparecer',
+        };
         await agotarCupo(cliente);
         expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('[RATE_LIMIT]'));
 
         const res = await intentar(cliente, 'password-secreta-123');
 
         expect(res.status).toBe(429);
+        expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
         const lineas = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('[RATE_LIMIT]'));
-        expect(lineas).toEqual(['[RATE_LIMIT] 429 POST /api/auth/login']);
+        expect(lineas).toHaveLength(1);
+        expect(JSON.parse(lineas[0])).toMatchObject({ severity: 'WARNING', message: '[RATE_LIMIT] 429 POST /api/auth/login', motivo: 'origen' });
         const todo = JSON.stringify(warn.mock.calls);
-        for (const sensible of ['203.0.113.77', 'key=', 'alguien@mail.com', 'password-secreta-123', 'token-que-no-debe-aparecer']) {
+        for (const sensible of ['203.0.113.77', '@mail.com', 'password-secreta-123', 'token-que-no-debe-aparecer', 'credencial-que-no-debe-aparecer']) {
             expect(todo).not.toContain(sensible);
         }
-        warn.mockRestore();
     });
 });
 

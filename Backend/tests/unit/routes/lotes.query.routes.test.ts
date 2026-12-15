@@ -155,7 +155,7 @@ describe('GET /api/lotes — claves desconocidas y valores inválidos', () => {
 });
 
 describe('GET /api/lotes — RBAC sin cambios', () => {
-    test('sin token responde 401', async () => {
+    test('sin sesión responde 401', async () => {
         const res = await request(app).get('/api/lotes?deudor=true');
         expect(res.status).toBe(401);
         expect(getAllLotesMock).not.toHaveBeenCalled();

@@ -502,7 +502,7 @@ describe('exportaciones: errores con el contrato JSON y sin archivo', () => {
         expect(res.body).toMatchObject({ success: false, code });
     };
 
-    test.each(RUTAS)('sin token → 401 JSON en %s', async (url) => {
+    test.each(RUTAS)('sin sesión → 401 JSON en %s', async (url) => {
         expectErrorJson(await request(app).get(url), 401, 'UNAUTHORIZED');
     });
 

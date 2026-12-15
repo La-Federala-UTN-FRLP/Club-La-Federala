@@ -2,12 +2,13 @@
 import { Navbar, Container } from "react-bootstrap";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../app/providers/AuthProvider";
+import LogoutButton from "./LogoutButton";
 import logo from "../assets/logoCompleto.png";
 
 export default function Header({ onUserClick, user }) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const { user: authUser, logout } = useAuth();
+  const { user: authUser } = useAuth();
   const currentUser = authUser || user;
 
   const isMap = pathname.startsWith("/map");
@@ -135,15 +136,9 @@ export default function Header({ onUserClick, user }) {
               <i className="bi bi-person" style={{ fontSize: "1.1rem" }} />
             </button>
 
-            {/* Reemplazo LogoutButton por un botón controlado para asegurar estilo */}
-            <button
-              type="button"
-              className="cclf-logout"
-              style={{ padding: "10px 18px" }}
-              onClick={logout}
-            >
+            <LogoutButton className="cclf-logout" style={{ padding: "10px 18px" }}>
               Cerrar sesión
-            </button>
+            </LogoutButton>
           </div>
         </div>
       </Container>

@@ -1,135 +1,129 @@
-import jwt from 'jsonwebtoken';
-import { login, DUMMY_PASSWORD_HASH } from '../../../src/services/auth.service';
-import { useTestWebEnv } from '../../support/http';
+// Login con Prisma y password.service mockeados: qué se verifica, con qué error y en qué orden.
+// El comportamiento transaccional está en tests/integration/sesiones*.int.test.ts.
+jest.mock('../../../src/config/prisma', () => ({ user: { findUnique: jest.fn() }, $transaction: jest.fn() }));
+jest.mock('../../../src/services/password.service', () => ({ verificarPassword: jest.fn() }));
+jest.mock('../../../src/services/sesion.service', () => ({ crearSesion: jest.fn(), revocarSesion: jest.fn() }));
+jest.mock('../../../src/services/usuarioLock', () => ({ bloquearCuentaParaSesion: jest.fn() }));
+
+import { login } from '../../../src/services/auth.service';
 import prisma from '../../../src/config/prisma';
-import bcrypt from 'bcrypt';
+import { verificarPassword } from '../../../src/services/password.service';
+import { crearSesion, revocarSesion } from '../../../src/services/sesion.service';
+import { bloquearCuentaParaSesion } from '../../../src/services/usuarioLock';
 
-jest.mock('../../../src/config/prisma', () => ({
-    user: { findUnique: jest.fn() },
-}));
+const findUnique = prisma.user.findUnique as jest.Mock;
+const transaccion = prisma.$transaction as unknown as jest.Mock;
+const verificar = verificarPassword as jest.Mock;
+const crear = crearSesion as jest.Mock;
 
-jest.mock('bcrypt', () => ({
-    compare: jest.fn(),
-}));
+const USUARIO = {
+    id: 3,
+    username: 'inmo',
+    email: 'usuario@mail.com',
+    password: '$argon2id$hash-del-usuario',
+    role: 'INMOBILIARIA',
+    estado: 'ACTIVO',
+    createdAt: new Date('2026-01-01'),
+    inmobiliaria: { id: 5, nombre: 'Inmo Sur', estadoOperativo: 'OPERATIVO' },
+};
+const RECHAZO = { message: 'Credenciales inválidas', statusCode: 401 };
+// Fila que relee la transacción; por defecto, la misma que se verificó.
+let vigente: unknown;
+let log: jest.SpyInstance;
+let warn: jest.SpyInstance;
 
+beforeEach(() => {
+    jest.resetAllMocks();
+    log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vigente = USUARIO;
+    findUnique.mockResolvedValue(USUARIO);
+    verificar.mockResolvedValue(true);
+    crear.mockResolvedValue('credencial-nueva');
+    transaccion.mockImplementation((fn) => fn({ user: { findUnique: jest.fn(async () => vigente) } }));
+});
 afterEach(() => {
-    jest.clearAllMocks();
+    log.mockRestore();
+    warn.mockRestore();
 });
 
-describe('login — normalización de credenciales', () => {
-    test('busca la cuenta por email normalizado (trim + minúsculas)', async () => {
-        (prisma.user.findUnique as jest.Mock).mockResolvedValue(null);
+const salida = () => JSON.stringify([...warn.mock.calls, ...log.mock.calls]);
 
-        await expect(login({ email: '  Usuario@Mail.COM ', password: 'secreto1' })).rejects.toHaveProperty('statusCode', 401);
-        expect(prisma.user.findUnique).toHaveBeenCalledWith(
-            expect.objectContaining({ where: { email: 'usuario@mail.com' } }),
-        );
-    });
-
-    test('compara la password exacta, sin trim', async () => {
-        (prisma.user.findUnique as jest.Mock).mockResolvedValue({ id: 1, password: 'hash', role: 'GESTOR' });
-        (bcrypt.compare as jest.Mock).mockResolvedValue(false);
-
-        await expect(login({ email: 'usuario@mail.com', password: '  clave segura  ' })).rejects.toHaveProperty('statusCode', 401);
-        // Comparación booleana para no volcar la password en el mensaje de fallo.
-        expect((bcrypt.compare as jest.Mock).mock.calls[0][0] === '  clave segura  ').toBe(true);
-    });
+test('normaliza el email y entrega la contraseña exacta', async () => {
+    await login({ email: '  Usuario@Mail.COM ', password: '  clave segura  ' });
+    expect(findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { email: 'usuario@mail.com' } }));
+    // Comparación booleana para no volcar la contraseña en el mensaje de fallo.
+    expect(verificar.mock.calls[0][0] === '  clave segura  ').toBe(true);
 });
 
-// Enumeración por tiempo: el email inexistente no puede saltearse bcrypt. Ambos caminos hacen
-// exactamente una comparación bcrypt y fallan con el mismo error. No se miden milisegundos:
-// se verifica que el trabajo criptográfico sea el mismo.
-describe('login — credenciales inválidas indistinguibles', () => {
-    const USUARIO = { id: 3, email: 'usuario@mail.com', password: '$2b$10$hashDelUsuarioReal..............................', role: 'GESTOR', estado: 'ACTIVO', inmobiliaria: null };
+// No se miden milisegundos: se verifica que todos los rechazos hagan una verificación y respondan igual.
+describe('rechazos indistinguibles', () => {
+    test.each<[string, { password: string | null } | null, boolean]>([
+        ['email inexistente', null, false],
+        ['contraseña incorrecta', USUARIO, false],
+        ['pendiente de activación', { ...USUARIO, estado: 'PENDIENTE_ACTIVACION', password: null } as never, false],
+        ['inactiva con la contraseña correcta', { ...USUARIO, estado: 'INACTIVO' } as never, true],
+        ['INMOBILIARIA sin inmobiliaria', { ...USUARIO, inmobiliaria: null } as never, true],
+        ['de una inmobiliaria dada de baja', { ...USUARIO, inmobiliaria: { ...USUARIO.inmobiliaria, estadoOperativo: 'ELIMINADO' } } as never, true],
+    ])('%s → mismo 401, una verificación y ninguna sesión', async (_caso, fila, passwordValida) => {
+        findUnique.mockResolvedValue(fila);
+        verificar.mockResolvedValue(passwordValida);
 
-    async function errorDe(promesa: Promise<unknown>) {
-        try {
-            await promesa;
-        } catch (e: any) {
-            return { message: e.message, statusCode: e.statusCode, status: e.status };
-        }
-        throw new Error('login no falló');
-    }
+        await expect(login({ email: 'usuario@mail.com', password: 'x' })).rejects.toMatchObject(RECHAZO);
 
-    test('email inexistente → bcrypt.compare contra el hash dummy y 401', async () => {
-        (prisma.user.findUnique as jest.Mock).mockResolvedValue(null);
-        (bcrypt.compare as jest.Mock).mockResolvedValue(false);
-
-        const error = await errorDe(login({ email: 'nadie@mail.com', password: 'clave-cualquiera' }));
-
-        expect(error).toEqual({ message: 'Credenciales inválidas', statusCode: 401, status: undefined });
-        expect(bcrypt.compare).toHaveBeenCalledTimes(1);
-        expect((bcrypt.compare as jest.Mock).mock.calls[0][1]).toBe(DUMMY_PASSWORD_HASH);
+        expect(verificar).toHaveBeenCalledTimes(1);
+        expect(verificar.mock.calls[0][1]).toBe(fila?.password);
+        expect(transaccion).not.toHaveBeenCalled();
     });
 
-    test('email existente + password incorrecta → bcrypt.compare contra el hash del usuario y 401', async () => {
-        (prisma.user.findUnique as jest.Mock).mockResolvedValue(USUARIO);
-        (bcrypt.compare as jest.Mock).mockResolvedValue(false);
-
-        const error = await errorDe(login({ email: USUARIO.email, password: 'incorrecta' }));
-
-        expect(error).toEqual({ message: 'Credenciales inválidas', statusCode: 401, status: undefined });
-        expect(bcrypt.compare).toHaveBeenCalledTimes(1);
-        expect((bcrypt.compare as jest.Mock).mock.calls[0][1]).toBe(USUARIO.password);
-    });
-
-    test('ambos caminos producen el mismo error', async () => {
-        (bcrypt.compare as jest.Mock).mockResolvedValue(false);
-        (prisma.user.findUnique as jest.Mock).mockResolvedValueOnce(null).mockResolvedValueOnce(USUARIO);
-
-        const inexistente = await errorDe(login({ email: 'nadie@mail.com', password: 'x' }));
-        const incorrecta = await errorDe(login({ email: USUARIO.email, password: 'x' }));
-
-        expect(inexistente).toEqual(incorrecta);
-    });
-
-    // D4.1: con la contraseña correcta, una cuenta que no puede operar recibe la misma respuesta.
-    test.each([
-        ['pendiente de activación (sin contraseña)', { estado: 'PENDIENTE_ACTIVACION', password: null }],
-        ['inactiva', { estado: 'INACTIVO' }],
-        ['INMOBILIARIA sin inmobiliaria', { role: 'INMOBILIARIA', inmobiliaria: null }],
-        ['de una inmobiliaria dada de baja', { role: 'INMOBILIARIA', inmobiliaria: { id: 5, nombre: 'X', estadoOperativo: 'ELIMINADO' } }],
-    ])('cuenta %s → mismo 401, con una comparación bcrypt', async (_caso, cambios) => {
-        (prisma.user.findUnique as jest.Mock).mockResolvedValue({ ...USUARIO, ...cambios });
-        (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-
-        const error = await errorDe(login({ email: USUARIO.email, password: 'correcta' }));
-
-        expect(error).toEqual({ message: 'Credenciales inválidas', statusCode: 401, status: undefined });
-        expect(bcrypt.compare).toHaveBeenCalledTimes(1);
-    });
-
-    test('el hash dummy es un bcrypt válido, constante y con el cost del sistema (10)', () => {
-        expect(DUMMY_PASSWORD_HASH).toMatch(/^\$2[aby]\$10\$[./A-Za-z0-9]{53}$/);
+    test('el log no lleva el email que se escribió ni la contraseña', async () => {
+        findUnique.mockResolvedValue(null);
+        await expect(login({ email: 'nadie@mail.com', password: 'clave-tipeada' })).rejects.toMatchObject(RECHAZO);
+        expect(salida()).toContain('Inicio de sesión rechazado');
+        expect(salida()).not.toContain('nadie@mail.com');
+        expect(salida()).not.toContain('clave-tipeada');
     });
 });
 
-describe('login — credenciales válidas (regresión)', () => {
-    useTestWebEnv({ authIdentity: 'db' });
+// La verificación corre fuera de la transacción; lo que cambió mientras tanto invalida el intento.
+describe('la cuenta cambió durante la verificación', () => {
+    test.each<[string, unknown]>([
+        ['contraseña', { ...USUARIO, password: '$argon2id$otro' }],
+        ['email', { ...USUARIO, email: 'otro@mail.com' }],
+        ['rol', { ...USUARIO, role: 'TECNICO' }],
+        ['inmobiliaria', { ...USUARIO, inmobiliaria: { ...USUARIO.inmobiliaria, id: 6 } }],
+        ['desactivada', { ...USUARIO, estado: 'INACTIVO' }],
+        ['inmobiliaria dada de baja', { ...USUARIO, inmobiliaria: { ...USUARIO.inmobiliaria, estadoOperativo: 'ELIMINADO' } }],
+        ['eliminada', null],
+    ])('%s → 401 sin crear la sesión', async (_caso, fila) => {
+        vigente = fila;
+        await expect(login({ email: 'usuario@mail.com', password: 'x' })).rejects.toMatchObject(RECHAZO);
+        expect(bloquearCuentaParaSesion).toHaveBeenCalledWith(expect.anything(), { id: 3, inmobiliariaId: 5 });
+        expect(crear).not.toHaveBeenCalled();
+    });
+});
 
-    test('emite el JWT con sub, email, role e inmobiliariaId, sin devolver la password', async () => {
-        (prisma.user.findUnique as jest.Mock).mockResolvedValue({
-            id: 3,
-            username: 'inmo',
-            email: 'inmo@mail.com',
-            password: '$2b$10$hash',
-            role: 'INMOBILIARIA',
-            createdAt: new Date('2026-01-01'),
-            estado: 'ACTIVO',
-            inmobiliaria: { id: 5, nombre: 'Inmo Sur', estadoOperativo: 'OPERATIVO' },
+describe('login válido', () => {
+    test('devuelve la credencial y los datos públicos, sin la contraseña', async () => {
+        const result = await login({ email: 'usuario@mail.com', password: 'correcta' });
+        expect(result).toEqual({
+            credencial: 'credencial-nueva',
+            user: {
+                id: 3, username: 'inmo', email: 'usuario@mail.com', role: 'INMOBILIARIA',
+                createdAt: USUARIO.createdAt, inmobiliariaId: 5, inmobiliariaNombre: 'Inmo Sur',
+            },
         });
-        (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-
-        const result = await login({ email: 'inmo@mail.com', password: 'correcta' });
-
-        expect(bcrypt.compare).toHaveBeenCalledTimes(1);
-        expect(result.user).toEqual(expect.objectContaining({ id: 3, role: 'INMOBILIARIA', inmobiliariaId: 5, inmobiliariaNombre: 'Inmo Sur' }));
-        expect(Object.keys(result.user).sort()).toEqual(['createdAt', 'email', 'id', 'inmobiliariaId', 'inmobiliariaNombre', 'role', 'username']);
-        const decoded = jwt.decode(result.token, { complete: true })!;
-        expect(decoded.header.alg).toBe('HS256');
-        expect((decoded.payload as jwt.JwtPayload).exp).toBeGreaterThan((decoded.payload as jwt.JwtPayload).iat!);
-        expect(jwt.verify(result.token, 'unit-test-jwt-secret')).toEqual(
-            expect.objectContaining({ sub: 3, email: 'inmo@mail.com', role: 'INMOBILIARIA', inmobiliariaId: 5 }),
-        );
+        expect(revocarSesion).not.toHaveBeenCalled();
+        expect(salida()).not.toContain('credencial-nueva');
     });
+
+    test('cierra la sesión que el navegador ya tenía', async () => {
+        await login({ email: 'usuario@mail.com', password: 'correcta' }, { credencialAnterior: 'credencial-vieja' });
+        expect(revocarSesion).toHaveBeenCalledWith('credencial-vieja', expect.anything());
+    });
+});
+
+test('un error de la base no se informa como credenciales inválidas', async () => {
+    findUnique.mockRejectedValue(new Error('db caída'));
+    await expect(login({ email: 'usuario@mail.com', password: 'x' })).rejects.toThrow('db caída');
 });

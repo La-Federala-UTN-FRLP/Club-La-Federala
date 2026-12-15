@@ -18,7 +18,7 @@ function req(xff?: string | string[], socket = PROXY, rawHeaders?: string[]): Re
 const key = (xff?: string | string[]) => loginClientKey(req(xff), RUN);
 const config = (extra: Record<string, string | undefined> = {}) => ({
     NODE_ENV: 'test', DATABASE_URL: 'postgresql://unit:unit@localhost:5432/unit',
-    JWT_SECRET: 'synthetic-unit-test-only', STORAGE_PROVIDER: 'gcs', GCS_BUCKET: 'unit-test-bucket', ...extra,
+    STORAGE_PROVIDER: 'gcs', GCS_BUCKET: 'unit-test-bucket', ...extra,
 });
 
 async function withServer<T>(server: Server, run: (port: number) => Promise<T>): Promise<T> {
@@ -134,7 +134,7 @@ describe('Candidate under H1, not a proof of Cloud Run ingress', () => {
         expect(key('192.0.2.7')).not.toBe(key('192.0.2.8'));
     });
     test.each(['test', 'development', 'production'])('L15 NODE_ENV=%s and K_SERVICE never opt in', (environment) => {
-        const input = config({ NODE_ENV: environment, JWT_SECRET: 'synthetic-production-test-secret-32-characters',
+        const input = config({ NODE_ENV: environment,
             FRONTEND_URL: 'https://example.test', K_SERVICE: 'synthetic-run' });
         expect(parseWebEnv(input).loginClientIpMode).toBe('legacy');
         expect(parseWebEnv({ ...input, LOGIN_CLIENT_IP_MODE: '' }).loginClientIpMode).toBe('legacy');

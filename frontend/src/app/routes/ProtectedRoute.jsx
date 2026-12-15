@@ -2,22 +2,23 @@
 // si hay sesión, renderiza el <Outlet/> (lo que cuelgue debajo).
 
 import { Navigate, Outlet, useLocation } from "react-router-dom";
+import EstadoSesion from "../../components/EstadoSesion";
 import { useAuth } from "../providers/AuthProvider";
 
 // Nota: este ProtectedRoute NO recibe children.
 // Siempre usa <Outlet /> para renderizar lo que esté anidado.
 export default function ProtectedRoute() {
-  const { user, loading } = useAuth();
+  const { user, loading, checkFailed, endReason } = useAuth();
   const location = useLocation();
 
-  // Mientras cargo sesión, muestro algo simple nada rarou
-  if (loading) {
-    return <div style={{ padding: 24 }}>Cargando sesión…</div>;
-  }
+  // Todavía no se sabe si hay sesión: ni login ni contenido.
+  if (loading || checkFailed) return <EstadoSesion />;
 
-  // Si no hay usuario, redirijo a /login guardando desde dónde venía
+  // Sin sesión, a /login. Se recuerda de dónde venía, salvo que haya cerrado sesión: el próximo en
+  // entrar puede ser otra persona.
   if (!user) {
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+    const state = endReason === "logout" ? null : { from: location.pathname };
+    return <Navigate to="/login" replace state={state} />;
   }
 
   // Si hay usuario, dejo pasar al contenido anidado

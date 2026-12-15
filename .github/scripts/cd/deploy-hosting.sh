@@ -4,14 +4,16 @@
 # build-web, y comprueba el sitio publicado. Autenticación: ADC federadas (WIF), sin FIREBASE_TOKEN.
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
-require_env PROJECT_ID HOSTING_SITE HOSTING_URL API_BASE_URL DIST_DIR PREV_HOSTING_VERSION FIREBASE_TOOLS_VERSION COMMIT_SHA RUN_ID
+require_env PROJECT_ID HOSTING_SITE HOSTING_URL SERVICE REGION DIST_DIR PREV_HOSTING_VERSION FIREBASE_TOOLS_VERSION COMMIT_SHA RUN_ID
 [ -f firebase.json ] || fail "ejecutar desde la raíz del repositorio (falta firebase.json)"
 [ "$(jq -r '.hosting.site' firebase.json)" = "$HOSTING_SITE" ] || fail "firebase.json no apunta al sitio $HOSTING_SITE"
 [ "$(jq -r '.hosting.public' firebase.json)" = frontend/dist ] || fail "firebase.json no publica frontend/dist"
+# Gana el primer rewrite que coincide: el de /api tiene que estar antes que el de la SPA.
+jq -e --arg s "$SERVICE" --arg r "$REGION" '.hosting.rewrites[0] | .source == "/api{,/**}" and .run.serviceId == $s and .run.region == $r' firebase.json >/dev/null \
+  || fail "el primer rewrite de firebase.json no envía /api a $SERVICE ($REGION)"
 
 (cd "$DIST_DIR" && sha256sum --strict -c --quiet SHA256SUMS) || fail "el build no coincide con su SHA256SUMS"
-grep -rqF "$API_BASE_URL" "$DIST_DIR/dist/assets" || fail "el bundle no contiene la API de staging"
-! grep -rqE 'api\.example\.invalid|localhost:3000' "$DIST_DIR/dist" || fail "el bundle contiene una API de prueba o local"
+! grep -rqE 'run\.app|localhost:3000' "$DIST_DIR/dist" || fail "el bundle contiene la URL de un backend"
 rm -rf frontend/dist
 cp -R "$DIST_DIR/dist" frontend/dist
 
@@ -29,4 +31,4 @@ output hosting-version "$new_version"
 summary "### Hosting"
 summary "- Versión publicada \`${new_version##*/}\` (antes \`${PREV_HOSTING_VERSION##*/}\`)"
 
-bash "$(dirname "$0")/verify-hosting.sh" "$HOSTING_URL" frontend/dist "$API_BASE_URL"
+bash "$(dirname "$0")/verify-hosting.sh" "$HOSTING_URL" frontend/dist

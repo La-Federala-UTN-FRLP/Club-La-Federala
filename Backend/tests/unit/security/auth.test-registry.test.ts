@@ -6,7 +6,7 @@ jest.mock('../../../src/services/usuario.service', () => ({
 
 import request from 'supertest';
 import app from '../../../src/app';
-import { authHeader, setTestIdentity, signTestToken, bearer, useTestWebEnv } from '../../support/http';
+import { authHeader, setTestIdentity, sessionHeader, useTestWebEnv } from '../../support/http';
 
 useTestWebEnv();
 
@@ -16,7 +16,7 @@ describe('registro de identidades de test', () => {
         expect(res.status).toBe(200);
     });
 
-    test('usuario eliminado del registro → 401 con el mismo token', async () => {
+    test('usuario eliminado del registro → 401 con la misma sesión', async () => {
         const headers = authHeader('GESTOR', undefined, 42);
         setTestIdentity(42, null);
         const res = await request(app).get('/api/usuarios').set(headers);
@@ -30,8 +30,8 @@ describe('registro de identidades de test', () => {
         expect(res.status).toBe(403);
     });
 
-    test('signTestToken no registra: token válido de un usuario inexistente → 401', async () => {
-        const res = await request(app).get('/api/usuarios').set(bearer(signTestToken({ sub: 44, role: 'ADMINISTRADOR' })));
+    test('sessionHeader no registra: sesión de un usuario inexistente → 401', async () => {
+        const res = await request(app).get('/api/usuarios').set(sessionHeader(44));
         expect(res.status).toBe(401);
     });
 

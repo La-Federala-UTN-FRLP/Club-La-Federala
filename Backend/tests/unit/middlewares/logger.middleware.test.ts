@@ -3,12 +3,11 @@
 // de path, headers, cuerpos ni IP. En NODE_ENV=test el logger de la app no escribe.
 import express, { NextFunction, Request, Response } from 'express';
 import request from 'supertest';
-import jwt from 'jsonwebtoken';
 import { createRequestLogger } from '../../../src/middlewares/logger.middleware';
 import { handleError } from '../../../src/middlewares/error.middleware';
 import { authenticate } from '../../../src/middlewares/auth.middleware';
 import app from '../../../src/app';
-import { useTestWebEnv } from '../../support/http';
+import { sessionHeader, useTestWebEnv } from '../../support/http';
 
 useTestWebEnv();
 
@@ -90,13 +89,13 @@ describe('createRequestLogger: formato JSON', () => {
 describe('createRequestLogger: sanitización', () => {
     test('sin query string, parámetros de path, headers, cookies, cuerpo ni IP', async () => {
         const c = capturar();
-        const token = jwt.sign({ sub: 1 }, 'otro-secreto');
+        const token = 'credencial-en-authorization';
         const a = appConLogger(c.write);
 
         await request(a)
             .post('/api/personas?q=20123456783&view=ALL')
             .set('Authorization', `Bearer ${token}`)
-            .set('Cookie', 'session=cookie-secreta')
+            .set('Cookie', '__session=cookie-secreta')
             .set('X-Forwarded-For', '203.0.113.9')
             .send({ password: 'clave-secreta', dni: '30111222' });
         await request(a).get('/api/personas/dni-30111222');
@@ -109,17 +108,15 @@ describe('createRequestLogger: sanitización', () => {
         expect(c.entradas().map((e) => e.http.route)).toEqual(['/api/personas', '/api/personas/:id', '<unmatched>']);
     });
 
-    test('ruta protegida sin token válido: 401 WARNING, sin el token en el log', async () => {
+    test('ruta protegida sin sesión válida: 401 WARNING, sin la credencial en el log', async () => {
         const c = capturar();
-        const token = jwt.sign({ sub: 1 }, 'firma-que-no-corresponde');
-        const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { Cookie } = sessionHeader(999);
 
-        const res = await request(appConLogger(c.write)).get('/api/protegida').set('Authorization', `Bearer ${token}`);
-        warn.mockRestore();
+        const res = await request(appConLogger(c.write)).get('/api/protegida').set({ Cookie });
 
         expect(res.status).toBe(401);
         expect(c.entradas()[0]).toMatchObject({ severity: 'WARNING', http: { route: '/api/protegida', status: 401 } });
-        expect(c.lineas[0].line).not.toContain(token);
+        expect(c.lineas[0].line).not.toContain(Cookie.split('=')[1]);
     });
 });
 

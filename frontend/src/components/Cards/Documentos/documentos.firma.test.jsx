@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearTokens, getAccessToken, setAccessToken } from "../../../lib/auth/token";
+import { endSession, getSession, startSession } from "../../../lib/auth/session";
 import DocumentoVerCard from "./DocumentoVerCard";
 import ImagenDocumental from "./ImagenDocumental";
 
@@ -46,7 +46,7 @@ let revokeObjectURL;
 beforeEach(() => {
   vi.spyOn(Date, "now").mockReturnValue(now);
   auth.user = { id: 1, role: "GESTOR" };
-  setAccessToken("jwt-sintetico");
+  startSession();
   createObjectURL = vi.fn(() => objectUrl);
   revokeObjectURL = vi.fn();
   vi.stubGlobal("URL", class extends URL {
@@ -57,7 +57,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  clearTokens();
+  endSession();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -71,7 +71,11 @@ test("la vista previa conserva su Blob al vencer la firma y la descarga solicita
   const view = render(visor());
 
   await waitFor(() => expect(view.container.querySelector("embed")?.src).toBe(objectUrl));
-  expect(fetch.mock.calls[1][1].headers.Authorization).toBe("Bearer jwt-sintetico");
+  // La emisión va a nuestra API; la descarga, a Cloud Storage sin cookie ni cabeceras propias.
+  expect(fetch.mock.calls[1]).toEqual(["/api/files/7/url", expect.objectContaining({
+    method: "POST", credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-CSRF-Protection": "1" },
+  })]);
   expect(fetch.mock.calls[2]).toEqual([primera, expect.objectContaining({
     credentials: "omit", referrerPolicy: "no-referrer",
   })]);
@@ -115,7 +119,7 @@ test.each(["cierre", "cambio de usuario", "desmontaje"])(
     else if (evento === "desmontaje") view.unmount();
     else {
       auth.user = { id: 2, role: "GESTOR" };
-      setAccessToken("jwt-otra-sesion");
+      startSession();
       view.rerender(visor());
     }
     await act(async () => pending.resolve(new Blob(["%PDF-1.4"])));
@@ -129,11 +133,22 @@ test("un 401 tardío de una solicitud anterior conserva la sesión nueva", async
   const fetch = mockFetch(documento(), pending.promise);
   const view = render(visor());
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-  setAccessToken("jwt-otra-sesion");
+  startSession();
+  const nueva = getSession();
   view.rerender(visor({ open: false }));
   await act(async () => pending.resolve(Response.json({}, { status: 401 })));
-  expect(getAccessToken()).toBe("jwt-otra-sesion");
+  expect(getSession()).toBe(nueva);
+  expect(nueva.active).toBe(true);
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+test.each([401, 403])("un %s de Cloud Storage no cierra la sesión", async (status) => {
+  const sesion = getSession();
+  mockFetch(documento(), firmado(), new Response("", { status }));
+  render(visor());
+  await screen.findByText("No se pudo cargar la vista previa.");
+  expect(getSession()).toBe(sesion);
+  expect(sesion.active).toBe(true);
 });
 
 test("la imagen solicita al mostrarla y renueva como máximo una vez ante error cercano al vencimiento", async () => {

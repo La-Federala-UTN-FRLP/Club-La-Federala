@@ -1,7 +1,9 @@
-// Administración de cuentas y acceso (D4.1) de punta a punta: API real, authenticate real y PostgreSQL.
+// Administración de cuentas y acceso (D4.1) de punta a punta: API real y PostgreSQL. La sesión de cada
+// request es simulada, pero la cuenta sale de la base; las sesiones reales están en sesiones.int.test.ts.
 import request from 'supertest';
 import app from '../../src/app';
-import { bearer, signTestToken, useTestWebEnv } from '../support/http';
+import { loginLimits } from '../../src/utils/loginLimits';
+import { CSRF, sessionHeader, useTestWebEnv } from '../support/http';
 import { crearInmobiliaria, crearLote, crearPersona, crearUsuario, prisma, resetDb } from './support/db';
 
 useTestWebEnv({ authIdentity: 'db', env: { DATABASE_URL: process.env.TEST_DATABASE_URL } });
@@ -15,15 +17,12 @@ let gestorId: number;
 
 /** Request autenticada como ese usuario: solo viaja su id; rol e inmobiliaria salen de la base. */
 const como = (id: number) => (metodo: Metodo, ruta: string, body?: object) => {
-    const req = request(app)[metodo](`/api${ruta}`).set(bearer(signTestToken({ sub: id })));
+    const req = request(app)[metodo](`/api${ruta}`).set(sessionHeader(id));
     return body ? req.send(body) : req;
 };
 const admin = (metodo: Metodo, ruta: string, body?: object) => como(adminId)(metodo, ruta, body);
 const gestor = (metodo: Metodo, ruta: string, body?: object) => como(gestorId)(metodo, ruta, body);
-// Cada login usa su propia IP: el rate limit no es parte de estos casos.
-let ip = 0;
-const login = (email: string, password = CLAVE) =>
-    request(app).post('/api/auth/login').set('X-Forwarded-For', `198.51.100.${++ip}`).send({ email, password });
+const login = (email: string, password = CLAVE) => request(app).post('/api/auth/login').set(CSRF).send({ email, password });
 
 const alta = (n: string, rol: string, extra: object = {}) => ({ username: n, email: `${n}@federala.test`, password: CLAVE, rol, ...extra });
 const eventos = async (targetUserId?: number) =>
@@ -32,6 +31,7 @@ const eventos = async (targetUserId?: number) =>
 
 beforeEach(async () => {
     await resetDb();
+    loginLimits.reset();
     adminId = (await crearUsuario('ADMINISTRADOR')).id;
     gestorId = (await crearUsuario('GESTOR')).id;
 });
@@ -183,13 +183,12 @@ describe('ciclo de vida', () => {
     test('desactivar corta login y requests; reactivar devuelve la cuenta a ACTIVO con su historial', async () => {
         const creado = await admin('post', '/usuarios', alta('tecnico', 'TECNICO'));
         const id = creado.body.data.usuario.id;
-        const sesion = await login('tecnico@federala.test');
-        const conToken = () => request(app).get('/api/lotes').set(bearer(sesion.body.data.token));
-        expect((await conToken()).status).toBe(200);
+        expect((await login('tecnico@federala.test')).status).toBe(200);
+        expect((await como(id)('get', '/lotes')).status).toBe(200);
 
         const baja = await gestor('patch', `/usuarios/${id}/desactivar`);
         expect(baja.body.data.user.estado).toBe('INACTIVO');
-        expect((await conToken()).status).toBe(401);
+        expect((await como(id)('get', '/lotes')).status).toBe(401);
         const rechazado = await login('tecnico@federala.test');
         const inexistente = await login('nadie@federala.test');
         expect([rechazado.status, rechazado.body]).toEqual([inexistente.status, inexistente.body]);
@@ -204,6 +203,7 @@ describe('ciclo de vida', () => {
         expect(await eventos(id)).toEqual([
             { actorId: adminId, accion: 'CREACION', detalles: { rol: 'TECNICO', estado: 'ACTIVO', inmobiliariaId: null } },
             { actorId: gestorId, accion: 'DESACTIVACION', detalles: { anterior: 'ACTIVO', nuevo: 'INACTIVO' } },
+            { actorId: gestorId, accion: 'REVOCACION_SESIONES', detalles: { motivos: ['DESACTIVACION'], sesiones: 1 } },
             { actorId: gestorId, accion: 'REACTIVACION', detalles: { anterior: 'INACTIVO', nuevo: 'ACTIVO' } },
         ]);
     });
@@ -275,11 +275,11 @@ describe('respuestas y auditoría', () => {
         ];
         for (const r of respuestas) {
             expect(r.status).toBeLessThan(300);
-            expect(r.text).not.toMatch(/password|activadoAt|\$2[aby]\$/);
+            expect(r.text).not.toMatch(/password|activadoAt|argon2/);
             expect(r.text.includes(hash!)).toBe(false);
         }
         expect(Object.keys(respuestas[1].body.data[0]).sort()).toEqual(['createdAt', 'email', 'estado', 'id', 'inmobiliaria', 'role', 'username']);
-        expect(JSON.stringify(await prisma.auditoriaUsuario.findMany())).not.toMatch(/clave|\$2[aby]\$/);
+        expect(JSON.stringify(await prisma.auditoriaUsuario.findMany())).not.toMatch(/clave|argon2/);
     });
 
     test('email, rol e inmobiliaria quedan con valor anterior y nuevo', async () => {

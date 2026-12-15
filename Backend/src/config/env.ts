@@ -1,33 +1,6 @@
 import { z } from 'zod';
-import jwt from 'jsonwebtoken';
 import type { LoginClientIpMode } from '../utils/loginClientIp';
 import { parseLoginObservation, type ObservationConfig } from './loginObservation';
-
-// HS256 (algoritmo por defecto de jsonwebtoken) requiere una clave de al menos 256 bits
-// (RFC 7518 §3.2): 32 caracteres. Se exige solo en production para no romper entornos locales.
-export const JWT_SECRET_MIN_LENGTH_PRODUCTION = 32;
-
-/**
- * JWT_EXPIRES_IN se valida con la propia librería (jsonwebtoken + ms): se firma un token de prueba y
- * se exige exp > iat. Además se rechazan números sin unidad: llegan como string y jsonwebtoken los
- * interpreta como milisegundos ("3600" = 3,6 s), lo que nunca es la intención.
- * Válidos: "2h", "30m", "1d", "7 days". Inválidos: "abc", "3600", "-1h", "0s".
- */
-export function jwtExpiresInIssue(value: string): string | null {
-    if (/^\s*-?\d+(\.\d+)?\s*$/.test(value)) {
-        return 'JWT_EXPIRES_IN must include a time unit (e.g. 2h, 30m, 1d)';
-    }
-    try {
-        const token = jwt.sign({}, 'jwt-expires-in-probe', { expiresIn: value as jwt.SignOptions['expiresIn'] });
-        const decoded = jwt.decode(token) as { iat?: number; exp?: number } | null;
-        if (!decoded?.exp || !decoded.iat || decoded.exp <= decoded.iat) {
-            return 'JWT_EXPIRES_IN must be a positive duration';
-        }
-        return null;
-    } catch {
-        return 'JWT_EXPIRES_IN is not a valid duration (e.g. 2h, 30m, 1d)';
-    }
-}
 
 const nodeEnvSchema = z.enum(['development', 'test', 'production']);
 
@@ -167,16 +140,13 @@ const webEnvSchema = z
     .object({
         NODE_ENV: nodeEnvSchema,
         DATABASE_URL: requiredNonWhitespaceString('DATABASE_URL is required'),
-        JWT_SECRET: requiredNonWhitespaceString('JWT_SECRET is required'),
         FRONTEND_URL: z.string().optional(),
         // Opt-in experimental; ni NODE_ENV ni K_SERVICE seleccionan este modo.
         LOGIN_CLIENT_IP_MODE: z.enum(['legacy', 'cloud-run-direct']).default('legacy'),
         RENDER: z.string().optional(),
         PORT: portSchema,
-        JWT_EXPIRES_IN: z
-            .string()
-            .optional()
-            .transform((v) => (v === undefined || v.trim() === '' ? '2h' : v)),
+        // Solo desarrollo local por HTTP. Sin esta opción la cookie de sesión lleva siempre Secure.
+        SESSION_COOKIE_INSECURE_LOCAL: z.enum(['true', 'false']).default('false'),
         // Ausente o en blanco conserva el proveedor de Render. Cualquier otro texto se valida después.
         STORAGE_PROVIDER: z
             .string()
@@ -195,16 +165,12 @@ const webEnvSchema = z
                 path: ['LOGIN_CLIENT_IP_MODE'],
             });
         }
-        const expiresInIssue = jwtExpiresInIssue(data.JWT_EXPIRES_IN);
-        if (expiresInIssue) {
-            ctx.addIssue({ code: 'custom', message: expiresInIssue, path: ['JWT_EXPIRES_IN'] });
-        }
         if (data.NODE_ENV === 'production') {
-            if (data.JWT_SECRET.trim().length < JWT_SECRET_MIN_LENGTH_PRODUCTION) {
+            if (data.SESSION_COOKIE_INSECURE_LOCAL === 'true') {
                 ctx.addIssue({
                     code: 'custom',
-                    message: `JWT_SECRET must be at least ${JWT_SECRET_MIN_LENGTH_PRODUCTION} characters when NODE_ENV is production`,
-                    path: ['JWT_SECRET'],
+                    message: 'SESSION_COOKIE_INSECURE_LOCAL is not allowed when NODE_ENV is production',
+                    path: ['SESSION_COOKIE_INSECURE_LOCAL'],
                 });
             }
             const url = data.FRONTEND_URL?.trim();
@@ -225,10 +191,9 @@ const jobEnvSchema = z.object({
 export type WebEnv = {
     nodeEnv: z.infer<typeof nodeEnvSchema>;
     databaseUrl: string;
-    jwtSecret: string;
     frontendUrl?: string;
     port: number;
-    jwtExpiresIn: string;
+    sessionCookieSecure: boolean;
     loginClientIpMode: LoginClientIpMode;
     loginObservation: ObservationConfig | null;
     storageProvider: StorageProvider;
@@ -266,10 +231,9 @@ function mapWebEnv(parsed: z.infer<typeof webEnvSchema>): WebEnv {
     const common = {
         nodeEnv: parsed.NODE_ENV,
         databaseUrl: parsed.DATABASE_URL,
-        jwtSecret: parsed.JWT_SECRET,
         frontendUrl: parsed.FRONTEND_URL?.trim() || undefined,
         port: parsed.PORT,
-        jwtExpiresIn: parsed.JWT_EXPIRES_IN,
+        sessionCookieSecure: parsed.SESSION_COOKIE_INSECURE_LOCAL !== 'true',
         loginClientIpMode: parsed.LOGIN_CLIENT_IP_MODE,
         loginObservation: null,
     };
@@ -330,12 +294,11 @@ export function parseWebEnv(
     const input = {
         NODE_ENV: pickEnv(source, 'NODE_ENV'),
         DATABASE_URL: pickEnv(source, 'DATABASE_URL'),
-        JWT_SECRET: pickEnv(source, 'JWT_SECRET'),
         FRONTEND_URL: pickEnv(source, 'FRONTEND_URL'),
         LOGIN_CLIENT_IP_MODE: pickEnv(source, 'LOGIN_CLIENT_IP_MODE'),
         RENDER: pickEnv(source, 'RENDER'),
         PORT: pickEnv(source, 'PORT'),
-        JWT_EXPIRES_IN: pickEnv(source, 'JWT_EXPIRES_IN'),
+        SESSION_COOKIE_INSECURE_LOCAL: pickEnv(source, 'SESSION_COOKIE_INSECURE_LOCAL'),
         STORAGE_PROVIDER: pickEnv(source, 'STORAGE_PROVIDER'),
         SUPABASE_URL: pickEnv(source, 'SUPABASE_URL'),
         SUPABASE_SERVICE_KEY: pickEnv(source, 'SUPABASE_SERVICE_KEY'),

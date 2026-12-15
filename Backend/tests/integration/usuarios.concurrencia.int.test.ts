@@ -127,7 +127,7 @@ describe('vincular una cuenta mientras se da de baja la inmobiliaria', () => {
         await fila.tomado;
         const vinculacion = resultado(updateUser(tecnico.id, { rol: 'INMOBILIARIA', inmobiliariaId: inmo.id }, admin));
         await esperarBloqueados(1);
-        const baja = resultado(eliminarInmobiliaria(inmo.id));
+        const baja = resultado(eliminarInmobiliaria(inmo.id, admin));
         await esperarBloqueados(2);
         fila.liberar();
         await fila.terminado;

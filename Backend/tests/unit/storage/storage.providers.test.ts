@@ -33,7 +33,6 @@ jest.mock('@google-cloud/storage', () => ({
 const baseEnv = {
     NODE_ENV: 'test',
     DATABASE_URL: 'postgresql://user:pass@localhost:5432/federala',
-    JWT_SECRET: 'unit-test-jwt-secret',
 };
 
 const supabaseEnv = {
