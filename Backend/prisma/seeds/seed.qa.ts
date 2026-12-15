@@ -140,8 +140,12 @@ async function upsertUser(key: QaUserKey, inmobiliariaId: number | null) {
   const data = { username: def.username, role: def.role, password, inmobiliariaId, estado: EstadoUsuario.ACTIVO, activadoAt: new Date() };
   const user = await prisma.user.upsert({
     where: { email: def.email },
-    // Contraseña nueva: las sesiones abiertas con la anterior se cierran.
-    update: { ...data, sesiones: { updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } } } },
+    // Contraseña nueva: las sesiones y los enlaces anteriores dejan de valer.
+    update: {
+      ...data,
+      sesiones: { updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } } },
+      enlaces: { updateMany: { where: { consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } } },
+    },
     create: { email: def.email, ...data },
   });
   registrar(`User ${key} (${def.email})`, user.id, def.casos);

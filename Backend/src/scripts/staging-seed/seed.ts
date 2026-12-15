@@ -147,9 +147,11 @@ export async function applyPlan(ctx: Ctx, plan: Plan, opts: { publicKeyB64?: str
         const password = generarPassword();
         const hash = await hashPassword(password);
         const row = existente
-            // Conserva id, rol y relaciones. Las sesiones abiertas con la contraseña anterior se cierran.
+            // Conserva id, rol y relaciones. Las sesiones y los enlaces anteriores dejan de valer.
             ? await prisma.user.update({ where: { id: existente.id }, data: {
-                password: hash, sesiones: { updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } } },
+                password: hash,
+                sesiones: { updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } } },
+                enlaces: { updateMany: { where: { consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } } },
             } })
             : await prisma.user.create({ data: {
                 email: u.email, username: u.username, role: u.role, password: hash,
