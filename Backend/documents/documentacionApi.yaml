@@ -1715,7 +1715,13 @@ paths:
           in: query
           description: PROPIETARIOS incluye a los copropietarios de un lote; CLIENTES y MIS_CLIENTES los excluyen (#427).
           schema: { type: string, enum: [ALL, PROPIETARIOS, INQUILINOS, CLIENTES, MIS_CLIENTES] }
-        - { name: q, in: query, description: Búsqueda por nombre, apellido, razón social o identificador, schema: { type: string } }
+        - name: q
+          in: query
+          description: >-
+            Todos los términos deben coincidir como subcadenas de nombre, apellido, razón social,
+            identificador o contacto. Ignora mayúsculas, tildes y espacios repetidos. Admite
+            identificadores numéricos con puntos o guiones.
+          schema: { type: string }
         - { name: includeInactive, in: query, schema: { type: string, enum: ['true', 'false'] } }
         - { name: estado, in: query, schema: { $ref: '#/components/schemas/EstadoOperativo' } }
         - { name: limit, in: query, schema: { $ref: '#/components/schemas/IdQuery' } }
@@ -3380,6 +3386,25 @@ components:
           type: array
           description: Titulares además del propietario principal (#427), ordenados por id. Nunca incluye al principal.
           items: { $ref: '#/components/schemas/PersonaDelLote' }
+        prioridad:
+          type: array
+          maxItems: 1
+          description: >-
+            Prioridad ACTIVA informada en el listado y el detalle. Una lista vacía indica que no hay
+            prioridad activa. Para INMOBILIARIA, una prioridad ajena o del Club solo informa el id.
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: { type: integer }
+              ownerType: { type: string, enum: [CCLF, INMOBILIARIA] }
+              inmobiliariaId: { type: integer, nullable: true }
+              inmobiliaria:
+                type: object
+                nullable: true
+                properties:
+                  id: { type: integer }
+                  nombre: { type: string }
         inquilinoId: { type: integer, nullable: true }
         ocupacion: { $ref: '#/components/schemas/Ocupacion' }
         alquilerActivo:

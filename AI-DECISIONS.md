@@ -5427,3 +5427,33 @@ Pendiente: #402 y #403 siguen abiertos. Faltan la pantalla de Usuarios, los enla
 - Documentación: `docs/architecture/identidad-y-acceso.md` (incluye despliegue y rollback) y RN-010. Migración declarada en `.github/cd/migraciones-aprobadas.txt`.
 - Tests nuevos: `tests/integration/usuarios.administracion.int.test.ts` (reglas por HTTP, incluido el caso de dos cuentas de una inmobiliaria), `usuarios.concurrencia.int.test.ts` e `identidad.migracion.int.test.ts`.
 - Validación local (PostgreSQL 17 descartable): 27 suites y 456/456 de integración; 130 suites unitarias, dos de ellas actualizadas al contrato nuevo y repetidas; typecheck, build y `prisma validate` OK; seeds base y QA ejecutados dos veces sin duplicados; dataset demo aplicado, verificado, replanificado sin cambios y limpiado; `qa:api` 38/38.
+
+### AI-071 — Prioridades, búsqueda remota de personas y permisos del mapa (#410)
+
+- **Fecha:** 2026-12-15.
+- **Alcance:** A2-004, A1-007 y A2-003 del diagnóstico integral v1.0. Rama local para revisión independiente.
+
+#### Prompt / intención
+
+Reducir solicitudes y volumen transferido en flujos ordinarios, preservar restricciones comerciales y separar las capacidades de creación y lectura en el mapa.
+
+#### Propuesta generada por IA
+
+- Tomar la prioridad del lote de la proyección ya disponible. Para refrescar una operación, consultar el detalle del lote afectado con la misma proyección.
+- Compartir un único buscador remoto entre propietarios, copropietarios, inquilinos, clientes y compradores. Usar 300 ms, dos caracteres significativos y diez resultados. Conservar las selecciones con los datos del formulario o de la asociación existente.
+- Limitar la búsqueda del lado servidor, dentro de las vistas autorizadas, y conservar el filtro local de la pantalla de administración de personas. Usar coincidencias por términos con normalización Unicode de PostgreSQL 17.
+- Mostrar y consultar una operación del mapa con la capacidad correspondiente. Reusar la reserva autorizada al pasar al detalle del lote y mantener el descarte de respuestas tardías y la firma de las imágenes.
+
+#### Validación humana
+
+El responsable fijó alcance, parámetros iniciales, invariantes y criterios. La revisión independiente de la implementación y la aceptación permanecen pendientes.
+
+#### Decisión adoptada
+
+La ausencia de la colección de prioridad es un dato desconocido y la acción de alta queda deshabilitada. Los operadores conservan las selecciones al cambiar el término de búsqueda. La selección múltiple excluye personas ya elegidas dentro del límite recibido. El endpoint conserva el contrato de filtros, límites y conteo, y la UI continúa delegando las mutaciones y el ownership a la API. Para INMOBILIARIA y TÉCNICO, el mapa mantiene visible el estado comercial del lote vendido que el servidor entrega.
+
+#### Evidencia / archivos relacionados
+
+- Proyección compartida en el servicio de lotes y búsqueda por términos en el servicio de personas.
+- Selectores de personas, tabla de lotes, panel del mapa y pruebas de regresión.
+- Contrato OpenAPI e informe de QA en [issue-410-rendimiento-ux.md](docs/qa/issue-410-rendimiento-ux.md).
