@@ -6,9 +6,8 @@ import SuccessAnimation from "../Base/SuccessAnimation.jsx";
 import NiceSelect from "../../Base/NiceSelect.jsx";
 import { createReserva } from "../../../lib/api/reservas.js";
 import { getAllInmobiliarias } from "../../../lib/api/inmobiliarias.js";
-import { getAllPersonas } from "../../../lib/api/personas.js";
 import { getAllLotes } from "../../../lib/api/lotes.js";
-import PersonaSearchSelect from "../Lotes/PersonaSearchSelect.jsx";
+import PersonaSearchSelect, { PersonaFormSession } from "../Lotes/PersonaSearchSelect.jsx";
 import { useAuth } from "../../../app/providers/AuthProvider.jsx";
 import { isLoteReservable } from "../../../utils/loteStates.js";
 import { reservaCreateSchema } from "../../../lib/validations/reservaCreate.schema.js";
@@ -53,7 +52,11 @@ function fromDateInputToISO(s) {
 }
 
 /* ========================================================================== */
-export default function ReservaCrearCard({
+export default function ReservaCrearCard(props) {
+  return <PersonaFormSession form={ReservaCrearForm} {...props} />;
+}
+
+function ReservaCrearForm({
   open,
   onCancel,
   onCreated,
@@ -75,10 +78,8 @@ export default function ReservaCrearCard({
 
   // Estados de datos
   const [lotes, setLotes] = useState([]);
-  const [personas, setPersonas] = useState([]);
   const [inmobiliarias, setInmobiliarias] = useState([]);
   const [loadingLotes, setLoadingLotes] = useState(false);
-  const [loadingPersonas, setLoadingPersonas] = useState(false);
   const [loadingInmobiliarias, setLoadingInmobiliarias] = useState(false);
 
   // Estados de UI
@@ -170,23 +171,6 @@ export default function ReservaCrearCard({
       })();
     }
 
-    // Cargar personas
-    if (personas.length === 0) {
-      setLoadingPersonas(true);
-      (async () => {
-        try {
-          const resp = await getAllPersonas({});
-          const personasData =
-            resp?.personas ?? resp?.data ?? (Array.isArray(resp) ? resp : []);
-          setPersonas(Array.isArray(personasData) ? personasData : []);
-        } catch (err) {
-          console.error("Error cargando personas:", err);
-        } finally {
-          setLoadingPersonas(false);
-        }
-      })();
-    }
-
     // Cargar inmobiliarias
     if (!isInmobiliaria && inmobiliarias.length === 0) {
       setLoadingInmobiliarias(true);
@@ -207,7 +191,7 @@ export default function ReservaCrearCard({
         }
       })();
     }
-  }, [open, isInmobiliaria, user, lotes.length, personas.length, inmobiliarias.length, lockLote, loteIdPreSeleccionado]);
+  }, [open, isInmobiliaria, user, lotes.length, inmobiliarias.length, lockLote, loteIdPreSeleccionado]);
 
   // Resetear al abrir/cerrar
   useEffect(() => {
@@ -446,7 +430,6 @@ export default function ReservaCrearCard({
         saveButtonText="Confirmar Reserva"
         headerRight={
           loadingLotes ||
-          loadingPersonas ||
           (!isInmobiliaria && loadingInmobiliarias) ? (
             <span className="badge bg-warning text-dark">Cargando...</span>
           ) : null
@@ -575,11 +558,10 @@ export default function ReservaCrearCard({
                   control={control}
                   render={({ field: { onChange, value } }) => (
                     <PersonaSearchSelect
+                      scope={loteIdPreSeleccionado}
                       label="COMPRADOR"
                       value={value ? String(value) : ""}
                       onSelect={(val) => onChange(val ? Number(val) : "")}
-                      personas={personas}
-                      loading={loadingPersonas}
                       placeholder="Buscar por nombre, apellido o DNI"
                       error={errors.clienteId?.message}
                     />

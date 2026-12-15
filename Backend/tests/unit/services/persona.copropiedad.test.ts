@@ -64,11 +64,10 @@ describe('getAllPersonas — vistas consideran la copropiedad', () => {
         prisma.persona.count.mockResolvedValue(0);
     });
 
-    test('PROPIETARIOS: principal o copropietario, sin pisar el buscador', async () => {
-        await getAllPersonas(ADMIN, { view: 'PROPIETARIOS', q: 'ana' });
+    test('PROPIETARIOS: principal o copropietario', async () => {
+        await getAllPersonas(ADMIN, { view: 'PROPIETARIOS' });
         const where = prisma.persona.findMany.mock.calls[0][0].where;
-        expect(where.AND).toEqual([{ OR: [{ lotesPropios: { some: {} } }, { lotesCopropiedad: { some: {} } }] }]);
-        expect(where.OR).toHaveLength(5); // buscador q
+        expect(where.OR).toEqual([{ lotesPropios: { some: {} } }, { lotesCopropiedad: { some: {} } }]);
     });
 
     test.each(['CLIENTES', 'MIS_CLIENTES'] as const)('%s excluye también a los copropietarios', async (view) => {

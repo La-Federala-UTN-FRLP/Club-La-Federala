@@ -6,7 +6,6 @@
 //   onRemove       (id) =>       — callback al quitar uno
 //   disabled       boolean       — true = solo lectura (sin buscador ni botón ×)
 //   error          string|null   — mensaje de error inline (modo editable)
-//   personas       {Persona[]}   — lista completa para el buscador (solo cuando disabled=false)
 //   tooltipReadOnly string|null  — texto del tooltip cuando disabled=true
 // Textos (opcionales; por defecto los de compradores de una venta). Lotes lo reutiliza para los
 // copropietarios (#427):
@@ -33,7 +32,8 @@ export default function CompradoresMultiSelect({
   onRemove,
   disabled = false,
   error = null,
-  personas = [],
+  scope,
+  excludeIds = [],
   tooltipReadOnly = null,
   label = "Compradores",
   removeTitle = "Quitar comprador",
@@ -41,9 +41,7 @@ export default function CompradoresMultiSelect({
   placeholderOtro = "Agregar otro comprador…",
   emptyText = "Sin información",
 }) {
-  const personasDisponibles = personas.filter(
-    (p) => !value.some((c) => String(c.id) === String(p.id))
-  );
+  const ocupados = [...excludeIds, ...value.map((p) => p.id)];
 
   return (
     <div className="buyersBlock">
@@ -96,17 +94,13 @@ export default function CompradoresMultiSelect({
       {!disabled && (
         <div className="buyersAddRow">
           <PersonaSearchSelect
-            label=""
+            label={label}
             noLabel
-            value=""
-            onSelect={(val) => {
-              if (!val) return;
-              const persona = personas.find((p) => String(p.id) === String(val));
-              if (!persona) return;
-              if (value.some((c) => String(c.id) === String(val))) return;
-              onAdd?.(persona);
+            scope={scope}
+            excludeIds={ocupados}
+            onSelect={(id, persona) => {
+              if (!ocupados.some((ocupado) => String(ocupado) === String(id))) onAdd?.(persona);
             }}
-            personas={personasDisponibles}
             placeholder={
               value.length === 0 ? placeholderVacio : placeholderOtro
             }

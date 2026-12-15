@@ -17,7 +17,9 @@ const PERSONAS = [
 
 vi.mock("../../../lib/api/lotes.js", () => ({ updateLote: vi.fn(), getLoteById: vi.fn() }));
 vi.mock("../../../lib/api/ventas.js", () => ({ getVentaAsociadaByLoteId: vi.fn().mockResolvedValue(null) }));
-vi.mock("../../../lib/api/personas.js", () => ({ getAllPersonas: vi.fn(async () => ({ personas: PERSONAS })) }));
+vi.mock("../../../lib/api/personas.js", () => ({ getAllPersonas: vi.fn(async ({ q }) => ({
+  personas: PERSONAS.filter((p) => [p.nombre, p.apellido].join(' ').toLowerCase().includes(q.toLowerCase())),
+})) }));
 vi.mock("../../../lib/api/archivos.js", () => ({
   uploadArchivo: vi.fn(),
   getArchivosByLote: vi.fn().mockResolvedValue([]),
@@ -71,12 +73,12 @@ const elegirPrincipal = async (u, texto, opcion) => {
   const input = await personasCargadas();
   await u.clear(input);
   await u.type(input, texto);
-  await u.click(screen.getByRole("button", { name: opcion }));
+  await u.click(await screen.findByRole("button", { name: opcion }));
 };
 const agregarCopropietario = async (u, texto, opcion) => {
   const buscador = bloque().getByPlaceholderText(/Agregar (otro )?copropietario/);
   await u.type(buscador, texto);
-  await u.click(bloque().getByRole("button", { name: opcion }));
+  await u.click(await bloque().findByRole("button", { name: opcion }));
 };
 const vio = (propietarioEsperadoId, copropietarioIdsEsperados) => ({ propietarioEsperadoId, copropietarioIdsEsperados });
 

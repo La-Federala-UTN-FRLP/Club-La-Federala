@@ -312,14 +312,10 @@ const toPersona = (p: PersonaWithRelations, telefonoOverride?: number, emailOver
 function buildWhereClause(
   view: PersonaView,
   user?: { role: string; inmobiliariaId?: number | null },
-  q?: string,
   includeInactive?: boolean,
   estadoOperativo?: 'OPERATIVO' | 'ELIMINADO'
 ) {
-  const where: any = {};
-
-  // Excluir MIEMBRO_FAMILIAR por defecto (solo mostrar personas operativas)
-  (where as any).categoria = 'OPERATIVA';
+  const where: Prisma.PersonaWhereInput = { categoria: 'OPERATIVA' };
 
   // Filtro estadoOperativo: default OPERATIVO si no viene
   if (estadoOperativo) {
@@ -332,8 +328,7 @@ function buildWhereClause(
   // Filtro por view
   switch (view) {
     case 'PROPIETARIOS':
-      // #427: propietario principal o copropietario. AND para no chocar con el OR del buscador q.
-      where.AND = [{ OR: [{ lotesPropios: { some: {} } }, { lotesCopropiedad: { some: {} } }] }];
+      where.OR = [{ lotesPropios: { some: {} } }, { lotesCopropiedad: { some: {} } }];
       break;
 
     case 'INQUILINOS':
@@ -377,19 +372,62 @@ function buildWhereClause(
       break;
   }
 
-  // Buscador q
-  if (q && q.trim()) {
-    const searchTerm = q.trim();
-    where.OR = [
-      { nombre: { contains: searchTerm, mode: 'insensitive' } },
-      { apellido: { contains: searchTerm, mode: 'insensitive' } },
-      { razonSocial: { contains: searchTerm, mode: 'insensitive' } },
-      { identificadorValor: { contains: searchTerm, mode: 'insensitive' } },
-      { contacto: { contains: searchTerm, mode: 'insensitive' } },
-    ];
+  return where;
+}
+
+// PostgreSQL 17 permite normalizar Unicode sin extensiones. La búsqueda usa subcadenas
+// literales por término, y cuenta y limita dentro del mismo conjunto autorizado.
+async function buscarPersonas(
+  q: string | undefined,
+  view: PersonaView,
+  where: Prisma.PersonaWhereInput,
+  limit?: number,
+): Promise<{ id: number; total: number }[] | null> {
+  const marcas = '[\u0300-\u036f]';
+  const texto = q?.toLowerCase().normalize('NFD').replace(new RegExp(marcas, 'g'), '').trim();
+  if (!texto) return null;
+
+  const terminos = [...new Set(texto.split(/\s+/))].map(termino =>
+    /^\d[\d.-]+\d$/.test(termino) ? termino.replace(/[.-]/g, '') : termino
+  );
+  const filtros: Prisma.Sql[] = [Prisma.sql`p."categoria" = 'OPERATIVA'`];
+  if (where.estadoOperativo) {
+    filtros.push(Prisma.sql`p."estadoOperativo" = ${where.estadoOperativo}::"EstadoOperativo"`);
+  }
+  if (typeof where.inmobiliariaId === 'number') {
+    filtros.push(Prisma.sql`p."inmobiliariaId" = ${where.inmobiliariaId}`);
+  }
+  if (where.id === -1) return [];
+
+  const propietario = Prisma.sql`(
+    EXISTS (SELECT 1 FROM "Lote" WHERE "propietarioId" = p.id)
+    OR EXISTS (SELECT 1 FROM "_LoteCopropietarios" WHERE "B" = p.id)
+  )`;
+  const inquilino = Prisma.sql`EXISTS (
+    SELECT 1 FROM "Alquiler" WHERE "inquilinoId" = p.id AND estado = 'ACTIVO'
+  )`;
+  if (view === 'PROPIETARIOS') filtros.push(propietario);
+  if (view === 'INQUILINOS') filtros.push(inquilino);
+  if (view === 'CLIENTES' || view === 'MIS_CLIENTES') {
+    filtros.push(Prisma.sql`NOT ${propietario}`, Prisma.sql`NOT ${inquilino}`);
   }
 
-  return where;
+  const campos = Prisma.sql`regexp_replace(normalize(lower(concat_ws(' ',
+    p."nombre", p."apellido", p."razonSocial", p."identificadorTipo"::text, p."identificadorValor",
+    p."cuil", p."email", p."contacto"
+  )), NFD), ${marcas}, '', 'g')`;
+  filtros.push(Prisma.sql`NOT EXISTS (
+    SELECT 1 FROM unnest(ARRAY[${Prisma.join(terminos)}]::text[]) AS terminos(termino)
+    WHERE strpos(${campos}, termino) = 0
+  )`);
+
+  return prisma.$queryRaw(Prisma.sql`
+    SELECT p.id, count(*) OVER ()::int AS total
+    FROM "Persona" p
+    WHERE ${Prisma.join(filtros, ' AND ')}
+    ORDER BY p."createdAt" DESC, p.id DESC
+    ${limit == null ? Prisma.empty : Prisma.sql`LIMIT ${limit}`}
+  `);
 }
 
 // ------------------------------------------------------
@@ -427,14 +465,16 @@ export async function getAllPersonas(
     // includeInactive solo para ADMIN/GESTOR
     const effectiveIncludeInactive = false;
     // INMOBILIARIA no puede filtrar por estadoOperativo específico, solo ve operativas
-    const where = buildWhereClause(effectiveView, user, q, effectiveIncludeInactive);
+    const where = buildWhereClause(effectiveView, user, effectiveIncludeInactive);
+    const coincidencias = await buscarPersonas(q, effectiveView, where, limit);
+    if (coincidencias?.length === 0) return { personas: [], total: 0 };
     // Reservas y ventas del cliente: solo las de la inmobiliaria del usuario. Las de otras
     // inmobiliarias son actividad ajena: no se listan ni se cuentan.
     const deSuInmobiliaria = { where: { inmobiliariaId: user.inmobiliariaId } };
 
     const personas = await prisma.persona.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
+      where: coincidencias ? { AND: [where, { id: { in: coincidencias.map(({ id }) => id) } }] } : where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       include: {
         user: { select: { id: true, username: true, email: true, role: true, createdAt: true } },
@@ -467,7 +507,7 @@ export async function getAllPersonas(
 
     return {
       personas: personas.map((p) => toPersona(p as PersonaWithRelations)),
-      total: await prisma.persona.count({ where }),
+      total: coincidencias?.[0].total ?? await prisma.persona.count({ where }),
     };
   }
 
@@ -480,11 +520,13 @@ export async function getAllPersonas(
   const effectiveEstadoOperativo = (user?.role === 'ADMINISTRADOR' || user?.role === 'GESTOR') 
     ? estadoOperativo 
     : undefined;
-  const where = buildWhereClause(view, user, q, effectiveIncludeInactive, effectiveEstadoOperativo);
+  const where = buildWhereClause(view, user, effectiveIncludeInactive, effectiveEstadoOperativo);
+  const coincidencias = await buscarPersonas(q, view, where, limit);
+  if (coincidencias?.length === 0) return { personas: [], total: 0 };
 
   const personas = await prisma.persona.findMany({
-    where,
-    orderBy: { createdAt: 'desc' },
+    where: coincidencias ? { AND: [where, { id: { in: coincidencias.map(({ id }) => id) } }] } : where,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: limit,
     include: {
       user: { select: { id: true, username: true, email: true, role: true } },
@@ -523,7 +565,7 @@ export async function getAllPersonas(
 
   return {
     personas: personas.map((p) => toPersona(p as PersonaWithRelations)),
-    total: await prisma.persona.count({ where }),
+    total: coincidencias?.[0].total ?? await prisma.persona.count({ where }),
   };
 }
 

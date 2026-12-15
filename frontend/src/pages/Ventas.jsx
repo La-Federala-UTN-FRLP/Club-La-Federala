@@ -12,7 +12,6 @@ import {
   desactivarVenta, // <- NUEVO
   reactivarVenta,
 } from "../lib/api/ventas";
-import { getAllPersonas } from "../lib/api/personas";
 import { getAllInmobiliarias } from "../lib/api/inmobiliarias";
 import { getAllLotes } from "../lib/api/lotes";
 
@@ -55,11 +54,9 @@ const buildFullName = (p) => {
 };
 
 /* Normaliza y enriquece una venta con campos esperados por el card */
-const enrichVenta = (v, personasById = {}, inmosById = {}) => {
+const enrichVenta = (v, inmosById = {}) => {
   if (!v) return v;
-  const buyerId = v?.buyerId ?? v?.compradorId ?? null;
-  const comprador =
-    v?.comprador ?? (buyerId != null ? personasById[String(buyerId)] || null : null);
+  const comprador = v.comprador ?? null;
   const compradorNombreCompleto = buildFullName(comprador);
 
   const inmoId = v?.inmobiliariaId ?? v?.inmobiliaria_id ?? null;
@@ -194,15 +191,13 @@ export default function VentasPage() {
         selectedInmobiliariaRequest != null
           ? getVentasByInmobiliaria(selectedInmobiliariaRequest, queryParams)
           : getAllVentas(queryParams);
-      const [ventasResp, personasResp, inmosResp, lotesResp] = await Promise.all([
+      const [ventasResp, inmosResp, lotesResp] = await Promise.all([
         ventasRequest,
-        getAllPersonas({}),
         getAllInmobiliarias({}),
         getAllLotes({}),
       ]);
 
       const ventasApi = pickArray(ventasResp, ["ventas"]);
-      const personasApi = pickArray(personasResp, ["personas"]);
       const inmosApi = pickArray(inmosResp, ["inmobiliarias"]);
       const lotesApi = pickArray(lotesResp, ["lotes"]);
 
@@ -213,13 +208,10 @@ export default function VentasPage() {
         }
       });
 
-      const personasById = {};
-      for (const p of personasApi) if (p && p.id != null) personasById[String(p.id)] = p;
-
       const inmosById = {};
       for (const i of inmosApi) if (i && i.id != null) inmosById[String(i.id)] = i;
 
-      const enriched = ventasApi.map((v) => enrichVenta(v, personasById, inmosById));
+      const enriched = ventasApi.map((v) => enrichVenta(v, inmosById));
       const enrichedWithMapId = enriched.map((venta) => {
         const lookupId = venta.loteId ?? venta.lotId ?? null;
         const loteRef =
@@ -390,15 +382,11 @@ export default function VentasPage() {
       try {
         // La venta actualizada ya viene completa del backend con todas las relaciones
         // Solo necesitamos enriquecerla con el mismo formato que usamos en la lista
-        const personasById = {};
-        const personasApi = pickArray(await getAllPersonas({}), ["personas"]);
-        for (const p of personasApi) if (p && p.id != null) personasById[String(p.id)] = p;
-        
         const inmosById = {};
         const inmosApi = pickArray(await getAllInmobiliarias({}), ["inmobiliarias"]);
         for (const i of inmosApi) if (i && i.id != null) inmosById[String(i.id)] = i;
         
-        const enriched = enrichVenta(updatedVenta, personasById, inmosById);
+        const enriched = enrichVenta(updatedVenta, inmosById);
         
         // Actualizar la lista con la venta enriquecida
         setVentas((prev) => prev.map((v) => (v.id === enriched.id ? enriched : v)));
@@ -429,19 +417,11 @@ export default function VentasPage() {
         setVentas((prev) => prev.filter((v) => v.id !== ventaSel.id));
       } else {
         // Si estoy viendo eliminadas, actualizar la venta con estadoOperativo = ELIMINADO
-        const personasById = {};
-        const [personasResp, inmosResp] = await Promise.all([
-            getAllPersonas({}),
-            getAllInmobiliarias({})
-        ]);
-        const personasApi = pickArray(personasResp, ["personas"]);
-        for (const p of personasApi) if (p && p.id != null) personasById[String(p.id)] = p;
-          
         const inmosById = {};
-        const inmosApi = pickArray(inmosResp, ["inmobiliarias"]);
+        const inmosApi = pickArray(await getAllInmobiliarias({}), ["inmobiliarias"]);
         for (const i of inmosApi) if (i && i.id != null) inmosById[String(i.id)] = i;
 
-        const enriched = enrichVenta(updated, personasById, inmosById);
+        const enriched = enrichVenta(updated, inmosById);
         setVentas((prev) => prev.map((v) => v.id === ventaSel.id ? { ...v, ...enriched, estadoOperativo: 'ELIMINADO' } : v));
       }
       
@@ -482,19 +462,11 @@ export default function VentasPage() {
         setVentas((prev) => prev.filter((v) => v.id !== ventaSel.id));
       } else {
         // Si estoy viendo operativas, actualizar la venta con estadoOperativo = OPERATIVO
-        const personasById = {};
-        const  [personasResp, inmosResp] = await Promise.all([
-           getAllPersonas({}),
-           getAllInmobiliarias({})
-        ]);
-        const personasApi = pickArray(personasResp, ["personas"]);
-        for (const p of personasApi) if (p && p.id != null) personasById[String(p.id)] = p;
-          
         const inmosById = {};
-        const inmosApi = pickArray(inmosResp, ["inmobiliarias"]);
+        const inmosApi = pickArray(await getAllInmobiliarias({}), ["inmobiliarias"]);
         for (const i of inmosApi) if (i && i.id != null) inmosById[String(i.id)] = i;
 
-        const enriched = enrichVenta(updated, personasById, inmosById);
+        const enriched = enrichVenta(updated, inmosById);
         setVentas((prev) => prev.map((v) => v.id === ventaSel.id ? { ...v, ...enriched, estadoOperativo: 'OPERATIVO' } : v));
       }
 
