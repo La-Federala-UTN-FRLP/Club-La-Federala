@@ -73,6 +73,21 @@ output "artifact_registry_repository" {
   value       = "${google_artifact_registry_repository.backend.location}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.backend.repository_id}"
 }
 
+output "migrate_job_name" {
+  description = "Job de migraciones. Null hasta que local.migrate_image tenga un digest."
+  value       = one(google_cloud_run_v2_job.migrate[*].name)
+}
+
+output "api_service_name" {
+  description = "Servicio de la API. Null hasta que existan digest y origen."
+  value       = one(google_cloud_run_v2_service.api[*].name)
+}
+
+output "expirations_job_name" {
+  description = "Job de vencimientos. Null hasta que existan digest y origen."
+  value       = one(google_cloud_run_v2_job.expirations[*].name)
+}
+
 output "wif_provider_name" {
   description = "Nombre completo del provider de WIF, para google-github-actions/auth."
   value       = google_iam_workload_identity_pool_provider.github.name

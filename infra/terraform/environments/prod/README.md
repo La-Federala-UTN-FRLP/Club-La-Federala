@@ -4,10 +4,10 @@ Tareas T3-T7 (issues #314 y #418). Configuración raíz del entorno productivo e
 
 | Etapa | Contenido | Estado |
 |---|---|---|
-| T3-T4 | APIs base, red privada, Private Service Access y cuentas de servicio | Aprovisionado (13 recursos) |
-| T5-T7 | Cloud SQL, bucket de documentos, contenedores de secretos, Artifact Registry, Workload Identity Federation e IAM asociado | Código listo, **sin aprovisionar** |
+| T3-T7 | Red, Cloud SQL, bucket, secretos, Artifact Registry, WIF e IAM | Aprovisionado (39 recursos, incluida la API de Cloud Run y `federala-prod-pg-bootstrap`) |
+| T8-T9 | API, Job de migraciones, Job de vencimientos, Scheduler e IAM | Código listo. Sin imágenes: el próximo `apply` no crea esos servicios |
 
-**No crea** Cloud Run, Jobs, Scheduler, Firebase ni Vertex AI (etapas T8-T12). Tampoco crea usuarios de PostgreSQL, contraseñas ni versiones de secretos.
+**No crea** Firebase ni Vertex AI. Los usuarios de PostgreSQL y las versiones de secretos siguen fuera de Terraform. Vertex permanece deshabilitado: no se habilita `aiplatform` ni se otorgan permisos de predicción.
 
 ## Separación de responsabilidades
 
@@ -34,17 +34,21 @@ Los dos stacks tienen estados y bloqueos separados en el mismo bucket. Los prefi
 
 | Archivo | Recurso | Nombre | Cantidad |
 |---|---|---|---|
-| `apis.tf` | `google_project_service.apis` | Ver [APIs](#apis) | 10 |
+| `apis.tf` | `google_project_service.apis` | Ver [APIs](#apis) | 11 ya aplicadas |
 | `network.tf` | VPC, subred, rango PSA y conexión PSA | `federala-prod-vpc`, `federala-prod-subnet`, `federala-prod-psa-range` | 4 |
-| `iam.tf` | Cuentas de servicio | `federala-prod-*` | 5 |
+| `iam.tf` | Cuentas de servicio | `federala-prod-*` | 6 |
 | `iam.tf` | Rol personalizado y su vínculo | `federalaUrlSigner` | 2 |
 | `database.tf` | Instancia y base de datos | `federala-prod-db`, `federala_production` | 2 |
 | `storage.tf` | Bucket y su vínculo IAM | `federala-prod-files-915515912600` | 2 |
 | `secrets.tf` | Contenedores y vínculos IAM | `database-url-app`, `database-url-migrate`, `jwt-secret` | 3 + 4 |
 | `registry.tf` | Repositorio y su vínculo IAM | `federala-backend` | 2 |
 | `wif.tf` | Pool, provider y vínculo | `github-actions`, `federala-production` | 3 |
+| `run.tf` | `serviceAccountUser` del deployer y `serviceAccountTokenCreator` del agente de Scheduler | Cuentas web, migrate, expirations y scheduler | 4, en el próximo `apply` |
+| `apis.tf` | `cloudscheduler.googleapis.com` | Scheduler | 1, en el próximo `apply` |
+| `run.tf` | Job de migraciones y su `run.developer` | `federala-prod-migrate` | 0 hasta el digest `migrate` |
+| `run.tf` | API, Job de vencimientos, Scheduler pausado e IAM de esos recursos | `federala-prod-api`, `federala-prod-expirations`, `federala-prod-expirations-daily` | 0 hasta el digest `api` y el origen |
 
-Total: **37 recursos**. Los 13 de T3-T4 no cambian. El primer plan de T5-T7 debe proponer **24 a crear, 0 a modificar y 0 a destruir**.
+El estado actual tiene **39 recursos**. El próximo `apply`, con los digests vacíos, debe proponer **5 a crear** (la API de Scheduler y 4 vínculos IAM) y ninguno a modificar ni destruir.
 
 ## APIs
 
@@ -60,10 +64,12 @@ Total: **37 recursos**. Los 13 de T3-T4 no cambian. El primer plan de T5-T7 debe
 | `artifactregistry.googleapis.com` | T7 | Repositorio de imágenes. |
 | `iamcredentials.googleapis.com` | T5/T7 | `signBlob` para las URLs firmadas del backend, y suplantación del deployer desde WIF. |
 | `sts.googleapis.com` | T7 | Intercambio del token OIDC de GitHub en WIF. |
+| `run.googleapis.com` | Inicialización de PostgreSQL | Job temporal de bootstrap y, en T8, la API y los Jobs. |
+| `cloudscheduler.googleapis.com` | T8-T9 | Scheduler del Job de vencimientos. |
 
 Todas con `disable_on_destroy = false`: quitarlas del código no las deshabilita. Si una API ya estaba habilitada, el `apply` la verifica y la incorpora al estado sin `import`. La Service Usage API es un requisito previo que este stack no administra.
 
-No se habilitan `run`, `cloudscheduler`, `firebase*` ni `aiplatform`: corresponden a etapas posteriores o están fuera del alcance.
+No se habilitan `firebase*` ni `aiplatform`. Vertex queda fuera de este stack.
 
 ## Cloud SQL
 
@@ -87,8 +93,8 @@ Argentina usa UTC-3 todo el año. Las horas de los backups y del mantenimiento s
 
 - **db-g1-small no tiene SLA.** Google indica que los tiers de núcleo compartido no están cubiertos por el SLA de Cloud SQL y no los recomienda para producción. Es un riesgo aceptado por costo. Si la carga o la disponibilidad lo exigen, el cambio a un tier dedicado se hace por Terraform, con reinicio.
 - **Edición explícita.** En PostgreSQL 16 o superior la API asume Enterprise Plus, que no admite tiers compartidos.
-- **`max_connections` hay que verificarlo.** Cloud SQL lo calcula según la memoria; para ~1,7 GB la tabla oficial indica 50, pero no nombra el tier. Se verifica después del aprovisionamiento.
-- **Pool previsto:** 5 conexiones de Prisma por instancia del backend (`connection_limit=5` en `database-url-app`), más las del Job de vencimientos, las de migraciones y un margen administrativo. El número máximo de instancias de Cloud Run (T8) debe respetar ese presupuesto.
+- **`max_connections` efectivo: 50.** El máximo de la API queda en 2 instancias, con pool de 5: 10 conexiones de la API, más el Job de vencimientos, dentro del límite de 30 de `federala_app`.
+- **Pool de la aplicación:** 5 conexiones de Prisma por instancia (`connection_limit=5` en `database-url-app`, versión 1).
 - **PITR y backups no son alta disponibilidad.** Permiten recuperar datos creando una instancia nueva, pero una falla de la zona deja el servicio caído hasta restaurar. La alta disponibilidad (`REGIONAL`) agrega una instancia en espera, con su costo, y no está contratada.
 - **El disco no se reduce.** Cloud SQL no achica el disco, ni de forma automática ni manual. Con crecimiento automático, el tamaño real puede superar los 20 GB; por eso `disk_size` está en `ignore_changes`. El límite de 40 GB acota el gasto.
 - **Logs de transacciones:** se guardan en la ubicación de la instancia. Hay que observar el uso de disco durante las primeras semanas.
@@ -103,7 +109,7 @@ Los scripts y el procedimiento están en [`infra/postgres`](../../../postgres/RE
 - **`verify-pre-prisma.sql` y `verify-post-prisma.sql`:** comprueban privilegios, TLS y `max_connections` antes y después de las migraciones.
 - **Cloud Run Job temporal:** usa Direct VPC egress en `federala-prod-subnet` y `verify-ca` contra la IP privada. Se elimina al terminar, junto con la credencial administrativa temporal.
 
-La instancia no tiene IP pública, así que ningún paso puede hacerse desde una computadora sin pasar por la VPC. El procedimiento requiere agregar a este stack la API de Cloud Run y la cuenta `federala-prod-pg-bootstrap`: es una propuesta todavía no aplicada, descrita en ese README.
+La inicialización de roles terminó correctamente: `federala_app` y `federala_migrate` existen, autenticaron con TLS y quedaron con límites de 30 y 3 conexiones. La verificación posterior a Prisma (`verify-post`) sigue pendiente. El Job administrativo temporal sigue existiendo fuera de Terraform hasta esa verificación y su limpieza, descripta en ese README.
 
 ## Cloud Storage
 
@@ -129,8 +135,8 @@ La instancia no tiene IP pública, así que ningún paso puede hacerse desde una
 
 - Replicación `user_managed` en `southamerica-east1`. No puede cambiarse después de crear el secreto.
 - `deletion_protection = true`: Terraform rechaza borrarlos.
-- **Solo se crean los contenedores.** Un procedimiento independiente cargará cada versión por entrada estándar, por ejemplo `gcloud secrets versions add <secreto> --data-file=-`, sin archivos ni historial de la terminal. Cloud Run fijará versiones concretas, no `latest`.
-- **`DIRECT_URL`:** el Job de migraciones necesita `DATABASE_URL` y `DIRECT_URL` (`prisma migrate deploy` valida las dos). Las dos apuntan a la misma base con el mismo rol, así que se exponen desde el mismo secreto. No se crea un cuarto secreto. Si en T8 Cloud Run no admitiera el mismo secreto en dos variables, se evaluará entonces.
+- **Versión 1 ya cargada** en `database-url-app`, `database-url-migrate` y `jwt-secret`. Cloud Run fija esa versión, no `latest`.
+- **`DIRECT_URL`:** el Job de migraciones toma `DATABASE_URL` y `DIRECT_URL` de `database-url-migrate:1`. Cloud Run admite el mismo secreto en las dos variables. No hay un cuarto secreto.
 - El deployer **no** tiene acceso a los secretos: Cloud Run los resuelve con la identidad de cada servicio o Job.
 
 ## Artifact Registry
@@ -176,15 +182,38 @@ Diferencia con staging: allí solo `publish` declara el environment. En producci
 | `federala-prod-expirations` | `database-url-app` | `roles/secretmanager.secretAccessor` | `DATABASE_URL` del Job de vencimientos |
 | `federala-prod-migrate` | `database-url-migrate` | `roles/secretmanager.secretAccessor` | `DATABASE_URL` y `DIRECT_URL` de las migraciones |
 | `federala-prod-deployer` | Repositorio `federala-backend` | `roles/artifactregistry.writer` | Publicar `api` y `migrate`, listar tags |
+| `federala-prod-deployer` | Cuentas web, migrate y expirations | `roles/iam.serviceAccountUser` | Publicar revisiones con esas identidades |
+| `federala-prod-deployer` | Servicio `federala-prod-api` | `roles/run.developer` y `roles/run.invoker` | Actualizar la imagen y hacer el smoke. Solo cuando el servicio existe |
+| `federala-prod-deployer` | Jobs `federala-prod-migrate` y `federala-prod-expirations` | `roles/run.developer` | Actualizar la imagen y, en migrate, ejecutar el Job. Solo cuando cada Job existe |
+| `federala-prod-scheduler` | Job `federala-prod-expirations` | `roles/run.invoker` | Disparar ese Job y ningún otro |
+| Agente `service-915515912600@gcp-sa-cloudscheduler` | Cuenta `federala-prod-scheduler` | `roles/iam.serviceAccountTokenCreator` | Firmar el token con el que Scheduler llama al Job |
 | Repositorio de GitHub (`principalSet`) | Cuenta `federala-prod-deployer` | `roles/iam.workloadIdentityUser` | CD sin claves, solo en el contexto de la condición |
 
 - Todos los vínculos son aditivos (`*_iam_member`): no reemplazan permisos existentes. No hay roles a nivel de proyecto, ni Owner, Editor o roles administrativos.
-- `federala-prod-scheduler` no tiene roles todavía.
-- Quedan para T8-T12, cuando existan los recursos:
-  - `run.developer` y `run.invoker` del deployer;
-  - `iam.serviceAccountUser` del deployer sobre web, migrate y expirations;
-  - `run.invoker` del scheduler sobre el Job de vencimientos;
-  - lo que requiera Firebase Hosting.
+- Firebase Hosting sigue para T12.
+
+## Cloud Run, Jobs y Scheduler
+
+Los tres digests viven en `locals.tf` (`migrate_image`, `api_image`, `frontend_origin`). Vacío significa que el recurso no está en el plan. No hay imagen de relleno.
+
+| Recurso | Cuando se crea | Configuración |
+|---|---|---|
+| `federala-prod-migrate` | `migrate_image` es un digest `migrate@sha256` | 1 vCPU, 1 GiB, 1 tarea, 0 reintentos, 900 s, Direct VPC egress `private-ranges-only`, identidad `federala-prod-migrate`. Sin comando: usa el CMD de la imagen (`prisma migrate deploy`). `DATABASE_URL` y `DIRECT_URL` desde `database-url-migrate:1` |
+| `federala-prod-api` | `api_image` es un digest `api@sha256` y `frontend_origin` es un origen `https` sin ruta | Gen2, 1 vCPU, 1 GiB, mínimo 0, máximo 2, concurrencia 10, timeout 60 s, startup CPU boost, CPU solo durante el request, identidad `federala-prod-web`, mismo egress. Ingress público. Invoker IAM deshabilitado, como staging: la aplicación autentica con JWT. `DATABASE_URL` desde `database-url-app:1`, `JWT_SECRET` desde `jwt-secret:1`, `STORAGE_PROVIDER=gcs`, `GCS_BUCKET` del bucket de documentos, `NODE_ENV=production`, `GOOGLE_CLOUD_PROJECT` |
+| `federala-prod-expirations` | Junto con la API | 1 vCPU, 512 MiB, 1 tarea, 0 reintentos, 600 s, mismo egress, identidad `federala-prod-expirations`, la misma imagen `api`, comando `node dist/jobs/runExpirations.js`, `DATABASE_URL` desde `database-url-app:1` |
+| `federala-prod-expirations-daily` | Junto con la API | `0 9 * * *`, `America/Argentina/Buenos_Aires`, **pausado**. `retry_count = 0`. Activarlo es cambiar `paused` a `false` en `run.tf` y aplicar |
+
+Terraform crea cada recurso con el digest escrito en `locals.tf` y después ignora la imagen. En la API también ignora el tráfico. GitHub Actions puede publicar digests nuevos sin que el próximo `apply` los revierta, siempre que el workflow solo actualice la imagen y el tráfico, como hace el CD de staging (`--update-env-vars`, sin reemplazar variables ni secretos). Borrar el digest de `locals.tf` no destruye el recurso: `prevent_destroy` y `deletion_protection` lo impiden.
+
+### Orden
+
+1. `apply` con los tres valores vacíos: habilita Scheduler y los cuatro vínculos IAM que no dependen de una imagen.
+2. Escribir solo `migrate_image`, aplicar y ejecutar el Job. Recién ahí corre Prisma.
+3. `verify-post` con el Job administrativo temporal, que sigue fuera de Terraform.
+4. Escribir `api_image` y `frontend_origin`, y aplicar. Eso crea la API, el Job de vencimientos y el Scheduler pausado.
+5. El CD futuro actualiza imágenes. Este stack no se modifica para cada deploy. Los workflows todavía no forman parte de esta entrega.
+
+Sin `frontend_origin` la API no se crea: en `production` el proceso exige `FRONTEND_URL` y el origen del frontend productivo todavía no está definido.
 
 ## Dependencias entre recursos
 
@@ -200,31 +229,17 @@ Diferencia con staging: allí solo `publish` declara el environment. En producci
 | Provider de WIF | Pool | Referencia |
 | Vínculo de WIF | Pool, cuenta del deployer | Referencias |
 
-## Procedimiento previsto
+## Procedimiento del próximo apply
 
-> Esta entrega solo incluye el código de T5-T7. Ninguno de estos comandos se ejecutó.
+T3-T7 ya están aplicados. Con `migrate_image`, `api_image` y `frontend_origin` vacíos:
 
 ```bash
 cd infra/terraform/environments/prod
-terraform init
 terraform fmt -check
-terraform validate
 terraform plan -out=prod.tfplan
 ```
 
-Antes de aplicar, revisar el plan:
-
-- Debe proponer **24 recursos a crear, 0 a modificar y 0 a destruir**.
-- Ningún recurso de T3-T4 debe cambiar.
-- No debe haber versiones de secretos, usuarios de Cloud SQL ni vínculos a nivel de proyecto.
-- La instancia debe mostrar `edition = ENTERPRISE`, `ipv4_enabled = false` y `ssl_mode = ENCRYPTED_ONLY`.
-
-```bash
-terraform apply prod.tfplan
-rm prod.tfplan
-```
-
-La creación de Cloud SQL puede tardar varios minutos.
+El plan debe proponer **5 recursos a crear, 0 a modificar y 0 a destruir**: `cloudscheduler.googleapis.com`, tres `roles/iam.serviceAccountUser` y el `serviceAccountTokenCreator` del agente de Scheduler. No debe aparecer ninguna imagen ni un servicio Cloud Run.
 
 **Si el `apply` termina parcialmente.** Los recursos ya creados quedan registrados en el estado y los demás no. Nunca hay que reaplicar el plan guardado. Antes de reintentar:
 
@@ -239,7 +254,7 @@ Un caso conocido es un error de permisos justo después de habilitar una API, po
 ## Requisitos previos
 
 1. Terraform `>= 1.17.0` y ADC aisladas para este proyecto (ver [el README del bootstrap](../../bootstrap/README.md#autenticación-adc-aislada-por-proyecto)).
-2. Permisos de la identidad que ejecuta Terraform, que este stack no otorga: habilitar servicios; administrar redes, Cloud SQL, buckets, secretos, repositorios, roles personalizados, pools de WIF y políticas IAM de esos recursos y de las cuentas de servicio.
+2. Permisos de la identidad que ejecuta Terraform, que este stack no otorga: habilitar servicios; administrar redes, Cloud SQL, buckets, secretos, repositorios, Cloud Run, Cloud Scheduler, roles personalizados, pools de WIF y políticas IAM de esos recursos y de las cuentas de servicio.
 
 ## Costos esperados
 
@@ -255,19 +270,21 @@ Este bloque **agrega costo recurrente desde el aprovisionamiento**, aunque todav
 | Secret Manager | Por versión activa y por accesos |
 | VPC, PSA, WIF, IAM, roles y cuentas de servicio | Sin costo directo |
 
-Antes del `apply`, estimar el total con la calculadora de precios de Google Cloud o con Billing y compararlo con el presupuesto de USD 55 mensuales, que excluye créditos. El tráfico de red, Cloud Run y Scheduler se suman en T8-T12.
+Cloud Run con mínimo 0 no reserva instancias. El Scheduler pausado no dispara el Job. El costo de esas piezas aparece cuando haya tráfico, cuando el Job de migraciones se ejecute o cuando se active el Scheduler.
 
 ## Pendientes antes del Go-Live
 
-- Bootstrap SQL de los roles de PostgreSQL desde la VPC y carga de los secretos.
-- Verificar `max_connections` y dimensionar el máximo de instancias de Cloud Run con 5 conexiones por instancia.
+- Verificación posterior a Prisma (`verify-post`) y limpieza del Job administrativo temporal.
+- Primer digest `migrate`, ejecución de Prisma y, después, digest `api` más el origen `frontend_origin`.
 - Definir el origen del frontend productivo y agregar CORS al bucket.
 - Crear `production-cd.yml` y el environment `production` compatibles con la condición de WIF (T12).
-- Permisos de Cloud Run, Scheduler y Firebase (T8-T12).
+- Firebase Hosting (T12).
+- Activar el Scheduler (`paused = false`) solo cuando se autorice.
 - Política de retención de imágenes, compatible con el rollback y los tags inmutables.
 - Probar una restauración de backup y un PITR en una instancia temporal.
 - Procedimiento del primer administrador de la aplicación.
 - Aceptación formal del riesgo de `db-g1-small` sin SLA.
+- `LOGIN_CLIENT_IP_MODE` queda en el default del código (`legacy`), el mismo de staging. La limitación conocida de la cuota de login por instancia sigue abierta.
 
 ## Riesgos y limitaciones
 

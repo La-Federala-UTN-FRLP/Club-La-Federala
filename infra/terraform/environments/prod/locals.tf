@@ -10,6 +10,7 @@ locals {
   services = toset([
     "artifactregistry.googleapis.com",
     "cloudresourcemanager.googleapis.com",
+    "cloudscheduler.googleapis.com",
     "compute.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
@@ -49,6 +50,18 @@ locals {
     event_name          = "workflow_dispatch"
     environment         = "production"
   }
+
+  # Número del proyecto cclf-produccion. Lo usa el agente de Cloud Scheduler.
+  project_number = "915515912600"
+
+  # Digests iniciales. Vacío: el recurso no se crea y no se despliega ninguna imagen.
+  # El primer digest real se escribe aquí y se commitea. Terraform ignora la imagen
+  # después de crearla: GitHub Actions actualiza los digests sin pelearse con este stack.
+  migrate_image = ""
+  api_image     = ""
+  # Origen CORS de la API. Vacío hasta que exista el frontend productivo.
+  # NODE_ENV=production no arranca sin FRONTEND_URL, y no se inventa un origen.
+  frontend_origin = ""
 
   # Una identidad por proceso. Los permisos se otorgan sobre cada recurso cuando
   # existe; la matriz completa está en README.md.
