@@ -6,9 +6,8 @@ services:
       dockerfile: Dockerfile
     container_name: grupo01_frontend
     environment:
-      VITE_API_BASE_URL: http://localhost:3000/api
-      VITE_API_FORCE_ABSOLUTE: "true"
-      VITE_AUTH_TOKEN_KEY: lf_token
+      # El navegador llama a /api en http://localhost:5173 y Vite lo reenvía por la red interna.
+      API_PROXY_TARGET: "http://backend:${PORT:-3000}"
     ports:
       - "5173:5173"
     depends_on:
@@ -31,8 +30,8 @@ services:
       NODE_ENV: ${NODE_ENV}
       PORT: "${PORT}"
       # Usar 'db' como hostname para conectar
-      JWT_SECRET: ${JWT_SECRET}
-      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN}
+      # Entorno local por HTTP. El servidor no arranca con esta opción si NODE_ENV es production.
+      SESSION_COOKIE_INSECURE_LOCAL: "true"
       FRONTEND_URL: http://localhost:5173
       DATABASE_URL: ${DATABASE_URL}
       DIRECT_URL: ${DIRECT_URL}

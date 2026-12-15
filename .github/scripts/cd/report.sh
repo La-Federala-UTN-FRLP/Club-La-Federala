@@ -48,6 +48,9 @@ if [ "$MODE" = deploy ] && [ -n "$prev_rev" ]; then
   [ "$(r migrate)" != skipped ] && summary "gcloud run jobs update $MIGRATE_JOB --region=$REGION --image=$prev_migrate   # solo la imagen; no ejecutar"
   [ "$(r deploy-hosting)" != skipped ] && summary "npx firebase-tools@\$FIREBASE_TOOLS_VERSION hosting:clone $HOSTING_SITE:@${prev_hosting##*/} $HOSTING_SITE:live --project $PROJECT_ID"
   summary '```'
+  # Rollback a una versión sin sesiones persistidas: docs/architecture/identidad-y-acceso.md
+  summary "**Si la versión anterior es previa a D4.2 (JWT):** API y Hosting solo funcionan si se revierten juntos, y no hay que volver si ya se restableció alguna contraseña: esa versión no reconoce Argon2id. En ese caso, corregir hacia adelante."
+  summary ""
   summary "Si \`migrate\` aplicó migraciones, volver a la revisión anterior solo es seguro si esas migraciones son compatibles con ella (ver docs/cloud/g5/despliegue-continuo.md)."
 fi
 
@@ -57,6 +60,6 @@ if [ "$(r deploy-api)" = success ]; then
   summary '```text'
   summary "resource.type=\"cloud_run_revision\" AND resource.labels.revision_name=\"$(o deploy-api new-revision)\" AND jsonPayload.requestId:*"
   summary '```'
-  summary "Confirmar: JSON con severity, requestId igual a X-Request-Id, campo trace del log de la app igual al del log de requests y escaneo de JWT/Bearer/password sin coincidencias. El deployer no tiene lectura de logs."
+  summary "Confirmar: JSON con severity, requestId igual a X-Request-Id, campo trace del log de la app igual al del log de requests y escaneo de __session/Bearer/password sin coincidencias. El deployer no tiene lectura de logs."
 fi
 log "resumen escrito"

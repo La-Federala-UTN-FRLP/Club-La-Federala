@@ -38,7 +38,6 @@ env:
   EXPIRATIONS_JOB: federala-staging-expirations
   HOSTING_SITE: la-federala-staging-utn
   HOSTING_URL: https://la-federala-staging-utn.web.app
-  API_BASE_URL: https://federala-staging-api-28822223940.southamerica-east1.run.app/api
   GCLOUD_VERSION: 582.0.0
   FIREBASE_TOOLS_VERSION: 15.37.0
   TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
@@ -140,7 +139,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-  # --- Build final de Hosting con la API real de staging (sin credenciales cloud) ---
+  # --- Build final de Hosting (sin credenciales cloud) ---
   build-web:
     name: Build de Hosting (staging)
     needs: frontend-ci
@@ -159,18 +158,16 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      # El guard de config/hosting.js valida la URL y los flags antes de compilar.
+      # El guard de config/hosting.js valida los flags antes de compilar. La API es /api, en el mismo origen.
       - name: npm run build:hosting
         env:
-          VITE_API_BASE_URL: ${{ env.API_BASE_URL }}
           VITE_REPORTES_MOCK: 'false'
           VITE_AUTH_USE_MOCK: 'false'
           VITE_RBAC_DISABLE_UI: 'false'
         run: npm run build:hosting
-      - name: Bundle con la API de staging y SHA256SUMS
+      - name: Bundle sin URL de backend y SHA256SUMS
         run: |
-          grep -rqF "$API_BASE_URL" dist/assets
-          if grep -rqE 'api\.example\.invalid|localhost:3000' dist; then echo "::error::el bundle contiene una API de prueba o local"; exit 1; fi
+          if grep -rqE 'run\.app|localhost:3000' dist; then echo "::error::el bundle contiene la URL de un backend"; exit 1; fi
           test -f dist/index.html
           find dist -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
           mkdir -p "$RUNNER_TEMP/hosting" && cp -R dist SHA256SUMS "$RUNNER_TEMP/hosting/"
