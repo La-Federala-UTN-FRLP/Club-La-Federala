@@ -13,7 +13,10 @@ jest.mock('@supabase/supabase-js', () => ({
 jest.mock('../../../src/config/prisma', () => ({
     __esModule: true,
     default: {
-        archivos: { findUnique: jest.fn(), delete: jest.fn() },
+        archivos: { delete: jest.fn() },
+        $queryRaw: jest.fn(),
+        $executeRaw: jest.fn(),
+        $transaction: jest.fn(),
     },
 }));
 
@@ -27,7 +30,7 @@ import { purgeFileById } from '../../../src/services/file.service';
 import { resetObjectStorageForTests } from '../../../src/storage';
 import { useTestWebEnv } from '../../support/http';
 
-const prisma = prismaReal as unknown as { archivos: { findUnique: jest.Mock; delete: jest.Mock } };
+const prisma = jest.mocked(prismaReal);
 
 useTestWebEnv();
 
@@ -35,6 +38,8 @@ let consoleWarn: jest.SpyInstance;
 beforeEach(() => {
     jest.clearAllMocks();
     resetObjectStorageForTests();
+    prisma.$transaction.mockImplementation((fn: any) => fn(prisma));
+    prisma.$queryRaw.mockResolvedValue([{ estadoOperativo: 'ELIMINADO', linkArchivo: 'venta-1/boleto.pdf' }]);
     consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 afterEach(() => consoleWarn.mockRestore());
@@ -84,8 +89,6 @@ describe('purgeFileById — error de Supabase al borrar el objeto', () => {
     test('se loguea saneado, sin el objeto crudo ni el token, y la metadata se conserva', async () => {
         const storageError = Object.assign(new Error(`Unauthorized: invalid token ${JWT} for venta-1/boleto.pdf`), { name: 'StorageApiError' });
         stubSupabaseRemove(storageError);
-        prisma.archivos.findUnique.mockResolvedValue({ id: 7, linkArchivo: 'venta-1/boleto.pdf' });
-        prisma.archivos.delete.mockResolvedValue({ id: 7 });
 
         await expect(purgeFileById(7)).rejects.toMatchObject({
             name: 'StorageOperationError',
@@ -103,8 +106,6 @@ describe('purgeFileById — error de Supabase al borrar el objeto', () => {
 
     test('un objeto que ya no existe permite borrar la metadata', async () => {
         stubSupabaseRemove({ message: 'Object not found', statusCode: 404 });
-        prisma.archivos.findUnique.mockResolvedValue({ id: 7, linkArchivo: 'venta-1/boleto.pdf' });
-        prisma.archivos.delete.mockResolvedValue({ id: 7 });
 
         await expect(purgeFileById(7)).resolves.toBeUndefined();
 

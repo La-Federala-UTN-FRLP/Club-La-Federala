@@ -22,6 +22,10 @@ import { restoreFileById, saveFileMetadata } from '../../src/services/file.servi
 import { MENSAJE_PLAN_REEMPLAZO_DESACTUALIZADO } from '../../src/services/pagoPlanReemplazo.service';
 import { crearLote, crearPersona, esperarBloqueados, prisma, resetDb, resultado, retenerLock } from './support/db';
 
+jest.mock('../../src/storage', () => ({
+    getObjectStorage: () => ({ hasObject: async () => true }),
+}));
+
 const D = (v: Prisma.Decimal.Value) => new Prisma.Decimal(v);
 const DIA = 24 * 60 * 60 * 1000;
 const MES = 30 * DIA;
@@ -288,6 +292,18 @@ describe('corrección de monto y documentos contractuales', () => {
         expect(restaurado.ok).toBe(true);
         expect(correccion).toMatchObject(rechazo(409, MENSAJE_CORRECCION_MONTO_CON_DOCUMENTO));
         expect(await estado(ventaId)).toMatchObject(SIN_CORRECCION);
+    });
+
+    test('la corrección que toma primero la venta confirma antes de restaurar la escritura', async () => {
+        const { ventaId, planId } = await ventaConPlan();
+        const doc = await registrarDocumento(ventaId, await loteDe(ventaId), 'ESCRITURA')();
+        await prisma.archivos.update({ where: { id: doc.id }, data: { estadoOperativo: 'ELIMINADO', fechaBaja: new Date() } });
+
+        const [correccion, restaurado] = await enOrden(ventaId, corregir(ventaId, planId), () => restoreFileById(doc.id));
+
+        expect(correccion.ok).toBe(true);
+        expect(restaurado).toMatchObject({ ok: true, value: { estadoOperativo: 'OPERATIVO', fechaBaja: null } });
+        expect(await estado(ventaId)).toMatchObject(UNA_CORRECCION);
     });
 
     test('documento que llega durante una corrección ya validada: queda registrado después de que la corrección confirma', async () => {

@@ -63,12 +63,12 @@ function sendFileClientError(res: Response, status: number, message: string) {
  * Cualquier otro error es inesperado: 500 con un mensaje público fijo, sin el objeto error, stack,
  * mensaje interno ni metadata de Prisma/Supabase (el detalle queda solo en el log del servidor).
  */
-function sendFileError(res: Response, error: unknown, publicMessage: string) {
+function sendFileError(res: Response, error: unknown, publicMessage: string, logErrorDetail = true) {
     const statusCode = (error as { statusCode?: unknown } | null)?.statusCode;
     if (typeof statusCode === "number" && statusCode >= 400 && statusCode < 500) {
         return sendFileClientError(res, statusCode, (error as Error).message || publicMessage);
     }
-    writeLog({ severity: 'ERROR', message: `[files] ${publicMessage}`, ...requestLogFields(res), error: safeErrorForLog(error) });
+    writeLog({ severity: 'ERROR', message: `[files] ${publicMessage}`, ...requestLogFields(res), ...(logErrorDetail && { error: safeErrorForLog(error) }) });
     return res.status(500).json({ success: false, code: 'INTERNAL_ERROR', message: publicMessage });
 }
 
@@ -184,17 +184,10 @@ export const getAllFilesByVentaController = async (req: Request, res: Response) 
 
 export const sustituirArchivoController = async (req: Request, res: Response) => {
     const { id } = validatedParams(req, fileIdParamsSchema);
-    const file = req.file as Express.Multer.File;
-    try {
-        validateUploadFile(file);
-    } catch (err: any) {
-        return sendFileClientError(res, err.statusCode ?? 400, err.message);
-    }
     try {
         const newFile = await FileService.sustituirArchivo(
             id,
-            file.buffer,
-            file.originalname,
+            req.file,
             req.user?.email || null,
             req.user?.email || undefined,
             req.user
@@ -208,6 +201,7 @@ export const sustituirArchivoController = async (req: Request, res: Response) =>
 // Signed URL obligatoria: obtiene objectPath del registro por ID, nunca del body
 export const generateSignedUrlController = async (req: Request, res: Response) => {
     const { id: fileId } = validatedParams(req, fileIdParamsSchema);
+    res.set('Cache-Control', 'no-store');
 
     try {
         const file = await FileService.getOperativeFileRaw(fileId);
@@ -218,12 +212,10 @@ export const generateSignedUrlController = async (req: Request, res: Response) =
             return sendFileClientError(res, 404, "Archivo no encontrado o eliminado");
         }
 
-        const expiresIn = 3600;
-        const signedUrl = await FileService.generateSignedUrl(file.linkArchivo, expiresIn);
-        const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
-        res.status(200).json({ signedUrl, signedURL: signedUrl, expiresAt });
+        res.status(200).json(await FileService.generateSignedUrl(file));
     } catch (error) {
-        sendFileError(res, error, "Error al generar URL firmada");
+        // Los errores de firma del proveedor pueden contener la URL completa.
+        sendFileError(res, error, "Error al generar URL firmada", false);
     }
 };
 

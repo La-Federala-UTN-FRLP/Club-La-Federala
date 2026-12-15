@@ -13,7 +13,7 @@ import {
 } from '../validations/filemeta.validation';
 import * as fileController from '../controllers/file.controller';
 
-const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20 MB (Etapa 5.4.3)
+import { MAX_FILE_SIZE } from "../utils/file.upload.validation";
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_FILE_SIZE },

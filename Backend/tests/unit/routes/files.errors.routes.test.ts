@@ -12,6 +12,8 @@ jest.mock('../../../src/config/prisma', () => ({
         archivos: { findUnique: jest.fn(), update: jest.fn(), create: jest.fn() },
         venta: { findUnique: jest.fn() },
         $transaction: jest.fn(),
+        $queryRaw: jest.fn(),
+        $executeRaw: jest.fn(),
     },
 }));
 
@@ -28,6 +30,7 @@ useTestWebEnv();
 beforeEach(() => {
     archivosFindUnique.mockReset();
     archivosUpdate.mockReset();
+    jest.mocked(prisma.$transaction).mockImplementation((fn: any) => fn(prisma));
 });
 
 const ADMIN = authHeader('ADMINISTRADOR');
@@ -90,7 +93,8 @@ describe('POST /api/files/:id/restore', () => {
     });
 
     test('archivo que no está eliminado conserva su 400', async () => {
-        archivosFindUnique.mockResolvedValue({ id: 7, estadoOperativo: 'OPERATIVO' });
+        archivosFindUnique.mockResolvedValue({ tipo: 'PLANO', ventaId: null });
+        jest.mocked(prisma.$queryRaw).mockResolvedValue([{ estadoOperativo: 'OPERATIVO' }]);
         const res = await request(app).post('/api/files/7/restore').set(ADMIN);
         expect(res.status).toBe(400);
         expect(res.body.message).toBe('Solo se pueden restaurar archivos eliminados');

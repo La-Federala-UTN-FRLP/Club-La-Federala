@@ -325,3 +325,57 @@ describe('INMOBILIARIA conserva ownership por venta', () => {
         expect((await request(app).get(`/api/files/venta/${VENTA}`).set(INMO)).status).toBe(404);
     });
 });
+
+describe('emisión por tipo documental', () => {
+    test.each([
+        ['BOLETO', 300], ['ESCRITURA', 300], ['OTRO', 300], ['PLANO', 900], ['IMAGEN', 900],
+    ] as const)('%s emite por %i segundos sin tomar datos del cliente', async (tipo, ttl) => {
+        const res = await request(app).post(`/api/files/${ID[tipo]}/url`).set(ADMIN)
+            .send({ tipo: 'IMAGEN', expiresIn: 3600, path: 'ignorado' });
+        expect(res.status).toBe(200);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(res.body).toEqual({
+            signedUrl: 'https://storage.example/firmada',
+            signedURL: 'https://storage.example/firmada',
+            expiresAt: expect.any(String),
+        });
+        expect(mockStorage.createSignedUrl).toHaveBeenCalledWith(path(tipo), ttl, { download: false });
+    });
+
+    test('un documento eliminado y uno inexistente responden igual sin firmar', async () => {
+        FILAS.set(ID.PLANO, fila('PLANO', { estadoOperativo: 'ELIMINADO' }));
+        const eliminado = await request(app).post(`/api/files/${ID.PLANO}/url`).set(ADMIN);
+        const ausente = await request(app).post('/api/files/999/url').set(ADMIN);
+        expect(eliminado.status).toBe(404);
+        expect(ausente.status).toBe(404);
+        expect(eliminado.body).toEqual(ausente.body);
+        expect(mockStorage.createSignedUrl).not.toHaveBeenCalled();
+    });
+
+    test('un error del proveedor no registra el enlace firmado ni su query', async () => {
+        const secret = 'https://storage.example/signed-object?opaque=synthetic-test-marker';
+        mockStorage.createSignedUrl.mockResolvedValue({ error: new Error(secret), data: null });
+        const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            const res = await request(app).post(`/api/files/${ID.PLANO}/url`).set(ADMIN);
+            expect(res.status).toBe(500);
+            expect(JSON.stringify(res.body)).not.toContain('signed-object');
+            expect(log).toHaveBeenCalled();
+            expect(JSON.stringify(log.mock.calls)).not.toContain('signed-object');
+            expect(JSON.stringify(log.mock.calls)).not.toContain('synthetic-test-marker');
+        } finally {
+            log.mockRestore();
+        }
+    });
+});
+
+test('la sustitución con archivo inválido tampoco revela la existencia al técnico', async () => {
+    const req = (id: number) => request(app).post(`/api/files/${id}/sustituir`).set(TECNICO)
+        .attach('file', Buffer.from('texto sintético'), { filename: 'a.pdf', contentType: 'application/pdf' });
+    const protegido = await req(ID.BOLETO);
+    const ausente = await req(999);
+    expect(protegido.status).toBe(404);
+    expect(ausente.status).toBe(404);
+    expect(protegido.body).toEqual(ausente.body);
+    expect(mockStorage.upload).not.toHaveBeenCalled();
+});

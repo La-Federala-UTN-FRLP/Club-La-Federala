@@ -11,6 +11,8 @@ jest.mock('../../../src/config/prisma', () => {
             delete: jest.fn(),
         },
     };
+    db.$queryRaw = jest.fn();
+    db.$executeRaw = jest.fn();
     db.$transaction = jest.fn((fn: (tx: unknown) => unknown) => fn(db));
     return { __esModule: true, default: db };
 });
@@ -85,7 +87,9 @@ describe('compensateUploadedObject', () => {
 
 describe('sustituirArchivo', () => {
     const sustituir = () =>
-        FileService.sustituirArchivo(7, Buffer.from('%PDF'), 'nuevo.pdf', 'admin@example.com', 'admin@example.com', admin);
+        FileService.sustituirArchivo(7, {
+            buffer: Buffer.from('%PDF-1.4'), mimetype: 'application/pdf', originalname: 'nuevo.pdf', size: 8,
+        }, 'admin@example.com', 'admin@example.com', admin);
 
     test('si la transacción falla, compensa solo el objeto nuevo', async () => {
         db.archivos.findUnique.mockResolvedValue(plano);
@@ -138,7 +142,7 @@ describe('sustituirArchivo', () => {
 
 describe('purgeFileById', () => {
     beforeEach(() => {
-        db.archivos.findUnique.mockResolvedValue({ id: 7, linkArchivo: 'lote-3/PLANO/a.pdf' });
+        db.$queryRaw.mockResolvedValue([{ estadoOperativo: 'ELIMINADO', linkArchivo: 'lote-3/PLANO/a.pdf' }]);
         db.archivos.delete.mockResolvedValue({ id: 7 });
     });
 
@@ -174,8 +178,17 @@ describe('purgeFileById', () => {
 
 describe('generateSignedUrl', () => {
     test('pide la URL de lectura al proveedor configurado, sin armarla desde el cliente', async () => {
-        const url = await FileService.generateSignedUrl('lote-3/PLANO/a.pdf', 3600);
-        expect(url).toBe('https://storage.example/firmada');
-        expect(storage.getSignedReadUrl).toHaveBeenCalledWith('lote-3/PLANO/a.pdf', 3600);
+        const now = jest.spyOn(Date, 'now').mockReturnValueOnce(1_000_123).mockReturnValueOnce(1_007_891);
+        try {
+            const url = await FileService.generateSignedUrl({ linkArchivo: 'lote-3/PLANO/a.pdf', tipo: 'PLANO' });
+            expect(url).toEqual({
+                signedUrl: 'https://storage.example/firmada',
+                signedURL: 'https://storage.example/firmada',
+                expiresAt: new Date(1_900_000).toISOString(),
+            });
+            expect(storage.getSignedReadUrl).toHaveBeenCalledWith('lote-3/PLANO/a.pdf', 900);
+        } finally {
+            now.mockRestore();
+        }
     });
 });

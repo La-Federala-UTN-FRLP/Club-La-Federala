@@ -22,6 +22,9 @@ jest.mock('../../../src/config/prisma', () => ({
         archivos: { findUnique: jest.fn(), create: jest.fn(), delete: jest.fn() },
         venta: { findUnique: jest.fn() },
         lote: { findUnique: jest.fn() },
+        $transaction: jest.fn(),
+        $queryRaw: jest.fn(),
+        $executeRaw: jest.fn(),
     },
 }));
 
@@ -45,7 +48,7 @@ const fila = {
     id: 7,
     tipo: 'PLANO',
     ventaId: null,
-    estadoOperativo: 'OPERATIVO',
+    estadoOperativo: 'ELIMINADO',
     idLoteAsociado: 3,
     linkArchivo: 'lote-3/PLANO/a.pdf',
 };
@@ -54,6 +57,8 @@ beforeEach(() => {
     resetObjectStorageForTests();
     supabaseUpload.mockReset();
     supabaseRemove.mockReset();
+    jest.mocked(prisma.$transaction).mockImplementation((fn: any) => fn(prisma));
+    jest.mocked(prisma.$queryRaw).mockResolvedValue([fila]);
     db.archivos.findUnique.mockReset().mockResolvedValue(fila);
     db.archivos.delete.mockReset().mockResolvedValue(fila);
     db.archivos.create.mockReset();
@@ -109,6 +114,7 @@ describe('errores del proveedor en HTTP', () => {
         });
 
         const res = await request(app).delete('/api/files/7/purge').set(ADMIN);
+        expect(supabaseRemove).toHaveBeenCalledWith([fila.linkArchivo]);
 
         expect500SinDetalle(res, 'Error al purgar archivo');
         expect(db.archivos.delete).not.toHaveBeenCalled();
@@ -120,6 +126,7 @@ describe('errores del proveedor en HTTP', () => {
         });
 
         const res = await request(app).delete('/api/files/7/purge').set(ADMIN);
+        expect(supabaseRemove).toHaveBeenCalledWith([fila.linkArchivo]);
 
         expect(res.status).toBe(500);
         expect(res.body.message).toBe('Error al purgar archivo');
@@ -133,6 +140,7 @@ describe('errores del proveedor en HTTP', () => {
         });
 
         const res = await request(app).delete('/api/files/7/purge').set(ADMIN);
+        expect(supabaseRemove).toHaveBeenCalledWith([fila.linkArchivo]);
 
         expect(res.status).toBe(204);
         expect(db.archivos.delete).toHaveBeenCalledWith({ where: { id: 7 } });

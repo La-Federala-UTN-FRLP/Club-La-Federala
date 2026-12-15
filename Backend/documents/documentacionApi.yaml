@@ -1207,7 +1207,9 @@ paths:
         `multipart/form-data` con el archivo en el campo `file` (PDF, JPG/JPEG, PNG o WebP; máx. 20 MB).
         BOLETO, ESCRITURA y OTRO requieren `ventaId` de una venta del mismo lote; PLANO e IMAGEN no lo
         admiten. TECNICO solo puede subir PLANO e IMAGEN (403).
-        Un lote inexistente devuelve 404 (`Lote no encontrado`) antes de escribir en storage.
+        La extensión, el MIME declarado y la firma binaria inicial deben coincidir (400 si son
+        incompatibles o el archivo está vacío o truncado para esa comprobación). Un lote inexistente
+        devuelve 404 (`Lote no encontrado`) antes de escribir en storage.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -1322,12 +1324,19 @@ paths:
       tags: [Files]
       operationId: generarUrlFirmada
       summary: Generar URL firmada de descarga
-      description: Solo archivos OPERATIVO que el rol puede ver (404 si no). La URL es temporal; `expiresAt` indica su vencimiento.
+      description: >-
+        Emite una URL solo para archivos OPERATIVO que el rol puede ver (404 si no). La metadata
+        determina su vigencia en el proveedor. BOLETO, ESCRITURA y OTRO reciben 300 segundos.
+        PLANO e IMAGEN reciben 900. La baja lógica impide nuevas emisiones y las URLs emitidas
+        conservan su vigencia residual. Solicitar otra URL al necesitar una nueva transferencia.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO, INMOBILIARIA]
       security: [{ bearerAuth: [] }]
       responses:
         '200':
           description: URL firmada
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UrlFirmada' }
@@ -1343,6 +1352,7 @@ paths:
       tags: [Files]
       operationId: restaurarArchivo
       summary: Restaurar un archivo dado de baja
+      description: Requiere que el objeto siga disponible (409 si su ausencia está confirmada).
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       responses:
@@ -1355,6 +1365,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/FilesInternalError' }
   /files/{id}/purge:
     parameters:
@@ -1363,6 +1374,9 @@ paths:
       tags: [Files]
       operationId: purgarArchivo
       summary: Borrar un archivo definitivamente (storage y metadata)
+      description: >-
+        Requiere baja lógica previa. Si el archivo está OPERATIVO responde 409 sin borrar
+        el objeto ni la metadata. La ausencia confirmada del objeto permite terminar la purga.
       x-roles: [ADMINISTRADOR]
       security: [{ bearerAuth: [] }]
       responses:
@@ -1371,6 +1385,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/FilesInternalError' }
   /files/{id}/aprobaciones:
     parameters:
@@ -1410,7 +1425,8 @@ paths:
       summary: Sustituir el contenido de un archivo
       description: >-
         `multipart/form-data` con el archivo nuevo en el campo `file`. Solo BOLETO, ESCRITURA, OTRO o
-        PLANO; TECNICO solo PLANO (404 para tipos que no puede ver).
+        PLANO; TECNICO solo PLANO (404 para tipos que no puede ver). Aplica la misma comprobación
+        de extensión, MIME, firma binaria y tamaño que la subida. Un archivo inválido deja intacto el anterior.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -4032,7 +4048,7 @@ components:
       properties:
         signedUrl: { type: string, format: uri }
         signedURL: { type: string, format: uri, deprecated: true, description: Legacy; repite signedUrl }
-        expiresAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time, description: Límite conservador calculado antes de firmar }
 
     # ------------------------------------------------------------ Prioridades
     PrioridadCrear:
