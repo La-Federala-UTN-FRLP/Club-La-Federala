@@ -16,7 +16,6 @@
 import path from "path";
 import { execSync } from "child_process";
 import dotenv from "dotenv";
-import bcrypt from "bcrypt";
 import {
   PrismaClient,
   Prisma,
@@ -45,6 +44,7 @@ import {
   MedioPago,
 } from "../../src/generated/prisma";
 import { openDevSeedClient } from "../../scripts/guards/localDatabase";
+import { hashPassword } from "../../src/services/password.service";
 
 const BACKEND_DIR = path.resolve(__dirname, "../..");
 dotenv.config({ path: path.join(BACKEND_DIR, ".env.qa"), override: true, quiet: true });
@@ -80,8 +80,6 @@ function requiredPassword(key: string): string {
   if (!value || value.startsWith("<")) abort(`falta ${key} en Backend/.env.qa.`);
   return value;
 }
-
-const hashPassword = (plain: string) => bcrypt.hash(plain, 10);
 
 // Tabla final "dato clave → ID → caso de la guía".
 const resumen: Array<{ dato: string; id: number | string; casos: string }> = [];
@@ -142,7 +140,8 @@ async function upsertUser(key: QaUserKey, inmobiliariaId: number | null) {
   const data = { username: def.username, role: def.role, password, inmobiliariaId, estado: EstadoUsuario.ACTIVO, activadoAt: new Date() };
   const user = await prisma.user.upsert({
     where: { email: def.email },
-    update: data,
+    // Contraseña nueva: las sesiones abiertas con la anterior se cierran.
+    update: { ...data, sesiones: { updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } } } },
     create: { email: def.email, ...data },
   });
   registrar(`User ${key} (${def.email})`, user.id, def.casos);
