@@ -25,10 +25,15 @@ jest.mock('../../../src/services/sesion.service', () => ({
     eliminarSesionesAntiguas: jest.fn(),
 }));
 
+jest.mock('../../../src/services/enlaceAcceso.service', () => ({
+    eliminarEnlacesAntiguos: jest.fn(),
+}));
+
 import { loadLocalEnv } from '../../../src/config/loadEnv';
 import { expirePromotions } from '../../../src/jobs/expirePromotions';
 import { expireReservas } from '../../../src/jobs/expireReservas';
 import { expirePrioridades } from '../../../src/jobs/expirePrioridades';
+import { eliminarEnlacesAntiguos } from '../../../src/services/enlaceAcceso.service';
 import { eliminarSesionesAntiguas } from '../../../src/services/sesion.service';
 import { runExpirations, runExpirationsCli } from '../../../src/jobs/runExpirations';
 
@@ -36,6 +41,7 @@ const expirePromotionsMock = expirePromotions as jest.Mock;
 const expireReservasMock = expireReservas as jest.Mock;
 const expirePrioridadesMock = expirePrioridades as jest.Mock;
 const eliminarSesionesMock = eliminarSesionesAntiguas as jest.Mock;
+const eliminarEnlacesMock = eliminarEnlacesAntiguos as jest.Mock;
 
 describe('runExpirations', () => {
     beforeEach(() => {
@@ -43,6 +49,7 @@ describe('runExpirations', () => {
         expireReservasMock.mockReset();
         expirePrioridadesMock.mockReset();
         eliminarSesionesMock.mockReset();
+        eliminarEnlacesMock.mockReset();
         jest.spyOn(console, 'log').mockImplementation(() => undefined);
         jest.spyOn(console, 'error').mockImplementation(() => undefined);
     });
@@ -51,7 +58,7 @@ describe('runExpirations', () => {
         jest.restoreAllMocks();
     });
 
-    test('llama expirePromotions, luego expireReservas, luego expirePrioridades y al final limpia las sesiones', async () => {
+    test('llama expirePromotions, luego expireReservas, luego expirePrioridades y al final limpia sesiones y enlaces', async () => {
         expirePromotionsMock.mockResolvedValue(3);
         expireReservasMock.mockResolvedValue(2);
         expirePrioridadesMock.mockResolvedValue(1);
@@ -68,6 +75,9 @@ describe('runExpirations', () => {
         expect(eliminarSesionesMock).toHaveBeenCalledTimes(1);
         expect(expirePrioridadesMock.mock.invocationCallOrder[0])
             .toBeLessThan(eliminarSesionesMock.mock.invocationCallOrder[0]);
+        expect(eliminarEnlacesMock).toHaveBeenCalledTimes(1);
+        expect(expirePrioridadesMock.mock.invocationCallOrder[0])
+            .toBeLessThan(eliminarEnlacesMock.mock.invocationCallOrder[0]);
     });
 
     test('si falla la limpieza de sesiones, las expiraciones ya corrieron y el error se propaga', async () => {

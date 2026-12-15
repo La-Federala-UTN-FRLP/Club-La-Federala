@@ -11,7 +11,6 @@ describe('createUsuarioSchema', () => {
         // ARRANGE
         const validUsuario = {
             username: 'testuser',
-            password: 'password123',
             rol: 'ADMINISTRADOR',
             email: 'test@example.com',
         };
@@ -24,7 +23,6 @@ describe('createUsuarioSchema', () => {
         // ARRANGE
         const invalidUsuario = {
             username: '',
-            password: 'password123',
             rol: 'ADMINISTRADOR',
             email: 'test@example.com',
         };
@@ -37,20 +35,6 @@ describe('createUsuarioSchema', () => {
         // ARRANGE
         const invalidUsuario = {
             username: 'a'.repeat(31),
-            password: 'password123',
-            rol: 'ADMINISTRADOR',
-            email: 'test@example.com',
-        };
-
-        // ACT & ASSERT
-        expect(() => createUsuarioSchema.parse(invalidUsuario)).toThrow();
-    });
-
-    test('debe rechazar una contraseña muy corta', () => {
-        // ARRANGE
-        const invalidUsuario = {
-            username: 'testuser',
-            password: '12345',
             rol: 'ADMINISTRADOR',
             email: 'test@example.com',
         };
@@ -63,7 +47,6 @@ describe('createUsuarioSchema', () => {
         // ARRANGE
         const invalidUsuario = {
             username: 'testuser',
-            password: 'password123',
             rol: 'ROL_INVALIDO',
             email: 'test@example.com',
         };
@@ -76,7 +59,6 @@ describe('createUsuarioSchema', () => {
         // ARRANGE
         const invalidUsuario = {
             username: 'testuser',
-            password: 'password123',
             rol: 'ADMINISTRADOR',
             email: 'email-invalido',
         };
@@ -89,7 +71,6 @@ describe('createUsuarioSchema', () => {
         // ARRANGE
         const invalidUsuario = {
             username: 'testuser',
-            password: 'password123',
             rol: 'ADMINISTRADOR',
             email: 'a'.repeat(95) + '@example.com',
         };
@@ -106,22 +87,11 @@ describe('createUsuarioSchema', () => {
         roles.forEach(rol => {
             const validUsuario = {
                 username: 'testuser',
-                password: 'password123',
-                rol,
+                    rol,
                 email: 'test@example.com',
             };
             expect(() => createUsuarioSchema.parse(validUsuario)).not.toThrow();
         });
-    });
-
-    test('acepta contraseña con longitud mínima exacta (6 caracteres)', () => {
-        const result = createUsuarioSchema.safeParse({
-            username: 'testuser',
-            password: '123456',
-            rol: 'GESTOR',
-            email: 'test@example.com',
-        });
-        expect(result.success).toBe(true);
     });
 });
 
@@ -191,12 +161,15 @@ describe('getUsuarioSchema', () => {
     });
 });
 
-//--- D4.1: alta sin contraseña e inmobiliaria de la cuenta ---
-describe('cuenta pendiente e inmobiliariaId', () => {
+//--- Contraseña retirada (D4.3A) e inmobiliaria de la cuenta (D4.1) ---
+describe('contraseña e inmobiliariaId', () => {
     const base = { username: 'testuser', rol: 'INMOBILIARIA', email: 'test@example.com' };
 
-    test('la contraseña es opcional: la cuenta nace pendiente', () => {
-        expect(createUsuarioSchema.safeParse(base).success).toBe(true);
+    test.each(['clave-segura-1', '', null])('una contraseña (%p) se rechaza en el alta y en la edición', (password) => {
+        for (const r of [createUsuarioSchema.safeParse({ ...base, password }), updateUsuarioSchema.safeParse({ username: 'otro', password })]) {
+            expect(r.success).toBe(false);
+            expect(r.error!.issues.map((i) => [i.path[0], i.message])).toEqual([['password', expect.stringContaining('enlace')]]);
+        }
     });
 
     test.each([['entero', 5, true], ['string canónico', '5', true], ['null', null, true], ['cero', 0, false], ['texto', 'x', false]])(
@@ -225,9 +198,9 @@ describe('inmobiliarias: el vínculo con la cuenta se administra desde usuarios'
     });
 });
 
-//--- Normalización: trim/minúsculas antes de validar; password exacta ---
+//--- Normalización: trim/minúsculas antes de validar ---
 describe('normalización de usuario (create y update)', () => {
-    const base = { username: 'testuser', password: 'password123', rol: 'GESTOR', email: 'test@example.com' };
+    const base = { username: 'testuser', rol: 'GESTOR', email: 'test@example.com' };
 
     test('email con espacios y mayúsculas se normaliza antes de validarse', () => {
         const created = createUsuarioSchema.safeParse({ ...base, email: '  Usuario@Mail.COM ' });
@@ -244,13 +217,5 @@ describe('normalización de usuario (create y update)', () => {
     test('username se normaliza con trim', () => {
         const result = createUsuarioSchema.safeParse({ ...base, username: '  juan  ' });
         expect(result.success && result.data.username).toBe('juan');
-    });
-
-    test('la password se conserva exacta, con sus espacios', () => {
-        const created = createUsuarioSchema.safeParse({ ...base, password: '  abc  ' });
-        const updated = updateUsuarioSchema.safeParse({ password: '  abc  ' });
-        // Comparación booleana para no volcar la password en el mensaje de fallo.
-        expect(created.success && created.data.password === '  abc  ').toBe(true);
-        expect(updated.success && updated.data.password === '  abc  ').toBe(true);
     });
 });

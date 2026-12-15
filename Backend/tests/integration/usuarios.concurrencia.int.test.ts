@@ -2,7 +2,7 @@
 // sleeps: una transacción retiene el lock de administración, las operaciones quedan esperando
 // (esperarBloqueados) y al liberarlo compiten. El invariante debe valer gane quien gane.
 import { bloquearAdministracionUsuarios } from '../../src/services/usuarioLock';
-import { createUser, desactivarUsuario, updateUser } from '../../src/services/usuario.service';
+import { createUser, desactivarUsuario, emitirEnlace, updateUser } from '../../src/services/usuario.service';
 import { eliminarInmobiliaria } from '../../src/services/inmobiliaria.service';
 import { crearInmobiliaria, crearUsuario, esperarBloqueados, prisma, resetDb, resultado, retenerLock } from './support/db';
 
@@ -74,8 +74,9 @@ describe('cambio de privilegios durante la operación de un gestor', () => {
     }
 
     test.each([
-        ['editar', (id: number, actor: { id: number }) => updateUser(id, { email: 'tomada@federala.test', password: 'clave-del-gestor' }, actor)],
+        ['editar', (id: number, actor: { id: number }) => updateUser(id, { email: 'tomada@federala.test' }, actor)],
         ['desactivar', (id: number, actor: { id: number }) => desactivarUsuario(id, actor)],
+        ['emitir un enlace para', (id: number, actor: { id: number }) => emitirEnlace(id, 'RECUPERACION', actor)],
     ])('%s una cuenta que pasa a ser administradora se rechaza', async (_nombre, operacion) => {
         await crearUsuario('ADMINISTRADOR');
         const gestor = await crearUsuario('GESTOR');
@@ -94,7 +95,7 @@ describe('cambio de privilegios durante la operación de un gestor', () => {
         const actor = await crearUsuario('ADMINISTRADOR');
         const r = await mientrasEspera(
             (tx) => tx.user.update({ where: { id: actor.id }, data: { role: 'GESTOR' } }),
-            () => createUser({ username: 'x', email: 'x@federala.test', password: 'clave-segura-1', rol: 'ADMINISTRADOR' }, actor),
+            () => createUser({ username: 'x', email: 'x@federala.test', rol: 'ADMINISTRADOR' }, actor),
         );
         expect(r).toMatchObject({ ok: false, error: { statusCode: 403 } });
         expect(await prisma.user.count()).toBe(2);

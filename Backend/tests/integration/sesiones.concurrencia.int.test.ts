@@ -7,10 +7,11 @@ jest.mock('../../src/config/prisma', () => {
 });
 
 import { login } from '../../src/services/auth.service';
+import { consumirEnlace } from '../../src/services/enlaceAcceso.service';
 import { eliminarInmobiliaria } from '../../src/services/inmobiliaria.service';
 import { hashPassword } from '../../src/services/password.service';
 import { revocarSesion, validarSesion } from '../../src/services/sesion.service';
-import { desactivarUsuario, reactivarUsuario, updateUser } from '../../src/services/usuario.service';
+import { desactivarUsuario, emitirEnlace, reactivarUsuario, updateUser } from '../../src/services/usuario.service';
 import { crearInmobiliaria, crearUsuario, esperarBloqueados, prisma, resetDb, resultado } from './support/db';
 import { desarmarPausa, pausarDespuesDe } from './support/pausa';
 
@@ -35,13 +36,14 @@ async function escenario() {
     const inmo = await crearInmobiliaria();
     const otra = await crearInmobiliaria();
     const u = await crearUsuario('INMOBILIARIA', { password: hash, inmobiliariaId: inmo.id });
-    return { admin, inmo, otra, u };
+    const { token } = await emitirEnlace(u.id, 'RECUPERACION', admin);
+    return { admin, inmo, otra, u, token };
 }
 type Escenario = Awaited<ReturnType<typeof escenario>>;
 
 const CAMBIOS: Array<[string, (e: Escenario) => Promise<unknown>]> = [
     ['desactivar la cuenta', ({ u, admin }) => desactivarUsuario(u.id, admin)],
-    ['cambiar la contraseña', ({ u, admin }) => updateUser(u.id, { password: 'clave-nueva-1' }, admin)],
+    ['recuperar la cuenta con un enlace', async ({ token }) => expect(await consumirEnlace('RECUPERACION', token, 'clave-nueva-1')).toBe(true)],
     ['cambiar el email', ({ u, admin }) => updateUser(u.id, { email: 'nuevo@federala.test' }, admin)],
     ['cambiar el rol', ({ u, admin }) => updateUser(u.id, { rol: 'TECNICO' }, admin)],
     ['cambiar la inmobiliaria', ({ u, otra, admin }) => updateUser(u.id, { inmobiliariaId: otra.id }, admin)],
@@ -86,7 +88,7 @@ test('un cambio que se revierte no cierra sesiones ni rechaza el login', async (
     const e = await escenario();
     const { credencial } = await login({ email: e.u.email, password: CLAVE });
     // Email ya usado: 409 después de haber leído la cuenta.
-    await expect(updateUser(e.u.id, { email: e.admin.email, password: 'clave-nueva-1' }, e.admin)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(updateUser(e.u.id, { email: e.admin.email, rol: 'GESTOR', inmobiliariaId: null }, e.admin)).rejects.toMatchObject({ statusCode: 409 });
     expect(await validarSesion(credencial)).not.toBeNull();
     expect((await login({ email: e.u.email, password: CLAVE })).credencial).not.toBe('');
 });

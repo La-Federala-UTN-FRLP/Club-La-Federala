@@ -14,14 +14,14 @@ const routes = apiRouters.flatMap(([prefix, router]) =>
         })),
     ),
 );
-const PUBLICAS = ['post /api/auth/login', 'post /api/auth/logout'];
+const PUBLICAS = ['post /api/auth/activar', 'post /api/auth/login', 'post /api/auth/logout', 'post /api/auth/recuperar'];
 const IDENTIDAD = 'get /api/auth/me';
 const nombre = ({ method, path }: { method: string; path: string }) => `${method} ${path}`;
 const protectedRoutes = routes.filter((ruta) => !PUBLICAS.includes(nombre(ruta)));
 
 describe('mounted API authentication boundaries', () => {
-    test('inventory covers all 89 API operations; only login and logout are public', () => {
-        expect(routes).toHaveLength(89);
+    test('inventory covers all 94 API operations; only login, logout and the use of an access link are public', () => {
+        expect(routes).toHaveLength(94);
         expect(routes.filter(({ handlers }) => !handlers.includes(authenticate)).map(nombre).sort())
             .toEqual([IDENTIDAD, ...PUBLICAS].sort());
     });

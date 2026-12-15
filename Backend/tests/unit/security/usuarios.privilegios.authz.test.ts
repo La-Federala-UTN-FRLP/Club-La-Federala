@@ -8,16 +8,13 @@ jest.mock('../../../src/config/prisma', () => {
         user: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn(), count: jest.fn() },
         auditoriaUsuario: { create: jest.fn() },
         sesion: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        enlaceAcceso: { create: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         $executeRaw: jest.fn(),
         $queryRaw: jest.fn(),
     };
     cliente.$transaction = jest.fn((fn: (tx: unknown) => unknown) => fn(cliente));
     return { __esModule: true, default: cliente };
 });
-
-jest.mock('../../../src/services/password.service', () => ({
-    hashPassword: jest.fn().mockResolvedValue('hashed'),
-}));
 
 import request from 'supertest';
 import app from '../../../src/app';
@@ -27,6 +24,7 @@ import { authHeader, useTestWebEnv } from '../../support/http';
 const prisma = prismaReal as unknown as {
     user: Record<'findUnique' | 'create' | 'update' | 'count', jest.Mock>;
     auditoriaUsuario: { create: jest.Mock };
+    enlaceAcceso: { create: jest.Mock; updateMany: jest.Mock };
     $queryRaw: jest.Mock;
 };
 
@@ -50,6 +48,7 @@ beforeEach(() => {
     prisma.user.update.mockImplementation(({ where, data }: { where: { id: number }; data: object }) =>
         Promise.resolve({ ...USUARIOS[where.id], ...data }),
     );
+    prisma.enlaceAcceso.create.mockImplementation(({ data }: { data: { expiresAt: Date } }) => Promise.resolve({ id: 50, expiresAt: data.expiresAt }));
     prisma.$queryRaw.mockResolvedValue([{ estadoOperativo: 'OPERATIVO' }]);
 });
 
@@ -60,7 +59,7 @@ afterEach(() => {
 const ADMIN = authHeader('ADMINISTRADOR', undefined, 2);
 const GESTOR = authHeader('GESTOR', undefined, 1);
 
-const alta = (rol: string) => ({ username: `nuevo-${rol.toLowerCase()}`, password: 'clave-segura', email: `${rol.toLowerCase()}@mail.com`, rol, ...(rol === 'INMOBILIARIA' && { inmobiliariaId: 4 }) });
+const alta = (rol: string) => ({ username: `nuevo-${rol.toLowerCase()}`, email: `${rol.toLowerCase()}@mail.com`, rol, ...(rol === 'INMOBILIARIA' && { inmobiliariaId: 4 }) });
 
 describe('ADMINISTRADOR administra cualquier usuario', () => {
     test.each(['ADMINISTRADOR', 'GESTOR', 'TECNICO', 'INMOBILIARIA'])('crear %s → 201', async (rol) => {
@@ -85,6 +84,24 @@ describe('ADMINISTRADOR administra cualquier usuario', () => {
         const res = await request(app).patch('/api/usuarios/1/desactivar').set(ADMIN);
         expect(res.status).toBe(200);
         expect(prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: { estado: 'INACTIVO' } }));
+    });
+});
+
+describe('enlaces de acceso: los mismos permisos que el resto de la administración', () => {
+    const recuperar = (id: number, yo: Record<string, string>) => request(app).post(`/api/usuarios/${id}/enlaces/recuperacion`).set(yo);
+
+    test('ADMINISTRADOR emite para cualquier cuenta, también para la propia', async () => {
+        for (const id of [1, 2, 3, 4]) expect((await recuperar(id, ADMIN)).status).toBe(201);
+        expect(prisma.enlaceAcceso.create).toHaveBeenCalledTimes(4);
+    });
+
+    test('GESTOR emite y revoca para un TECNICO', async () => {
+        expect((await recuperar(3, GESTOR)).status).toBe(201);
+        expect((await request(app).patch('/api/usuarios/3/enlaces/revocar').set(GESTOR)).status).toBe(200);
+    });
+
+    test('cuenta inexistente → 404', async () => {
+        expect((await recuperar(99, ADMIN)).status).toBe(404);
     });
 });
 
@@ -118,6 +135,8 @@ describe('GESTOR no escala privilegios → 403 sin escrituras', () => {
     function sinEscrituras() {
         expect(prisma.user.create).not.toHaveBeenCalled();
         expect(prisma.user.update).not.toHaveBeenCalled();
+        expect(prisma.enlaceAcceso.create).not.toHaveBeenCalled();
+        expect(prisma.enlaceAcceso.updateMany).not.toHaveBeenCalled();
         expect(prisma.auditoriaUsuario.create).not.toHaveBeenCalled();
     }
 
@@ -138,11 +157,20 @@ describe('GESTOR no escala privilegios → 403 sin escrituras', () => {
     test.each([
         ['username', { username: 'otro' }],
         ['email', { email: 'tomado@mail.com' }],
-        ['password', { password: 'nueva-clave' }],
         ['rol (degradar)', { rol: 'TECNICO' }],
     ])('modificar una cuenta ADMINISTRADOR o GESTOR (%s)', async (_campo, body) => {
         for (const id of PRIVILEGIADAS) {
             expect((await request(app).put(`/api/usuarios/${id}`).set(GESTOR).send(body)).status).toBe(403);
+        }
+        sinEscrituras();
+    });
+
+    test('emitir o revocar enlaces de una cuenta ADMINISTRADOR o GESTOR, incluida la propia', async () => {
+        for (const id of [1, ...PRIVILEGIADAS]) {
+            for (const tipo of ['activacion', 'recuperacion']) {
+                expect((await request(app).post(`/api/usuarios/${id}/enlaces/${tipo}`).set(GESTOR)).status).toBe(403);
+            }
+            expect((await request(app).patch(`/api/usuarios/${id}/enlaces/revocar`).set(GESTOR)).status).toBe(403);
         }
         sinEscrituras();
     });
@@ -163,8 +191,11 @@ test.each(['TECNICO', 'INMOBILIARIA'])('%s no administra cuentas → 403', async
         await request(app).put('/api/usuarios/3').set(yo).send({ username: 'x' }),
         await request(app).patch('/api/usuarios/3/desactivar').set(yo),
         await request(app).patch('/api/usuarios/3/reactivar').set(yo),
+        await request(app).post('/api/usuarios/3/enlaces/activacion').set(yo),
+        await request(app).post('/api/usuarios/3/enlaces/recuperacion').set(yo),
+        await request(app).patch('/api/usuarios/3/enlaces/revocar').set(yo),
     ];
-    expect(respuestas.map((r) => r.status)).toEqual([403, 403, 403, 403, 403]);
+    expect(respuestas.map((r) => r.status)).toEqual(respuestas.map(() => 403));
 });
 
 test('no existe el borrado físico: DELETE /api/usuarios/:id → 404 de ruta', async () => {

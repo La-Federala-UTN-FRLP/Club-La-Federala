@@ -5,6 +5,7 @@ import { z } from 'zod';
 export const PASSWORD_MIN = 6;
 export const PASSWORD_MAX = 128;
 
+// Para fijar una contraseña nueva; el login no la usa, porque solo compara con la guardada.
 // Secuencia exacta: sin trim, cambio de mayúsculas ni normalización Unicode.
 export const passwordSchema = z.string()
     .min(PASSWORD_MIN, `La contraseña debe tener al menos ${PASSWORD_MIN} caracteres`)
