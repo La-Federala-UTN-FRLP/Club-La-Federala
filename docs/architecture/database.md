@@ -4,19 +4,22 @@ La fuente del modelo es [`Backend/prisma/schema.prisma`](../../Backend/prisma/sc
 
 | Entidad | Responsabilidad | Relaciones principales |
 |---|---|---|
-| User | Credenciales y rol. | Persona, inmobiliaria, archivos. |
+| User | Identidad de acceso: credenciales, rol y estado ([identidad-y-acceso.md](identidad-y-acceso.md)). | Persona, inmobiliaria (N:1), archivos. |
+| AuditoriaUsuario | Eventos administrativos de cuentas. | Actor y usuario afectado. |
 | Persona | Persona física/jurídica y grupo familiar. | Lotes, reservas, ventas, alquileres. |
 | Lote | Inventario territorial y comercial. | Fracción, ubicación, propietario, reservas, ventas, prioridades, promociones y archivos. |
 | Reserva | Negociación temporal. | Lote, cliente, inmobiliaria, ofertas y venta. |
 | Venta | Operación comercial. | Lote, comprador, inmobiliaria, reserva, archivos y pagos. |
 | PlanPago / CuotaPlanPago / PagoRegistrado | Cobranza versionada. | Venta, cuotas y pagos. |
-| Inmobiliaria | Agencia asociada. | Clientes, reservas, ventas y prioridades. |
+| Inmobiliaria | Agencia asociada. | Usuarios, clientes, reservas, ventas y prioridades. |
 | Prioridad / Promocion | Condiciones temporales del lote. | Lote e inmobiliaria según corresponda. |
 | Archivos | Metadatos documentales. | Lote, venta, usuario. |
 | Fraccion / Ubicacion / Alquiler | Organización espacial y ocupación. | Lote y persona. |
 
 ```mermaid
 erDiagram
+  INMOBILIARIA o|--o{ USER : "accede con"
+  USER ||--o{ AUDITORIA_USUARIO : registra
   INMOBILIARIA ||--o{ RESERVA : gestiona
   PERSONA ||--o{ LOTE : posee
   PERSONA ||--o{ RESERVA : solicita
@@ -30,6 +33,7 @@ erDiagram
 
 ## Restricciones y estados
 
-- Identificadores de persona, números de fracción/reserva/venta/prioridad y claves de usuario son únicos según el esquema.
+- Identificadores de persona, números de fracción/reserva/venta/prioridad y email de usuario son únicos según el esquema. El nombre visible del usuario (`username`) puede repetirse.
+- Un usuario tiene inmobiliaria si y solo si su rol es `INMOBILIARIA` (`CHECK` de la base).
 - Una reserva se vincula de forma única a su venta consumidora; cuotas únicas por plan y número.
 - Estados relevantes: lote, reserva, venta, prioridad, cobro y estado operativo (`OPERATIVO`/`ELIMINADO`).

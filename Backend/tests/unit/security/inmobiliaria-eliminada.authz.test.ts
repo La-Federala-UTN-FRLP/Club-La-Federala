@@ -79,7 +79,6 @@ function inmobiliariaRow(id: number, estadoOperativo: EstadoOperativo) {
         fechaBaja: estadoOperativo === 'ELIMINADO' ? new Date('2026-05-01T00:00:00Z') : null,
         createdAt: new Date('2026-01-01T00:00:00Z'),
         updateAt: null,
-        userId: id === TENANT ? USER_ID : null,
     };
 }
 
@@ -91,11 +90,12 @@ function usuarioInmobiliaria() {
         email: EMAIL,
         password: passwordHash,
         role: 'INMOBILIARIA',
+        estado: 'ACTIVO',
         inmobiliaria: inmobiliariaRow(TENANT, estadoInmobiliaria),
     };
 }
 
-const ADMIN_USER = { id: ADMIN_ID, email: 'admin@example.com', role: 'ADMINISTRADOR', inmobiliaria: null };
+const ADMIN_USER = { id: ADMIN_ID, email: 'admin@example.com', role: 'ADMINISTRADOR', estado: 'ACTIVO', inmobiliaria: null };
 
 let consoleSpies: jest.SpyInstance[] = [];
 beforeEach(() => {

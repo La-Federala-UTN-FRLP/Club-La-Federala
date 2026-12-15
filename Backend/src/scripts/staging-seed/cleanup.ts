@@ -34,6 +34,9 @@ export async function cleanupPlan() {
         'pagos no demo sobre ventas demo': await prisma.pagoRegistrado.count({ where: { ventaId: { in: V }, NOT: { referencia: { startsWith: DEMO_PAGO_PREFIX } } } }),
         // Las correcciones de monto son historial (AI-063) y el dataset demo no las crea: la limpieza no las borra.
         'correcciones de monto sobre ventas demo': await prisma.correccionMontoVenta.count({ where: { ventaId: { in: V } } }),
+        // La auditoría administrativa tampoco se borra: queda si alguien administró cuentas demo por la API.
+        'eventos de auditoría de usuarios demo': await prisma.auditoriaUsuario.count({ where: { OR: [{ actor: demoUser }, { targetUser: demoUser }] } }),
+        'usuarios no demo vinculados a inmobiliarias demo': await prisma.user.count({ where: { NOT: demoUser, inmobiliariaId: { in: I } } }),
         'personas no demo vinculadas a personas o inmobiliarias demo': await prisma.persona.count({ where: { NOT: demoPersona, OR: [{ jefeDeFamiliaId: { in: P } }, { inmobiliariaId: { in: I } }] } }),
         'lotes no demo con propietario, copropietario o inquilino demo': await prisma.lote.count({ where: { NOT: demoLote, OR: [{ propietarioId: { in: P } }, { inquilinoId: { in: P } }, { copropietarios: { some: { id: { in: P } } } }] } }),
     };
@@ -77,8 +80,8 @@ export async function cleanupApply(confirm: string) {
         out.lotes = (await tx.lote.deleteMany({ where: { id: { in: L } } })).count;
         await tx.persona.updateMany({ where: demoPersona, data: { jefeDeFamiliaId: null } });
         out.personas = (await tx.persona.deleteMany({ where: demoPersona })).count;
-        out.inmobiliarias = (await tx.inmobiliaria.deleteMany({ where: demoInmo })).count;
         out.usuarios = (await tx.user.deleteMany({ where: demoUser })).count;
+        out.inmobiliarias = (await tx.inmobiliaria.deleteMany({ where: demoInmo })).count;
         for (const [k, v] of Object.entries(out)) {
             if (v !== (plan.borrar as Record<string, number>)[k]) throw new Error(`Conteo de ${k} distinto del plan (${v}): se revierte`);
         }

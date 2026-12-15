@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { idParamsSchema } from './params.validation';
-import { idDelBody, numeroDelBody, INT4_MAX, tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS } from './body.validation';
+import { numeroDelBody, INT4_MAX, tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS } from './body.validation';
 
 // Definimos el enum una vez para reusarlo
 const EstadoInmobiliariaEnum = z.enum(['OPERATIVO', 'ELIMINADO']);
@@ -31,12 +31,18 @@ const maxPrioridadesActivas = numeroDelBody('El máximo de prioridades activas d
     .nullable()
     .optional();
 
+// Las cuentas de acceso se vinculan desde /usuarios (User.inmobiliariaId, D4.1). Se rechaza en lugar de
+// ignorarse: un cliente del contrato anterior creería que la vinculación se hizo.
+const userIdRetirado = z
+    .never({ error: 'La cuenta de acceso se vincula desde la administración de usuarios (inmobiliariaId del usuario)' })
+    .optional();
+
 export const createInmobiliariaSchema = z.object({
     nombre: z.string().min(1, 'Se requiere un nombre').max(100, 'El nombre es demasiado largo').trim(),
     razonSocial: z.string().min(1, 'Se requiere una razón social').max(150, 'La razón social es demasiado larga').trim(),
     contacto: z.string().max(100, 'El contacto es demasiado largo').optional(),
     comxventa: comisionPorVenta,
-    userId: idDelBody('del usuario').optional(),
+    userId: userIdRetirado,
     maxPrioridadesActivas,
     
     // Recomendación: Al crear, no deberíamos permitir enviar fechaBaja ni estado ELIMINADO.
@@ -50,7 +56,7 @@ export const updateInmobiliariaSchema = z.object({
     razonSocial: z.string().min(1).max(150).trim().optional(),
     contacto: z.string().max(100).optional(),
     comxventa: comisionPorVenta,
-    userId: idDelBody('del usuario').optional(),
+    userId: userIdRetirado,
     maxPrioridadesActivas,
     
     // Acá si permito cambiar el estado

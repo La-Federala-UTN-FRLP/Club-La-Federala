@@ -214,7 +214,7 @@ $env:DIRECT_URL = $env:DATABASE_URL
 $env:SEED_EXPECT_DB = "federala_dev"; npm run seed:core
 ```
 
-`seed:core` busca cada cuenta por email. Si ya existe con el ID esperado, actualiza usuario, rol y contraseña; si existe con otro ID, aborta sin cambiarla. La contraseña nueva es aleatoria **en cada ejecución**, a propósito: así una base local cargada antes con las contraseñas fijas que estaban versionadas deja de aceptarlas. No afecta las cuentas de `seed:qa` (otros emails), y `seed:qa -- --base` también rota esas 8 cuentas cada vez que corre. Ningún flujo del repositorio usa sus contraseñas.
+`seed:core` busca cada cuenta por email. Si ya existe con el ID esperado, actualiza usuario, rol, inmobiliaria y contraseña, y la deja activa; si existe con otro ID, aborta sin cambiarla. La contraseña nueva es aleatoria **en cada ejecución**, a propósito: así una base local cargada antes con las contraseñas fijas que estaban versionadas deja de aceptarlas. No afecta las cuentas de `seed:qa` (otros emails), y `seed:qa -- --base` también rota esas 8 cuentas cada vez que corre. Ningún flujo del repositorio usa sus contraseñas.
 
 Para iniciar sesión en local, usá las cuentas de `seed:qa`, cuyas contraseñas están solo en `Backend/.env.qa`.
 

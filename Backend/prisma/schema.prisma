@@ -21,6 +21,22 @@ enum Role {
   TECNICO
 }
 
+// Ciclo de vida de una cuenta (D4.1, AI-070). Solo ACTIVO puede iniciar sesión y operar.
+enum EstadoUsuario {
+  PENDIENTE_ACTIVACION
+  ACTIVO
+  INACTIVO
+}
+
+enum AccionAuditoriaUsuario {
+  CREACION
+  CAMBIO_ROL
+  CAMBIO_EMAIL
+  CAMBIO_INMOBILIARIA
+  DESACTIVACION
+  REACTIVACION
+}
+
 enum TipoLote {
   LOTE_VENTA
   ESPACIO_COMUN
@@ -183,17 +199,49 @@ enum MedioPago {
 // Modelos de dominio
 // ===================
 
-// Usuario
+// Usuario: identidad autenticable (D4.1, AI-070). `email` es el identificador de acceso, único y
+// normalizado; `username` es el nombre visible y puede repetirse.
+//
+// CHECK manuales (migración 20261215120000_identidad_usuarios; Prisma 6 no los expresa en el schema):
+// - "User_rol_inmobiliaria_check": role = INMOBILIARIA si y solo si hay inmobiliariaId;
+// - "User_activacion_check": ACTIVO exige activadoAt y password; PENDIENTE_ACTIVACION exige activadoAt nulo.
 model User {
-  id           Int           @id @default(autoincrement())
-  username     String        @unique
-  password     String
-  role         Role
-  email        String        @unique
-  createdAt    DateTime      @default(now())
-  persona      Persona?
-  inmobiliaria Inmobiliaria?
-  uplodedFiles Archivos[]
+  id             Int           @id @default(autoincrement())
+  username       String
+  // Nula mientras la cuenta no completó su activación
+  password       String?
+  role           Role
+  email          String        @unique
+  estado         EstadoUsuario @default(PENDIENTE_ACTIVACION)
+  // Cuándo completó la activación; nula si nunca la completó. Se conserva al desactivar la cuenta
+  activadoAt     DateTime?
+  // Inmobiliaria a la que accede el usuario (solo rol INMOBILIARIA). Se administra desde usuario.service
+  inmobiliariaId Int?
+  inmobiliaria   Inmobiliaria? @relation(fields: [inmobiliariaId], references: [id], onDelete: Restrict)
+  createdAt      DateTime      @default(now())
+  persona        Persona?
+  uplodedFiles   Archivos[]
+
+  auditoriaComoActor    AuditoriaUsuario[] @relation("AuditoriaActor")
+  auditoriaComoObjetivo AuditoriaUsuario[] @relation("AuditoriaObjetivo")
+
+  @@index([inmobiliariaId])
+}
+
+// Eventos administrativos de cuentas (D4.1, AI-070). Se escriben en la misma transacción que el cambio.
+// `detalles` guarda solo valores anteriores y nuevos: nunca contraseñas, hashes ni tokens.
+model AuditoriaUsuario {
+  id           Int                    @id @default(autoincrement())
+  actorId      Int
+  actor        User                   @relation("AuditoriaActor", fields: [actorId], references: [id], onDelete: Restrict)
+  targetUserId Int
+  targetUser   User                   @relation("AuditoriaObjetivo", fields: [targetUserId], references: [id], onDelete: Restrict)
+  accion       AccionAuditoriaUsuario
+  detalles     Json?
+  createdAt    DateTime               @default(now())
+
+  @@index([targetUserId, createdAt])
+  @@index([actorId])
 }
 
 // Persona
@@ -544,8 +592,8 @@ model Inmobiliaria {
   prioridades Prioridad[]
   clientes    Persona[] // Personas que son clientes de esta inmobiliaria
 
-  userId Int?  @unique
-  user   User? @relation(fields: [userId], references: [id])
+  // Cuentas que acceden en nombre de la inmobiliaria (cero, una o varias)
+  usuarios User[]
 
   @@index([estadoOperativo])
 }

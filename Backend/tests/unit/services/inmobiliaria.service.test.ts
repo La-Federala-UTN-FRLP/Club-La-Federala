@@ -44,7 +44,6 @@ function buildPrismaInmobiliaria(overrides: Record<string, unknown> = {}) {
         fechaBaja: null,
         createdAt: CREATED_AT,
         updateAt: null,
-        userId: null,
         ...overrides,
     };
 }
@@ -291,7 +290,6 @@ describe('createInmobiliaria', () => {
             razonSocial: 'Ribera Urbana SA',
             contacto: 'contacto@ribera.com',
             comxventa: 7.75,
-            userId: 12,
             maxPrioridadesActivas: 3,
         };
         prismaMock.inmobiliaria.findFirst.mockResolvedValue(null);
@@ -303,7 +301,6 @@ describe('createInmobiliaria', () => {
                 contacto: payload.contacto,
                 comxventa: new Prisma.Decimal('7.75'),
                 maxPrioridadesActivas: 3,
-                userId: 12,
             }),
         );
 
@@ -314,7 +311,6 @@ describe('createInmobiliaria', () => {
             where: { nombre: payload.nombre },
         });
         expect(createArgs.data.nombre).toBe(payload.nombre);
-        expect(createArgs.data.user).toEqual({ connect: { id: 12 } });
         expect(createArgs.data.comxventa).toBeInstanceOf(Prisma.Decimal);
         expect(createArgs.data.estadoOperativo).toBe('OPERATIVO');
         expect(createArgs.data.fechaBaja).toBeNull();

@@ -2,3 +2,4 @@
 # estrategia de despliegue aprobada (una por línea, nombre exacto de la carpeta en Backend/prisma/migrations).
 # Agregar una línea requiere revisión en el PR: el CD solo las aplica si figuran acá.
 # Ver docs/cloud/g5/despliegue-continuo.md (sección Migraciones).
+20261215120000_identidad_usuarios  # D4.1 (AI-070): ver docs/architecture/identidad-y-acceso.md, "Despliegue y rollback"

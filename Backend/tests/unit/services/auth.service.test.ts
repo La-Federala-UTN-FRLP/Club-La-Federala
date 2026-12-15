@@ -40,7 +40,7 @@ describe('login — normalización de credenciales', () => {
 // exactamente una comparación bcrypt y fallan con el mismo error. No se miden milisegundos:
 // se verifica que el trabajo criptográfico sea el mismo.
 describe('login — credenciales inválidas indistinguibles', () => {
-    const USUARIO = { id: 3, email: 'usuario@mail.com', password: '$2b$10$hashDelUsuarioReal..............................', role: 'GESTOR', inmobiliaria: null };
+    const USUARIO = { id: 3, email: 'usuario@mail.com', password: '$2b$10$hashDelUsuarioReal..............................', role: 'GESTOR', estado: 'ACTIVO', inmobiliaria: null };
 
     async function errorDe(promesa: Promise<unknown>) {
         try {
@@ -83,6 +83,22 @@ describe('login — credenciales inválidas indistinguibles', () => {
         expect(inexistente).toEqual(incorrecta);
     });
 
+    // D4.1: con la contraseña correcta, una cuenta que no puede operar recibe la misma respuesta.
+    test.each([
+        ['pendiente de activación (sin contraseña)', { estado: 'PENDIENTE_ACTIVACION', password: null }],
+        ['inactiva', { estado: 'INACTIVO' }],
+        ['INMOBILIARIA sin inmobiliaria', { role: 'INMOBILIARIA', inmobiliaria: null }],
+        ['de una inmobiliaria dada de baja', { role: 'INMOBILIARIA', inmobiliaria: { id: 5, nombre: 'X', estadoOperativo: 'ELIMINADO' } }],
+    ])('cuenta %s → mismo 401, con una comparación bcrypt', async (_caso, cambios) => {
+        (prisma.user.findUnique as jest.Mock).mockResolvedValue({ ...USUARIO, ...cambios });
+        (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+
+        const error = await errorDe(login({ email: USUARIO.email, password: 'correcta' }));
+
+        expect(error).toEqual({ message: 'Credenciales inválidas', statusCode: 401, status: undefined });
+        expect(bcrypt.compare).toHaveBeenCalledTimes(1);
+    });
+
     test('el hash dummy es un bcrypt válido, constante y con el cost del sistema (10)', () => {
         expect(DUMMY_PASSWORD_HASH).toMatch(/^\$2[aby]\$10\$[./A-Za-z0-9]{53}$/);
     });
@@ -99,7 +115,8 @@ describe('login — credenciales válidas (regresión)', () => {
             password: '$2b$10$hash',
             role: 'INMOBILIARIA',
             createdAt: new Date('2026-01-01'),
-            inmobiliaria: { id: 5, nombre: 'Inmo Sur' },
+            estado: 'ACTIVO',
+            inmobiliaria: { id: 5, nombre: 'Inmo Sur', estadoOperativo: 'OPERATIVO' },
         });
         (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
@@ -107,7 +124,7 @@ describe('login — credenciales válidas (regresión)', () => {
 
         expect(bcrypt.compare).toHaveBeenCalledTimes(1);
         expect(result.user).toEqual(expect.objectContaining({ id: 3, role: 'INMOBILIARIA', inmobiliariaId: 5, inmobiliariaNombre: 'Inmo Sur' }));
-        expect(result.user).not.toHaveProperty('password');
+        expect(Object.keys(result.user).sort()).toEqual(['createdAt', 'email', 'id', 'inmobiliariaId', 'inmobiliariaNombre', 'role', 'username']);
         const decoded = jwt.decode(result.token, { complete: true })!;
         expect(decoded.header.alg).toBe('HS256');
         expect((decoded.payload as jwt.JwtPayload).exp).toBeGreaterThan((decoded.payload as jwt.JwtPayload).iat!);

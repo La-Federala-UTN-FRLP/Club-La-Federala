@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import * as UsuarioService from '../services/usuario.service';
 import { PutUsuarioRequest } from '../types/interfacesCCLF';
 import { validatedParams } from '../middlewares/validation.middleware';
-import { getUsuarioSchema, deleteUsuarioSchema } from '../validations/usuario.validation';
+import { getUsuarioSchema } from '../validations/usuario.validation';
 
 // Obtener todos los usuarios
 export async function obtenerTodosUsuarios( req: Request, res: Response, next: NextFunction) {
@@ -46,13 +46,23 @@ export async function actualizarUsuario(req: Request<{id: string}, {}, PutUsuari
     }
 }
 
-// Eliminar usuario por ID
-export async function eliminarUsuario(req: Request<{ id: string }>, res: Response, next: NextFunction) {
+// Desactivar usuario por ID
+export async function desactivarUsuario(req: Request<{ id: string }>, res: Response, next: NextFunction) {
     try {
-        const { id } = validatedParams(req, deleteUsuarioSchema);
-        const deleteRequest = { idUsuario: id };
-        const result = await UsuarioService.deleteUser(deleteRequest);
-        res.json({success: true, message: "Usuario eliminado exitosamente"});
+        const { id } = validatedParams(req, getUsuarioSchema);
+        const result = await UsuarioService.desactivarUsuario(id, req.user!);
+        res.json({success: true, message: "Usuario desactivado exitosamente", data:result});
+    } catch (error) {
+        next(error);
+    }
+}
+
+// Reactivar usuario por ID
+export async function reactivarUsuario(req: Request<{ id: string }>, res: Response, next: NextFunction) {
+    try {
+        const { id } = validatedParams(req, getUsuarioSchema);
+        const result = await UsuarioService.reactivarUsuario(id, req.user!);
+        res.json({success: true, message: "Usuario reactivado exitosamente", data:result});
     } catch (error) {
         next(error);
     }

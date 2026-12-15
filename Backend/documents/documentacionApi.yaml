@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: API Club de Campo La Federala (CCLF)
-  version: 1.0.15
+  version: 1.1.0
   description: >-
     API del backend de CCLF: lotes, promociones, reservas, ventas, pagos, prioridades, personas,
     inmobiliarias, usuarios, archivos, fracciones, ubicaciones y reportes.
@@ -9,8 +9,8 @@ info:
 
     **Autenticación.** JWT en el header `Authorization: Bearer <token>`, obtenido con
     `POST /auth/login`. No se usan cookies. El acceso se evalúa con el
-    estado vigente del usuario en cada request: un usuario eliminado, o el usuario de una
-    inmobiliaria dada de baja (ELIMINADO), deja de operar aunque su token no haya vencido.
+    estado vigente del usuario en cada request: un usuario que no está ACTIVO, o los usuarios de una
+    inmobiliaria dada de baja (ELIMINADO), dejan de operar aunque su token no haya vencido.
 
 
     **Autorización.** Cada operación declara en `x-roles` los roles admitidos por la ruta
@@ -2103,8 +2103,8 @@ paths:
       operationId: eliminarInmobiliaria
       summary: Dar de baja una inmobiliaria (baja lógica)
       description: >-
-        Pasa a ELIMINADO (409 si ya lo está). Desde ese momento: su usuario no puede iniciar sesión y
-        sus tokens dejan de operar (401), no aparece en el listado operativo y no puede asignarse a
+        Pasa a ELIMINADO (409 si ya lo está). Desde ese momento: sus usuarios no pueden iniciar sesión y
+        sus tokens dejan de operar (401), sin que cambie el estado de cada cuenta; no aparece en el listado operativo y no puede asignarse a
         operaciones nuevas (409). Sus reservas, ventas, prioridades y clientes conservan la relación.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
@@ -2127,7 +2127,9 @@ paths:
       tags: [Inmobiliarias]
       operationId: reactivarInmobiliaria
       summary: Reactivar una inmobiliaria dada de baja
-      description: Vuelve a OPERATIVO (409 si ya lo está) y recupera acceso, visibilidad operativa y asignabilidad.
+      description: >-
+        Vuelve a OPERATIVO (409 si ya lo está) y recupera visibilidad operativa y asignabilidad. Vuelven
+        a entrar sus usuarios ACTIVO; los inactivos siguen inactivos.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       responses:
@@ -2170,7 +2172,11 @@ paths:
       tags: [Usuarios]
       operationId: crearUsuario
       summary: Crear usuario
-      description: Un GESTOR no puede crear usuarios con rol ADMINISTRADOR (403). Username o email duplicado → 409.
+      description: >-
+        Un GESTOR solo crea cuentas TECNICO o INMOBILIARIA (403). Con contraseña la cuenta nace ACTIVO;
+        sin contraseña, PENDIENTE_ACTIVACION, y no puede entrar (el mecanismo de activación todavía no
+        existe). Email ya registrado, también por una cuenta inactiva, o inmobiliaria dada de baja → 409;
+        inmobiliaria inexistente → 404; inmobiliaria incoherente con el rol → 400.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -2231,8 +2237,12 @@ paths:
       operationId: actualizarUsuario
       summary: Actualizar usuario
       description: >-
-        Actualización parcial (al menos un campo). Un GESTOR no puede asignar el rol ADMINISTRADOR (ni
-        a sí mismo) ni modificar a un usuario que ya es ADMINISTRADOR (403).
+        Actualización parcial (al menos un campo). Un GESTOR solo modifica cuentas TECNICO o
+        INMOBILIARIA y solo asigna esos roles (403). Al pasar a INMOBILIARIA hay que informar
+        inmobiliariaId (400 si falta); al dejar ese rol la cuenta se desvincula sola. Cambiar la
+        inmobiliaria no transfiere registros comerciales. 409: email ya registrado, inmobiliaria dada de
+        baja, contraseña para una cuenta que nunca se activó, o cambio de rol del último ADMINISTRADOR
+        operativo. El estado no se cambia por esta operación.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -2245,18 +2255,7 @@ paths:
           description: Usuario actualizado
           content:
             application/json:
-              schema:
-                type: object
-                required: [success, message, data]
-                properties:
-                  success: { type: boolean, enum: [true] }
-                  message: { type: string, example: Usuario actualizado exitosamente }
-                  data:
-                    type: object
-                    required: [user, message]
-                    properties:
-                      user: { $ref: '#/components/schemas/Usuario' }
-                      message: { type: string }
+              schema: { $ref: '#/components/schemas/UsuarioMutacionResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -2264,23 +2263,55 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '500': { $ref: '#/components/responses/InternalError' }
-    delete:
+  /usuarios/{id}/desactivar:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    patch:
       tags: [Usuarios]
-      operationId: eliminarUsuario
-      summary: Eliminar usuario
-      description: Solo ADMINISTRADOR. Es la única revocación de acceso de una cuenta.
-      x-roles: [ADMINISTRADOR]
+      operationId: desactivarUsuario
+      summary: Desactivar usuario
+      description: >-
+        La cuenta pasa a INACTIVO: no puede iniciar sesión y sus tokens dejan de operar (401). Conserva
+        su identidad, su email y sus registros; no existe el borrado de usuarios. Un GESTOR solo
+        desactiva cuentas TECNICO o INMOBILIARIA (403). 409 si ya está inactiva o si es el último
+        ADMINISTRADOR operativo.
+      x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       responses:
         '200':
-          description: Usuario eliminado
+          description: Usuario desactivado
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/MensajeResponse' }
+              schema: { $ref: '#/components/schemas/UsuarioMutacionResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /usuarios/{id}/reactivar:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    patch:
+      tags: [Usuarios]
+      operationId: reactivarUsuario
+      summary: Reactivar usuario
+      description: >-
+        Vuelve a ACTIVO si la cuenta había completado su activación; si no, a PENDIENTE_ACTIVACION. Un
+        GESTOR solo reactiva cuentas TECNICO o INMOBILIARIA (403). 409 si no está inactiva.
+      x-roles: [ADMINISTRADOR, GESTOR]
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Usuario reactivado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UsuarioMutacionResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
 
   # ============================================================ FRACCIONES
@@ -4228,6 +4259,7 @@ components:
     # ------------------------------------------------------------ Inmobiliarias
     InmobiliariaCrear:
       type: object
+      description: Las cuentas de acceso se vinculan desde /usuarios (inmobiliariaId); enviar userId responde 400.
       required: [nombre, razonSocial]
       properties:
         nombre: { type: string, minLength: 1, maxLength: 100 }
@@ -4237,18 +4269,17 @@ components:
           allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
           nullable: true
           description: Comisión por venta (0 a 100); null equivale a 0.
-        userId: { $ref: '#/components/schemas/IdEntrada' }
         maxPrioridadesActivas: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], nullable: true }
         estado: { allOf: [{ $ref: '#/components/schemas/EstadoOperativo' }], description: Default OPERATIVO }
     InmobiliariaActualizar:
       type: object
+      description: Las cuentas de acceso se vinculan desde /usuarios (inmobiliariaId); enviar userId responde 400.
       minProperties: 1
       properties:
         nombre: { type: string, minLength: 1, maxLength: 100 }
         razonSocial: { type: string, minLength: 1, maxLength: 150 }
         contacto: { type: string, maxLength: 100 }
         comxventa: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], nullable: true }
-        userId: { $ref: '#/components/schemas/IdEntrada' }
         maxPrioridadesActivas: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], nullable: true }
         estado: { $ref: '#/components/schemas/EstadoOperativo' }
         fechaBaja: { type: string, format: date-time, nullable: true }
@@ -4293,12 +4324,16 @@ components:
     # ------------------------------------------------------------ Usuarios
     UsuarioCrear:
       type: object
-      required: [username, password, rol, email]
+      required: [username, rol, email]
       properties:
-        username: { type: string, minLength: 1, maxLength: 30 }
-        password: { type: string, minLength: 6 }
+        username: { type: string, minLength: 1, maxLength: 30, description: Nombre visible; puede repetirse }
+        password: { type: string, minLength: 6, description: Sin contraseña la cuenta nace PENDIENTE_ACTIVACION }
         rol: { $ref: '#/components/schemas/Rol' }
-        email: { type: string, format: email, maxLength: 100 }
+        email: { type: string, format: email, maxLength: 100, description: Identificador de acceso único (se normaliza) }
+        inmobiliariaId:
+          allOf: [{ $ref: '#/components/schemas/IdEntrada' }]
+          nullable: true
+          description: Obligatorio para INMOBILIARIA; inválido para los demás roles.
     UsuarioActualizar:
       type: object
       minProperties: 1
@@ -4307,16 +4342,38 @@ components:
         password: { type: string, minLength: 6 }
         rol: { $ref: '#/components/schemas/Rol' }
         email: { type: string, format: email, maxLength: 100 }
+        inmobiliariaId: { allOf: [{ $ref: '#/components/schemas/IdEntrada' }], nullable: true }
+    UsuarioMutacionResponse:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        message: { type: string }
+        data:
+          type: object
+          required: [user, message]
+          properties:
+            user: { $ref: '#/components/schemas/Usuario' }
+            message: { type: string }
     Usuario:
       type: object
       description: Nunca incluye la contraseña.
-      required: [id, username, email, role, createdAt]
+      required: [id, username, email, role, estado, createdAt, inmobiliaria]
       properties:
         id: { type: integer }
         username: { type: string }
         email: { type: string }
         role: { $ref: '#/components/schemas/Rol' }
+        estado: { type: string, enum: [PENDIENTE_ACTIVACION, ACTIVO, INACTIVO] }
         createdAt: { type: string, format: date-time }
+        inmobiliaria:
+          type: object
+          nullable: true
+          description: Inmobiliaria a la que accede la cuenta; null si el rol no es INMOBILIARIA.
+          required: [id, nombre]
+          properties:
+            id: { type: integer }
+            nombre: { type: string }
 
     # ------------------------------------------------------------ Fracciones y ubicaciones
     FraccionCrear:

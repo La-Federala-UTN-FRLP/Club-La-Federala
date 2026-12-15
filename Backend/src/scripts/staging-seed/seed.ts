@@ -54,12 +54,10 @@ export async function buildPlan(ctx: Ctx, opts: { rotatePasswords?: boolean } = 
     const ops: Op[] = [];
     const add = (fase: string, clave: string, accion: Op['accion'], detalle?: string) => ops.push({ fase, clave, accion, ...(detalle ? { detalle } : {}) });
 
-    const users = await prisma.user.findMany({ select: { email: true, username: true } });
+    const users = await prisma.user.findMany({ select: { email: true } });
     for (const u of ds.users) {
         const byEmail = users.find((x) => x.email === u.email);
-        const byUsername = users.find((x) => x.username === u.username);
-        if (byUsername && byUsername.email !== u.email) add('usuarios', u.email, 'conflicto', 'username usado por otra cuenta');
-        else if (byEmail) add('usuarios', u.email, opts.rotatePasswords ? 'actualizar' : 'existe', opts.rotatePasswords ? 'nueva contraseña' : undefined);
+        if (byEmail) add('usuarios', u.email, opts.rotatePasswords ? 'actualizar' : 'existe', opts.rotatePasswords ? 'nueva contraseña' : undefined);
         else add('usuarios', u.email, 'crear', u.role);
     }
     const inmos = await prisma.inmobiliaria.findMany({ select: { nombre: true, razonSocial: true } });
@@ -126,7 +124,21 @@ export async function applyPlan(ctx: Ctx, plan: Plan, opts: { publicKeyB64?: str
     const { ds } = ctx;
     const ids: Ids = { users: new Map(), inmos: new Map(), personas: new Map(), lotes: new Map(), fracciones: new Map() };
 
-    // 1. Usuarios (el administrador existente no se toca: solo se buscan correos demo.*@example.com)
+    // 1. Inmobiliarias (antes que sus usuarios: una cuenta INMOBILIARIA no existe sin inmobiliaria)
+    for (const i of ds.inmobiliarias) {
+        let row = await prisma.inmobiliaria.findFirst({ where: { razonSocial: i.razonSocial } });
+        if (!row) {
+            row = await prisma.inmobiliaria.create({ data: {
+                nombre: i.nombre, razonSocial: i.razonSocial, comxventa: i.comxventa, contacto: i.contacto,
+                maxPrioridadesActivas: i.maxPrioridadesActivas, createdAt: new Date(ds.referencia.getTime() - 270 * 86400000),
+            } });
+        }
+        ids.inmos.set(i.key, { id: row.id, nombre: row.nombre });
+    }
+    log('fase', { fase: 'inmobiliarias' });
+
+    // 2. Usuarios (el administrador existente no se toca: solo se buscan correos demo.*@example.com)
+    const inmoDe = new Map(ds.inmobiliarias.map((i) => [i.userKey, ids.inmos.get(i.key)!.id]));
     const credenciales: CredencialDemo[] = [];
     for (const u of ds.users) {
         if (!isDemoEmail(u.email)) throw new Error('usuario fuera del marcador demo');
@@ -136,7 +148,10 @@ export async function applyPlan(ctx: Ctx, plan: Plan, opts: { publicKeyB64?: str
         const hash = await bcrypt.hash(password, 10);
         const row = existente
             ? await prisma.user.update({ where: { id: existente.id }, data: { password: hash } })
-            : await prisma.user.create({ data: { email: u.email, username: u.username, role: u.role, password: hash } });
+            : await prisma.user.create({ data: {
+                email: u.email, username: u.username, role: u.role, password: hash,
+                inmobiliariaId: inmoDe.get(u.key) ?? null, estado: 'ACTIVO', activadoAt: new Date(),
+            } });
         ids.users.set(u.key, row.id);
         credenciales.push({ email: u.email, username: u.username, role: u.role, password });
     }
@@ -146,19 +161,6 @@ export async function applyPlan(ctx: Ctx, plan: Plan, opts: { publicKeyB64?: str
         for (const c of credenciales) c.password = '';
     }
     log('fase', { fase: 'usuarios', nuevos: credenciales.length });
-
-    // 2. Inmobiliarias
-    for (const i of ds.inmobiliarias) {
-        let row = await prisma.inmobiliaria.findFirst({ where: { razonSocial: i.razonSocial } });
-        if (!row) {
-            row = await prisma.inmobiliaria.create({ data: {
-                nombre: i.nombre, razonSocial: i.razonSocial, comxventa: i.comxventa, contacto: i.contacto,
-                maxPrioridadesActivas: i.maxPrioridadesActivas, userId: ids.users.get(i.userKey)!, createdAt: new Date(ds.referencia.getTime() - 270 * 86400000),
-            } });
-        }
-        ids.inmos.set(i.key, { id: row.id, nombre: row.nombre });
-    }
-    log('fase', { fase: 'inmobiliarias' });
 
     // 3. Personas (en dos pasos: altas y luego vínculo con el jefe de familia)
     const ahora = new Date();

@@ -53,11 +53,9 @@ const INMOBILIARIAS = {
 };
 
 async function getInmobiliariaIdByUserId(userId: number) {
-  const inmob = await prisma.inmobiliaria.findUnique({
-    where: { userId },
-  });
-  if (!inmob) throw new Error(`Inmobiliaria con userId ${userId} no encontrada.`);
-  return inmob.id;
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { inmobiliariaId: true } });
+  if (user?.inmobiliariaId == null) throw new Error(`El usuario ${userId} no existe o no tiene inmobiliaria asociada.`);
+  return user.inmobiliariaId;
 }
 
 async function main() {
