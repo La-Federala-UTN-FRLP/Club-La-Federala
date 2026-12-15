@@ -1327,8 +1327,8 @@ paths:
       description: >-
         Emite una URL solo para archivos OPERATIVO que el rol puede ver (404 si no). La metadata
         determina su vigencia en el proveedor. BOLETO, ESCRITURA y OTRO reciben 300 segundos.
-        PLANO e IMAGEN reciben 900. La baja lógica impide nuevas emisiones y las URLs emitidas
-        conservan su vigencia residual. Solicitar otra URL al necesitar una nueva transferencia.
+        PLANO e IMAGEN reciben 900. Un pedido posterior a la baja lógica queda denegado y las
+        URLs emitidas conservan su vigencia residual. Solicitar otra URL al necesitar una nueva transferencia.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO, INMOBILIARIA]
       security: [{ bearerAuth: [] }]
       responses:

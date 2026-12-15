@@ -5356,3 +5356,26 @@ Pendiente: el repositorio no tiene script ni plantilla de carga de lotes. D1 de 
   - integración (PostgreSQL 17 descartable, migraciones aplicadas desde cero): 24 suites y 427/427;
   - frontend: 37 archivos y 301/301, build OK, ESLint sin errores nuevos;
   - API levantada sobre una base QA descartable: login, edición de la partida y búsqueda por partida (antes de agregar la unicidad).
+
+
+### AI-069 — Seguridad documental (#408, T-09, R-12, C-09)
+
+#### Contexto
+
+En `128c18ac` el validador de multipart considera MIME, extensión y tamaño por separado. La emisión de URLs concede 3600 segundos y calcula el vencimiento al volver del proveedor. La purga puede entrar directamente sobre un documento activo y su borrado del objeto antecede al borrado de la fila.
+
+#### Decisiones y alcance de la revisión
+
+- **D1.** Exigir la correspondencia MIME, extensión y firma inicial en subida y sustitución, con 20 MB como máximo. PDF exige `%PDF-` en el byte cero. JPEG acepta `.jpg` y `.jpeg`. WebP también valida el tamaño RIFF y el primer chunk identificador. La firma es una comprobación inicial. C-09 queda documentada con los riesgos de archivos malformados y contenido activo.
+- **D2.** Vigencia de 300 s para BOLETO, ESCRITURA y OTRO, y de 900 s para PLANO e IMAGEN. Se preserva la transferencia directa y se pide otra firma bajo demanda. El visor usa el Blob que ya descargó. La política acota la exposición residual a la vigencia de las firmas ya emitidas, incluso tras la baja o el cierre de sesión. T-09 se satisface en su alcance documental. Las cabeceras generales y CSP siguen en #409.
+- **D3.** Propuesta R-12 implementada para revisión. Purga solo de `ELIMINADO` por ADMINISTRADOR. Un operativo devuelve 409. Restauración y purga comparten el lock de fila. Restaurar un contractual mantiene el orden Venta → Archivo. Restaurar exige confirmar presencia del objeto. El reintento de purga admite una ausencia inequívoca del objeto.
+
+D1 y D2 son decisiones técnicas adoptadas para esta implementación local. R-12 requiere aceptación formal. El control implementado para C-09 deja pendiente cualquier aceptación global del riesgo residual por el Club.
+
+#### Alternativas y límites
+
+Se evitó una dependencia de detección externa, la ampliación de vigencia para todos los documentos y la intermediación de los binarios en la API. El prechequeo de estado sin lock deja una carrera. Un lock en memoria no coordina instancias. La transacción local con comprobación de presencia cubre borrados confirmados y fallos de persistencia posteriores. Un borrado remoto de resultado indeterminado puede completarse después de una restauración y dejar la fila `OPERATIVO` sin objeto. Esta decisión de integridad debe evaluarse antes del go-live. Las alternativas pendientes son una intención durable de purga con reconciliación y la restauración hacia una clave de almacenamiento nueva. [Secuencia del fallo](docs/qa/issue-408-seguridad-documental.md#riesgo-residual-de-purga)
+
+#### Evidencia
+
+[Matriz de resolución, casos de concurrencia y resultados de validación](docs/qa/issue-408-seguridad-documental.md).
