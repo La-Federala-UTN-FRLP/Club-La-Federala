@@ -35,9 +35,19 @@ enum AccionAuditoriaUsuario {
   CAMBIO_INMOBILIARIA
   DESACTIVACION
   REACTIVACION
-  // D4.2A: contraseña fijada por la administración y sesiones cerradas por un cambio administrativo
+  // D4.2A. CAMBIO_PASSWORD (fijada por la administración) ya no se registra desde D4.3A; queda en el historial
   CAMBIO_PASSWORD
   REVOCACION_SESIONES
+  // D4.3A: enlaces de acceso. Los emite y revoca un operador; ACTIVACION y RECUPERACION no tienen actor
+  EMISION_ENLACE
+  REVOCACION_ENLACES
+  ACTIVACION
+  RECUPERACION
+}
+
+enum TipoEnlaceAcceso {
+  ACTIVACION
+  RECUPERACION
 }
 
 enum TipoLote {
@@ -226,6 +236,9 @@ model User {
   uplodedFiles   Archivos[]
   sesiones       Sesion[]
 
+  enlaces         EnlaceAcceso[] @relation("EnlaceDestinatario")
+  enlacesEmitidos EnlaceAcceso[] @relation("EnlaceOperador")
+
   auditoriaComoActor    AuditoriaUsuario[] @relation("AuditoriaActor")
   auditoriaComoObjetivo AuditoriaUsuario[] @relation("AuditoriaObjetivo")
 
@@ -236,8 +249,9 @@ model User {
 // `detalles` guarda solo valores anteriores y nuevos: nunca contraseñas, hashes ni tokens.
 model AuditoriaUsuario {
   id           Int                    @id @default(autoincrement())
-  actorId      Int
-  actor        User                   @relation("AuditoriaActor", fields: [actorId], references: [id], onDelete: Restrict)
+  // Operador autenticado que hizo el cambio. Nulo si lo hizo quien presentó un enlace, sin sesión (D4.3A)
+  actorId      Int?
+  actor        User?                  @relation("AuditoriaActor", fields: [actorId], references: [id], onDelete: Restrict)
   targetUserId Int
   targetUser   User                   @relation("AuditoriaObjetivo", fields: [targetUserId], references: [id], onDelete: Restrict)
   accion       AccionAuditoriaUsuario
@@ -263,6 +277,28 @@ model Sesion {
 
   @@index([userId])
   @@index([expiresAt])
+}
+
+// Enlace de activación o recuperación (D4.3A). Las reglas y los plazos están en
+// src/services/enlaceAcceso.service.ts. Nunca guarda la credencial: solo su hash.
+//
+// Manuales en la migración 20261217120000_enlaces_acceso (Prisma 6 no los expresa en el schema):
+// - CHECK "EnlaceAcceso_fechas_check": expiresAt posterior a createdAt; consumido o revocado, no ambos;
+// - índice único parcial "EnlaceAcceso_abierto_key": (userId, tipo) sin consumir ni revocar.
+model EnlaceAcceso {
+  id          Int              @id @default(autoincrement())
+  userId      Int
+  // Cascade, como Sesion: el historial es la auditoría, no el enlace
+  user        User             @relation("EnlaceDestinatario", fields: [userId], references: [id], onDelete: Cascade)
+  tipo        TipoEnlaceAcceso
+  tokenHash   String           @unique
+  // Operador que lo emitió
+  createdById Int
+  createdBy   User             @relation("EnlaceOperador", fields: [createdById], references: [id], onDelete: Cascade)
+  createdAt   DateTime         @default(now())
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  revokedAt   DateTime?
 }
 
 // Persona
