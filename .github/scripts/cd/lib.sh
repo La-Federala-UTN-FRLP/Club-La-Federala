@@ -26,6 +26,29 @@ is_digest_ref() {
   [[ "$1" =~ ^${AR_REPO//./\\.}/(api|migrate)@sha256:[0-9a-f]{64}$ ]]
 }
 
+# Request de prueba a la API: api_call <url> [opciones de curl]. Deja $tmp/status, $tmp/headers y $tmp/body.
+api_call() {
+  curl -sS --max-time 20 -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' "${@:2}" "$1" > "$tmp/status" || echo 000 > "$tmp/status"
+}
+api_status() { cat "$tmp/status"; }
+api_header() { tr -d '\r' < "$tmp/headers" | sed -n "s/^$1: *//Ip" | tail -1; }
+api_code() { jq -e --arg c "$1" '.success == false and .code == $c' "$tmp/body" >/dev/null 2>&1; }
+
+# Contrato de sesión sin credenciales: check_session_contract <url-base> <origin del frontend> [opciones de curl].
+# No inicia sesión ni consulta la base: un logout sin cookie responde 204.
+check_session_contract() {
+  local base=$1 origin=$2; shift 2
+  api_call "$base/api/lotes" "$@"
+  [ "$(api_status)" = 401 ] || fail "$base/api/lotes sin sesión respondió $(api_status) (se esperaba 401)"
+  api_code UNAUTHORIZED || fail "401 sin el contrato de error esperado"
+  [[ "$(api_header cache-control)" == *no-store* ]] || fail "respuesta de /api sin Cache-Control: no-store"
+  # Con --data '' curl envía Content-Length: 0; sin él, el balanceador responde 411.
+  api_call "$base/api/auth/logout" --data '' -H "Origin: $origin" "$@"
+  [ "$(api_status)" = 403 ] && api_code CSRF_REJECTED || fail "escritura sin cabecera CSRF respondió $(api_status) (se esperaba 403 CSRF_REJECTED)"
+  api_call "$base/api/auth/logout" --data '' -H "Origin: $origin" -H 'X-CSRF-Protection: 1' "$@"
+  [ "$(api_status)" = 204 ] || fail "logout desde $origin respondió $(api_status) (se esperaba 204): revisar FRONTEND_URL del servicio"
+}
+
 # Espera a que un comando tenga éxito: retry <intentos> <segundos> comando...
 # CD_RETRY_WAIT reemplaza la espera (solo para los tests locales).
 retry() {

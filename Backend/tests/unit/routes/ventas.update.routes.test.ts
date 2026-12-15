@@ -8,7 +8,7 @@ jest.mock('../../../src/services/venta.service', () => ({
 import request from 'supertest';
 import app from '../../../src/app';
 import { updateVenta } from '../../../src/services/venta.service';
-import { authHeader, useTestWebEnv } from '../../support/http';
+import { authHeader, CSRF, useTestWebEnv } from '../../support/http';
 
 const updateVentaMock = updateVenta as jest.Mock;
 
@@ -172,8 +172,8 @@ describe('PUT /api/ventas/:id — body', () => {
         expect(updateVentaMock).not.toHaveBeenCalled();
     });
 
-    test('RBAC sin cambios: sin token 401, INMOBILIARIA y TECNICO 403', async () => {
-        expect((await request(app).put('/api/ventas/5').send({ monto: 10 })).status).toBe(401);
+    test('RBAC sin cambios: sin sesión 401, INMOBILIARIA y TECNICO 403', async () => {
+        expect((await request(app).put('/api/ventas/5').set(CSRF).send({ monto: 10 })).status).toBe(401);
         for (const role of ['INMOBILIARIA', 'TECNICO']) {
             const res = await request(app).put('/api/ventas/5').set(authHeader(role, 5)).send({ monto: 10 });
             expect(res.status).toBe(403);

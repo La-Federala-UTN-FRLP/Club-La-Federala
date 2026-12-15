@@ -35,6 +35,9 @@ enum AccionAuditoriaUsuario {
   CAMBIO_INMOBILIARIA
   DESACTIVACION
   REACTIVACION
+  // D4.2A: contraseña fijada por la administración y sesiones cerradas por un cambio administrativo
+  CAMBIO_PASSWORD
+  REVOCACION_SESIONES
 }
 
 enum TipoLote {
@@ -221,6 +224,7 @@ model User {
   createdAt      DateTime      @default(now())
   persona        Persona?
   uplodedFiles   Archivos[]
+  sesiones       Sesion[]
 
   auditoriaComoActor    AuditoriaUsuario[] @relation("AuditoriaActor")
   auditoriaComoObjetivo AuditoriaUsuario[] @relation("AuditoriaObjetivo")
@@ -242,6 +246,23 @@ model AuditoriaUsuario {
 
   @@index([targetUserId, createdAt])
   @@index([actorId])
+}
+
+// Sesión de acceso (D4.2A). Vigente: sin revokedAt, antes de expiresAt y con actividad reciente.
+// Las reglas y los plazos están en src/services/sesion.service.ts. Nunca guarda la credencial: solo su hash.
+model Sesion {
+  id             Int       @id @default(autoincrement())
+  userId         Int
+  // Cascade: una sesión no es historial y no debe impedir borrar una cuenta de demostración
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash      String    @unique
+  createdAt      DateTime  @default(now())
+  lastActivityAt DateTime  @default(now())
+  expiresAt      DateTime
+  revokedAt      DateTime?
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 // Persona

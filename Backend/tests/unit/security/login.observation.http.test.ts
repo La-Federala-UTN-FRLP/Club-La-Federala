@@ -8,14 +8,15 @@ import app from '../../../src/app';
 import { login } from '../../../src/services/auth.service';
 import { getAllLotes } from '../../../src/services/lote.service';
 import { initWebEnv } from '../../../src/config/env';
-import { loginRateLimiter } from '../../../src/middlewares/loginRateLimit.middleware';
-import { authHeader, useTestWebEnv } from '../../support/http';
+import { LOGIN_RATE_LIMIT_MAX_FAILED, loginRateLimiter } from '../../../src/middlewares/loginRateLimit.middleware';
+import { loginLimits } from '../../../src/utils/loginLimits';
+import { authHeader, CSRF, useTestWebEnv } from '../../support/http';
 import { A, B, T, selector, source, manifest, cases } from '../../support/loginObservation';
 
 useTestWebEnv({ env: { LOGIN_OBSERVATION_ENABLED: 'off' } });
 const loginMock = login as jest.Mock;
 const original = { mode: process.env.LOGIN_CLIENT_IP_MODE, revision: process.env.K_REVISION, render: process.env.RENDER };
-const base = { NODE_ENV:'test', DATABASE_URL:'postgresql://dummy:dummy@localhost:5432/dummy', JWT_SECRET:'unit-test-jwt-secret', STORAGE_PROVIDER:'gcs', GCS_BUCKET:'synthetic-unit-bucket' };
+const base = { NODE_ENV:'test', DATABASE_URL:'postgresql://dummy:dummy@localhost:5432/dummy', STORAGE_PROVIDER:'gcs', GCS_BUCKET:'synthetic-unit-bucket' };
 let logs: jest.SpyInstance;
 let warns: jest.SpyInstance;
 let errors: jest.SpyInstance;
@@ -27,7 +28,7 @@ function start(enabled = true, data = manifest({ cases: cases(24) })) {
 }
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 function attempt(n: number, body: object | string = {}, xff = A, url = '/api/auth/login') {
-    return request(app).post(url).set({ 'CF-Connecting-IP':currentClient, 'X-Forwarded-For':xff, 'X-Login-Observation-Selector':selector(n) }).send(body);
+    return request(app).post(url).set({ ...CSRF, 'CF-Connecting-IP':currentClient, 'X-Forwarded-For':xff, 'X-Login-Observation-Selector':selector(n) }).send(body);
 }
 beforeEach(() => {
     process.env.LOGIN_CLIENT_IP_MODE = 'legacy'; process.env.K_REVISION = source().K_REVISION; process.env.RENDER = 'true';
@@ -35,9 +36,9 @@ beforeEach(() => {
     logs = jest.spyOn(console,'log').mockImplementation(() => undefined);
     warns = jest.spyOn(console,'warn').mockImplementation(() => undefined);
     errors = jest.spyOn(console,'error').mockImplementation(() => undefined);
-    currentClient = `192.0.2.${client++}`;
+    currentClient = `192.0.2.${client++}`; loginLimits.reset();
     loginMock.mockImplementation(async ({ password }: { password: string }) => {
-        if (password === 'synthetic-good') return { user:{ id:1 }, token:'synthetic-token' };
+        if (password === 'synthetic-good') return { user:{ id:1 }, credencial:'synthetic-credential' };
         throw Object.assign(new Error('Credenciales inválidas'), { statusCode:401 });
     });
     (getAllLotes as jest.Mock).mockResolvedValue({ lotes:[], total:0 }); start();
@@ -52,9 +53,9 @@ afterEach(async () => {
 });
 
 describe('P2 mounted actual app with mocked business services, loopback only', () => {
-    test('L16/O20 route isolation, Express case/slash/query semantics, JWT/CORS/health remain', async () => {
+    test('L16/O20 route isolation, Express case/slash/query semantics, session/CORS/health remain', async () => {
         for (const [method,url] of [['get','/api/auth/login'],['head','/api/auth/login'],['options','/api/auth/login'],['get','/health'],['post','/api/auth/unknown']] as const) {
-            await request(app)[method](url).set('X-Login-Observation-Selector',selector(1));
+            await request(app)[method](url).set(CSRF).set('X-Login-Observation-Selector',selector(1));
         }
         expect(events()).toEqual([]);
         expect((await request(app).get('/api/lotes').set(authHeader('ADMINISTRADOR'))).status).toBe(200);
@@ -68,37 +69,38 @@ describe('P2 mounted actual app with mocked business services, loopback only', (
         expect(loginMock).not.toHaveBeenCalled();
     });
     test('O20 malformed JSON stops BEFORE route, valid JSON invalid schema observed before validation', async () => {
-        const malformed = await request(app).post('/api/auth/login').set('X-Login-Observation-Selector',selector()).set('Content-Type','application/json').send('{"sensitive-body":');
+        const malformed = await request(app).post('/api/auth/login').set(CSRF).set('X-Login-Observation-Selector',selector()).set('Content-Type','application/json').send('{"sensitive-body":');
         expect(malformed.status).toBe(400); expect(events()).toEqual([]);
         expect((await attempt(1)).status).toBe(400); expect(events()).toHaveLength(1); expect(loginMock).not.toHaveBeenCalled();
     });
     test('O20/O21 real 200/400/401/429 unchanged; selected 429 emits before limiter; no credential bypass', async () => {
         expect((await attempt(1,{ email:'synthetic@example.test', password:'synthetic-good' })).status).toBe(200); await flush();
         expect((await attempt(2)).status).toBe(400);
-        for (let i = 0; i < 9; i++) expect((await attempt(i + 3,{ email:'synthetic@example.test', password:'synthetic-bad' }, i % 2 ? A:B)).status).toBe(401);
+        for (let i = 0; i < 10; i++) expect((await attempt(i + 3,{ email:'synthetic@example.test', password:'synthetic-bad' }, i % 2 ? A:B)).status).toBe(401);
         const before = loginMock.mock.calls.length;
-        const blocked = await attempt(12,{ email:'synthetic@example.test', password:'synthetic-good' });
+        const blocked = await attempt(13,{ email:'synthetic@example.test', password:'synthetic-good' });
         expect(blocked.status).toBe(429); expect(loginMock.mock.calls.length).toBe(before);
         expect(blocked.body).toEqual({ success:false, code:'TOO_MANY_REQUESTS', message:'Demasiados intentos de inicio de sesión. Intentá nuevamente más tarde.' });
         expect(blocked.headers).toHaveProperty('ratelimit'); expect(blocked.headers).toHaveProperty('ratelimit-policy'); expect(blocked.headers).toHaveProperty('retry-after');
         expect(Object.keys(blocked.headers).some((key) => key.startsWith('x-ratelimit'))).toBe(false);
-        expect(events()).toHaveLength(12); expect(warns.mock.calls).toEqual([['[RATE_LIMIT] 429 POST /api/auth/login']]);
+        expect(events()).toHaveLength(13); expect(warns).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(warns.mock.calls[0][0])).toMatchObject({ message:'[RATE_LIMIT] 429 POST /api/auth/login', motivo:'cuenta' });
     });
     test('O21 enabled/off sequence identical status/body/quota headers/backend calls, successes refunded', async () => {
         async function sequence(enabled: boolean) {
-            start(enabled); await loginRateLimiter.resetKey(currentClient); loginMock.mockClear();
+            start(enabled); await loginRateLimiter.resetKey(currentClient); loginLimits.reset(); loginMock.mockClear();
             const results: unknown[] = [];
             for (let n = 1; n <= 15; n++) {
                 const body = n <= 3 ? { email:'synthetic@example.test', password:'synthetic-good' } : n === 4 ? {} : { email:'synthetic@example.test', password:'synthetic-bad' };
                 const res = await attempt(n,body,n % 2 ? A:B); await flush();
-                results.push({ status:res.status, body:res.body, rate:res.headers.ratelimit, policy:res.headers['ratelimit-policy'], retry:res.headers['retry-after'], cache:res.headers['cache-control'] });
+                results.push({ status:res.status, body:res.body, rate:res.headers.ratelimit, policy:res.headers['ratelimit-policy'], retry:res.headers['retry-after'] !== undefined, cache:res.headers['cache-control'] });
             }
             return { results, calls:loginMock.mock.calls.length };
         }
         const off = await sequence(false); const on = await sequence(true); expect(on).toEqual(off); expect(events()).toHaveLength(15);
     });
     test.each([200,400,401,429])('O25 synchronous production sink failure preserves HTTP %i and latches off', async (status) => {
-        if (status === 429) { start(false); for (let i = 0; i < 10; i++) await attempt(1); start(); }
+        if (status === 429) { start(false); for (let i = 0; i < LOGIN_RATE_LIMIT_MAX_FAILED; i++) await attempt(1); start(); }
         logs.mockImplementation(() => { throw Object.assign(new Error('sensitive-sink-message'), { cause:'sensitive-cause' }); });
         const body = status === 400 || status === 429 ? {} : { email:'synthetic@example.test', password:status === 200 ? 'synthetic-good':'synthetic-bad' };
         expect((await attempt(1,body)).status).toBe(status);
@@ -106,7 +108,7 @@ describe('P2 mounted actual app with mocked business services, loopback only', (
     });
     test('O24/O28 bearer/body/query/expected/socket data absent from all observer output and responses', async () => {
         const res = await request(app).post('/api/auth/login?expectedIp=sensitive-query')
-            .set({ 'CF-Connecting-IP':currentClient, 'X-Forwarded-For':B, 'X-Login-Observation-Selector':selector(),
+            .set({ ...CSRF, 'CF-Connecting-IP':currentClient, 'X-Forwarded-For':B, 'X-Login-Observation-Selector':selector(),
                 Authorization:'Bearer sensitive-bearer', Cookie:'private=sensitive-cookie', 'X-Expected-Ip':B, 'X-Match':'true' })
             .send({ expectedIp:B, match:true, expectedHash:'sensitive-hash', password:'sensitive-password' });
         expect(res.status).toBe(400); expect(events()[0].match).toBe(false);
@@ -117,7 +119,7 @@ describe('P2 mounted actual app with mocked business services, loopback only', (
     test('O07/O29 actual Node raw duplicate XFF and selector behavior at mounted login', async () => {
         const server = createServer(app);
         await withServer(server, async (port) => {
-            const common = ['Host','localhost','Content-Type','application/json','Content-Length','2','Connection','close','CF-Connecting-IP',currentClient];
+            const common = ['Host','localhost','Content-Type','application/json','Content-Length','2','Connection','close','CF-Connecting-IP',currentClient,...Object.entries(CSRF).flat()];
             const send = (headers: string[]) => new Promise<number>((resolve,reject) => {
                 const call = httpRequest({ host:'127.0.0.1',port,path:'/api/auth/login',method:'POST',headers }, (res) => { res.resume(); res.once('end',() => resolve(res.statusCode!)); });
                 call.once('error',reject); call.end('{}');

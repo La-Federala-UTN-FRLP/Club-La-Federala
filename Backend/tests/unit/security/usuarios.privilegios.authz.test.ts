@@ -7,6 +7,7 @@ jest.mock('../../../src/config/prisma', () => {
     const cliente: any = {
         user: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn(), count: jest.fn() },
         auditoriaUsuario: { create: jest.fn() },
+        sesion: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
         $executeRaw: jest.fn(),
         $queryRaw: jest.fn(),
     };
@@ -14,8 +15,8 @@ jest.mock('../../../src/config/prisma', () => {
     return { __esModule: true, default: cliente };
 });
 
-jest.mock('bcrypt', () => ({
-    hash: jest.fn().mockResolvedValue('hashed'),
+jest.mock('../../../src/services/password.service', () => ({
+    hashPassword: jest.fn().mockResolvedValue('hashed'),
 }));
 
 import request from 'supertest';
@@ -31,7 +32,7 @@ const prisma = prismaReal as unknown as {
 
 useTestWebEnv();
 
-// Usuarios existentes en el escenario (el actor GESTOR es el id 1 del token).
+// Usuarios existentes en el escenario (el actor GESTOR es el id 1).
 const ACTIVA = { estado: 'ACTIVO', activadoAt: new Date('2026-01-01'), inmobiliariaId: null };
 const USUARIOS: Record<number, { id: number; username: string; email: string; role: string } & typeof ACTIVA> = {
     1: { id: 1, username: 'gestor', email: 'gestor@mail.com', role: 'GESTOR', ...ACTIVA },

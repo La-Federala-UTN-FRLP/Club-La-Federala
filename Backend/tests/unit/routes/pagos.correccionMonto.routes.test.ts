@@ -1,5 +1,5 @@
 // AI-063 (M2, sección 12): la corrección de monto reutiliza el RBAC del reemplazo de plan
-// (ADMINISTRADOR y GESTOR) y toma el responsable del token, nunca del cuerpo.
+// (ADMINISTRADOR y GESTOR) y toma el responsable de la sesión, nunca del cuerpo.
 jest.mock('../../../src/services/pago.service', () => ({
     corregirMontoVenta: jest.fn(),
 }));
@@ -7,7 +7,7 @@ jest.mock('../../../src/services/pago.service', () => ({
 import request from 'supertest';
 import app from '../../../src/app';
 import { corregirMontoVenta } from '../../../src/services/pago.service';
-import { authHeader, useTestWebEnv } from '../../support/http';
+import { authHeader, CSRF, useTestWebEnv } from '../../support/http';
 
 /** Email de la identidad de prueba que firma `authHeader` (tests/support/http.ts). */
 const TEST_EMAIL = 'test@example.com';
@@ -34,8 +34,8 @@ beforeEach(() => {
 });
 
 describe('POST /api/ventas/:ventaId/pagos/plan/corregir-monto — permisos', () => {
-    test('sin token responde 401 sin llamar al service', async () => {
-        const res = await request(app).post(RUTA).send(cuerpo);
+    test('sin sesión responde 401 sin llamar al service', async () => {
+        const res = await request(app).post(RUTA).set(CSRF).send(cuerpo);
 
         expect(res.status).toBe(401);
         expect(corregirMock).not.toHaveBeenCalled();
@@ -51,7 +51,7 @@ describe('POST /api/ventas/:ventaId/pagos/plan/corregir-monto — permisos', () 
         },
     );
 
-    test.each([['ADMINISTRADOR'], ['GESTOR']])('%s corrige: 201 y el responsable sale del token', async (role) => {
+    test.each([['ADMINISTRADOR'], ['GESTOR']])('%s corrige: 201 y el responsable sale de la sesión', async (role) => {
         const res = await request(app)
             .post(RUTA)
             .set(authHeader(role))

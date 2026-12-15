@@ -8,7 +8,6 @@ import {
 const baseWeb = (overrides: Record<string, string | undefined> = {}) => ({
     NODE_ENV: 'development',
     DATABASE_URL: 'postgresql://user:pass@localhost:5432/federala',
-    JWT_SECRET: 'unit-test-jwt-secret',
     SUPABASE_URL: 'https://example.supabase.co',
     SUPABASE_SERVICE_KEY: 'unit-test-service-key',
     ...overrides,
@@ -23,7 +22,7 @@ describe('parseWebEnv', () => {
         const env = parseWebEnv(baseWeb());
 
         expect(env.port).toBe(3000);
-        expect(env.jwtExpiresIn).toBe('2h');
+        expect(env.sessionCookieSecure).toBe(true);
         expect(env.storageProvider).toBe('supabase');
         expect(env.supabaseBucket).toBe('lotes-files');
         expect(env.gcsBucket).toBe('');
@@ -43,7 +42,7 @@ describe('parseWebEnv', () => {
     });
 
     test('faltan secretos requeridos', () => {
-        for (const key of ['JWT_SECRET', 'SUPABASE_URL', 'SUPABASE_SERVICE_KEY'] as const) {
+        for (const key of ['SUPABASE_URL', 'SUPABASE_SERVICE_KEY'] as const) {
             expect(() => parseWebEnv(baseWeb({ [key]: undefined }))).toThrow(EnvValidationError);
         }
     });
@@ -73,11 +72,11 @@ describe('parseWebEnv', () => {
     });
 
     test('errores no incluyen valores secretos', () => {
-        const secret = 'super-secret-jwt-value-xyz';
+        const secret = 'super-secret-service-key-xyz';
         try {
             parseWebEnv(
                 baseWeb({
-                    JWT_SECRET: secret,
+                    SUPABASE_SERVICE_KEY: secret,
                     DATABASE_URL: '',
                 }),
             );
@@ -90,7 +89,6 @@ describe('parseWebEnv', () => {
 
     test.each([
         ['DATABASE_URL', '   '],
-        ['JWT_SECRET', '   '],
         ['SUPABASE_SERVICE_KEY', '   '],
     ] as const)('%s solo whitespace es inválido', (key, value) => {
         expect(() => parseWebEnv(baseWeb({ [key]: value }))).toThrow(EnvValidationError);
@@ -98,19 +96,16 @@ describe('parseWebEnv', () => {
 
     test('secret válido conserva el input exacto sin trim', () => {
         const databaseUrl = '  postgresql://user:pass@localhost:5432/federala  ';
-        const jwtSecret = '  unit-test-jwt-secret  ';
         const serviceKey = '  unit-test-service-key  ';
 
         const env = parseWebEnv(
             baseWeb({
                 DATABASE_URL: databaseUrl,
-                JWT_SECRET: jwtSecret,
                 SUPABASE_SERVICE_KEY: serviceKey,
             }),
         );
 
         expect(env.databaseUrl).toBe(databaseUrl);
-        expect(env.jwtSecret).toBe(jwtSecret);
         expect(env.supabaseServiceKey).toBe(serviceKey);
     });
 });
@@ -153,58 +148,24 @@ describe('parseJobEnv', () => {
     });
 });
 
-describe('parseWebEnv — JWT_SECRET en production', () => {
+describe('parseWebEnv — cookie de sesión', () => {
     const prod = (overrides: Record<string, string | undefined> = {}) =>
         baseWeb({ NODE_ENV: 'production', FRONTEND_URL: 'https://app.example.com', ...overrides });
 
-    test('menos de 32 caracteres → falla al arrancar', () => {
-        try {
-            parseWebEnv(prod({ JWT_SECRET: 'x'.repeat(31) }));
-            throw new Error('debía fallar');
-        } catch (error) {
-            expect(error).toBeInstanceOf(EnvValidationError);
-            expect((error as EnvValidationError).issues).toEqual([
-                'JWT_SECRET: JWT_SECRET must be at least 32 characters when NODE_ENV is production',
-            ]);
-        }
+    test.each([undefined, '', 'false'])('SESSION_COOKIE_INSECURE_LOCAL=%j → Secure', (valor) => {
+        expect(parseWebEnv(baseWeb({ SESSION_COOKIE_INSECURE_LOCAL: valor })).sessionCookieSecure).toBe(true);
+        expect(parseWebEnv(prod({ SESSION_COOKIE_INSECURE_LOCAL: valor })).sessionCookieSecure).toBe(true);
     });
 
-    test('32 caracteres o más → válido', () => {
-        expect(parseWebEnv(prod({ JWT_SECRET: 'x'.repeat(32) })).jwtSecret).toHaveLength(32);
+    test('true permite HTTP solo fuera de producción', () => {
+        expect(parseWebEnv(baseWeb({ SESSION_COOKIE_INSECURE_LOCAL: 'true' })).sessionCookieSecure).toBe(false);
+        expect(() => parseWebEnv(prod({ SESSION_COOKIE_INSECURE_LOCAL: 'true' }))).toThrow(
+            'SESSION_COOKIE_INSECURE_LOCAL is not allowed when NODE_ENV is production',
+        );
     });
 
-    test('los espacios no cuentan para el mínimo', () => {
-        expect(() => parseWebEnv(prod({ JWT_SECRET: `  ${'x'.repeat(30)}  ` }))).toThrow(EnvValidationError);
-    });
-
-    test.each(['development', 'test'])('%s: un secreto corto sigue siendo válido (compatibilidad local)', (NODE_ENV) => {
-        expect(() => parseWebEnv(baseWeb({ NODE_ENV, JWT_SECRET: 'corto' }))).not.toThrow();
-    });
-});
-
-describe('parseWebEnv — JWT_EXPIRES_IN', () => {
-    test.each(['2h', '30m', '1d', '7 days', '1.5h'])('%s → válido', (JWT_EXPIRES_IN) => {
-        expect(parseWebEnv(baseWeb({ JWT_EXPIRES_IN })).jwtExpiresIn).toBe(JWT_EXPIRES_IN);
-    });
-
-    test.each([
-        ['abc', /not a valid duration/],
-        ['10x', /not a valid duration/],
-        ['3600', /must include a time unit/],
-        ['-1h', /must be a positive duration/],
-        ['0s', /must be a positive duration/],
-    ])('%s → falla al arrancar', (JWT_EXPIRES_IN, motivo) => {
-        try {
-            parseWebEnv(baseWeb({ JWT_EXPIRES_IN }));
-            throw new Error('debía fallar');
-        } catch (error) {
-            expect(error).toBeInstanceOf(EnvValidationError);
-            expect((error as EnvValidationError).issues.join(' ')).toMatch(motivo);
-        }
-    });
-
-    test('ausente → default 2h', () => {
-        expect(parseWebEnv(baseWeb({ JWT_EXPIRES_IN: undefined })).jwtExpiresIn).toBe('2h');
+    test('otro valor falla al arrancar', () => {
+        expect(() => parseWebEnv(baseWeb({ SESSION_COOKIE_INSECURE_LOCAL: '1' }))).toThrow(EnvValidationError);
     });
 });
 
@@ -308,14 +269,12 @@ describe('parseWebEnv — STORAGE_PROVIDER', () => {
         );
     });
 
-    test('gcs en production sigue exigiendo FRONTEND_URL y el largo de JWT_SECRET', () => {
-        const jwtSecret = 'x'.repeat(32);
+    test('gcs en production sigue exigiendo FRONTEND_URL', () => {
         expect(() =>
             parseWebEnv(
                 gcsBase({
                     NODE_ENV: 'production',
                     FRONTEND_URL: undefined,
-                    JWT_SECRET: jwtSecret,
                 }),
             ),
         ).toThrow(EnvValidationError);
@@ -324,12 +283,10 @@ describe('parseWebEnv — STORAGE_PROVIDER', () => {
             gcsBase({
                 NODE_ENV: 'production',
                 FRONTEND_URL: 'https://app.example.com',
-                JWT_SECRET: jwtSecret,
             }),
         );
         expect(env.storageProvider).toBe('gcs');
         expect(env.frontendUrl).toBe('https://app.example.com');
-        expect(env.jwtSecret).toBe(jwtSecret);
     });
 
     test.each([
@@ -377,13 +334,11 @@ describe('parseWebEnv — STORAGE_PROVIDER', () => {
     });
 
     test('los errores de storage no incluyen secretos ni el valor rechazado', () => {
-        const jwtSecret = 'super-secret-jwt-value-xyz';
         const serviceKey = 'super-secret-service-key-xyz';
         const bucket = 'gs://federala-staging-files-28822223940';
         try {
             parseWebEnv(
                 gcsBase({
-                    JWT_SECRET: jwtSecret,
                     SUPABASE_SERVICE_KEY: serviceKey,
                     GCS_BUCKET: bucket,
                 }),
@@ -392,7 +347,6 @@ describe('parseWebEnv — STORAGE_PROVIDER', () => {
         } catch (error) {
             expect(error).toBeInstanceOf(EnvValidationError);
             const message = (error as EnvValidationError).issues.join(' ');
-            expect(message).not.toContain(jwtSecret);
             expect(message).not.toContain(serviceKey);
             expect(message).not.toContain(bucket);
             expect(message).toMatch(/GCS_BUCKET/);

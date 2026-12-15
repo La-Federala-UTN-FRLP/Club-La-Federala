@@ -97,10 +97,10 @@ describe('resolveCorsOrigin', () => {
 
 // ─── Contrato HTTP de CORS (app real) ─────────────────────────────────────────
 // CORS es política del navegador: decide qué origins pueden leer respuestas desde JS. No protege
-// el API frente a clientes no-browser (curl, Postman, server-to-server): eso lo hacen JWT + RBAC.
-// La auth es Bearer en Authorization, sin cookies, así que el API no anuncia
-// Access-Control-Allow-Credentials.
-describe('CORS por HTTP (Bearer-only, sin credentials)', () => {
+// el API frente a clientes no-browser (curl, Postman, server-to-server): eso lo hacen la sesión, el RBAC
+// y la protección CSRF. El frontend usa la API en su mismo origen, así que el API no anuncia
+// Access-Control-Allow-Credentials: ningún otro origen puede leer una respuesta autenticada.
+describe('CORS por HTTP (sin credentials)', () => {
     const FRONT = 'https://app.example.com';
     const ENV_ORIGINAL = process.env.FRONTEND_URL;
 
@@ -137,16 +137,16 @@ describe('CORS por HTTP (Bearer-only, sin credentials)', () => {
         expect(res.headers).not.toHaveProperty('access-control-allow-credentials');
     });
 
-    test('preflight de origin permitido → 204 con Authorization y Content-Type permitidos, sin ACAC', async () => {
+    test('preflight de origin permitido → 204 con Content-Type y la cabecera CSRF permitidos, sin ACAC ni Authorization', async () => {
         const res = await request(app)
             .options('/api/lotes')
             .set('Origin', FRONT)
             .set('Access-Control-Request-Method', 'POST')
-            .set('Access-Control-Request-Headers', 'authorization,content-type');
+            .set('Access-Control-Request-Headers', 'x-csrf-protection,content-type');
         expect(res.status).toBe(204);
         expect(res.headers['access-control-allow-origin']).toBe(FRONT);
         const allowHeaders = String(res.headers['access-control-allow-headers']).toLowerCase().split(/\s*,\s*/);
-        expect(allowHeaders).toEqual(expect.arrayContaining(['authorization', 'content-type']));
+        expect(allowHeaders.sort()).toEqual(['content-type', 'x-csrf-protection']);
         const allowMethods = String(res.headers['access-control-allow-methods']).split(',');
         expect(allowMethods).toEqual(expect.arrayContaining(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']));
         expect(res.headers).not.toHaveProperty('access-control-allow-credentials');
@@ -157,16 +157,17 @@ describe('CORS por HTTP (Bearer-only, sin credentials)', () => {
             .options('/api/lotes')
             .set('Origin', 'https://evil.example')
             .set('Access-Control-Request-Method', 'POST')
-            .set('Access-Control-Request-Headers', 'authorization');
+            .set('Access-Control-Request-Headers', 'x-csrf-protection');
         expect(res.headers).not.toHaveProperty('access-control-allow-origin');
         expect(res.headers).not.toHaveProperty('access-control-allow-credentials');
     });
 
-    test('request autenticada cross-origin: el Bearer llega y la respuesta lleva ACAO sin ACAC', async () => {
-        const res = await request(app).get('/api/lotes').set('Origin', FRONT).set('Authorization', 'Bearer token-invalido');
-        // 401 propio de authenticate: el header Authorization se procesó (CORS no lo filtra).
+    test('un 401 de la API también lleva ACAO sin ACAC, para que el frontend pueda leerlo', async () => {
+        const res = await request(app).get('/api/lotes').set('Origin', FRONT);
         expect(res.status).toBe(401);
         expect(res.headers['access-control-allow-origin']).toBe(FRONT);
         expect(res.headers).not.toHaveProperty('access-control-allow-credentials');
+        expect(res.headers.vary).toMatch(/Cookie/);
+        expect(res.headers.vary).toMatch(/Origin/);
     });
 });

@@ -32,11 +32,6 @@ jobs:
       run:
         working-directory: frontend
 
-    env:
-      # API ficticia para el build de Hosting: el dominio .invalid nunca resuelve (RFC 6761).
-      # No es la URL de staging y no se usa para llamar a nada.
-      HOSTING_TEST_API_BASE_URL: https://api.example.invalid/api
-
     steps:
       # Actions fijadas por SHA del repositorio oficial; el comentario indica la release.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,22 +84,23 @@ jobs:
       - name: Build
         run: npm run build
 
-      # El guard debe rechazar el build de Hosting cuando falta la URL de la API.
-      - name: Guard de Hosting sin URL
+      # El guard debe rechazar el build de Hosting con un flag de desarrollo activo.
+      - name: Guard de Hosting
+        env:
+          VITE_RBAC_DISABLE_UI: 'true'
         run: |
           if out=$(npm run build:hosting 2>&1); then
             echo "$out"
-            echo "::error::build:hosting compiló sin VITE_API_BASE_URL"
+            echo "::error::build:hosting compiló con VITE_RBAC_DISABLE_UI=true"
             exit 1
           fi
-          echo "$out" | grep -F "Hosting requiere VITE_API_BASE_URL"
+          echo "$out" | grep -F "Hosting requiere VITE_RBAC_DISABLE_UI"
 
-      - name: Build de Hosting (API ficticia)
-        env:
-          VITE_API_BASE_URL: ${{ env.HOSTING_TEST_API_BASE_URL }}
+      - name: Build de Hosting
         run: npm run build:hosting
 
+      # La API es /api en el mismo origen: el bundle no lleva la URL de ningún backend.
       - name: Verificar artefacto de Hosting
         run: |
-          grep -rqF "$HOSTING_TEST_API_BASE_URL" dist/assets
           test -f dist/index.html
+          if grep -rqE 'run\.app|localhost:3000' dist; then echo "::error::el bundle contiene la URL de un backend"; exit 1; fi

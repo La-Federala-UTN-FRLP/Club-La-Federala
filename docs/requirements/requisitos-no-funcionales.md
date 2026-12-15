@@ -2,7 +2,7 @@
 
 | ID | Categoría | Requisito | Criterio de validación | Estado |
 |---|---|---|---|---|
-| RNF-001 | Seguridad | Rutas protegidas con JWT y rol. | Pruebas de acceso. | Implementado |
+| RNF-001 | Seguridad | Rutas protegidas con sesión revocable y rol. | Pruebas de acceso. | Implementado |
 | RNF-002 | Seguridad | Secretos por variables de entorno. | Sin claves en código/docs. | Implementado |
 | RNF-003 | Trazabilidad | Bajas lógicas conservan fecha y estado. | Flujos desactivar/reactivar. | Implementado |
 | RNF-004 | Mantenibilidad | Frontend separado en páginas, componentes, API y utilidades. | Revisión de `frontend/src`. | Implementado |

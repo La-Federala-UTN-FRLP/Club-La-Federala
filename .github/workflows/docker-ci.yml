@@ -202,13 +202,12 @@ jobs:
         run: docker run --rm --network "$CI_NET" -e DATABASE_URL="$CI_DATABASE_URL" "$RUNTIME_IMAGE" node dist/jobs/runExpirations.js
 
       # Sin red: valores ficticios que pasan la validación de producción. El arranque no se conecta a la
-      # base ni al storage; /health no los usa. JWT_SECRET es aleatorio y solo vive en este contenedor.
+      # base ni al storage; /health no los usa.
       # PORT=8080 como lo inyecta Cloud Run: comprueba que el servidor escucha donde indica PORT.
       - name: Arranque del servidor y /health
         run: |
           docker run -d --name "$CI_WEB" --network none \
             -e PORT=8080 \
-            -e JWT_SECRET="$(openssl rand -hex 32)" \
             -e FRONTEND_URL=https://frontend.example.invalid \
             -e DATABASE_URL=postgresql://ci:ci@db.example.invalid:5432/ci \
             -e STORAGE_PROVIDER=gcs -e GCS_BUCKET=federala-ci-dummy \

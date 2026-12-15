@@ -6,6 +6,7 @@ La fuente del modelo es [`Backend/prisma/schema.prisma`](../../Backend/prisma/sc
 |---|---|---|
 | User | Identidad de acceso: credenciales, rol y estado ([identidad-y-acceso.md](identidad-y-acceso.md)). | Persona, inmobiliaria (N:1), archivos. |
 | AuditoriaUsuario | Eventos administrativos de cuentas. | Actor y usuario afectado. |
+| Sesion | Sesiones de acceso; guarda el hash de la credencial. | Usuario. |
 | Persona | Persona física/jurídica y grupo familiar. | Lotes, reservas, ventas, alquileres. |
 | Lote | Inventario territorial y comercial. | Fracción, ubicación, propietario, reservas, ventas, prioridades, promociones y archivos. |
 | Reserva | Negociación temporal. | Lote, cliente, inmobiliaria, ofertas y venta. |

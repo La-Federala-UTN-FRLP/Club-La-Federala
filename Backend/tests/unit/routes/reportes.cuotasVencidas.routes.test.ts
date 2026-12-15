@@ -9,7 +9,7 @@ jest.mock('../../../src/config/prisma', () => ({
 import request from 'supertest';
 import app from '../../../src/app';
 import prisma from '../../../src/config/prisma';
-import { authHeader, useTestWebEnv } from '../../support/http';
+import { authHeader, sessionHeader, useTestWebEnv } from '../../support/http';
 import { AHORA_CORTE, DATOS_CUOTAS, PrismaCuotasFake, fijarAhora } from '../../support/fakes/cuotaVencida.fake';
 
 const db = prisma as unknown as PrismaCuotasFake;
@@ -161,17 +161,15 @@ describe('GET /api/reportes/cuotas-vencidas — validación (400 VALIDATION_ERRO
 });
 
 describe('GET /api/reportes/cuotas-vencidas — permisos', () => {
-    test('sin token → 401', async () => {
+    test('sin sesión → 401', async () => {
         const res = await request(app).get('/api/reportes/cuotas-vencidas?moneda=USD');
         expect(res.status).toBe(401);
         expect(res.body).toMatchObject({ success: false, code: 'UNAUTHORIZED' });
         expect(db.cuotaPlanPago.findMany).not.toHaveBeenCalled();
     });
 
-    test('token inválido → 401', async () => {
-        const spy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-        const res = await request(app).get('/api/reportes/cuotas-vencidas?moneda=USD').set({ Authorization: 'Bearer no-es-un-jwt' });
-        spy.mockRestore();
+    test('sesión inválida → 401', async () => {
+        const res = await request(app).get('/api/reportes/cuotas-vencidas?moneda=USD').set(sessionHeader(999));
         expect(res.status).toBe(401);
         expect(res.body).toMatchObject({ success: false, code: 'UNAUTHORIZED' });
         expect(db.cuotaPlanPago.findMany).not.toHaveBeenCalled();

@@ -269,7 +269,7 @@ export async function exportarReporte(ruta, filtros = {}) {
   try {
     const res = await http(`${BASE}/${ruta}.xlsx${buildQuery(filtros)}`, { method: "GET", signal });
 
-    // Un error nunca viene en binario: ante validación fallida, sin token o sin rol, el backend
+    // Un error nunca viene en binario: ante validación fallida, sin sesión o sin rol, el backend
     // responde el JSON de error. Por eso se mira `res.ok` antes de tocar el cuerpo como archivo.
     if (!res.ok) {
       const data = await jsonSeguro(res);

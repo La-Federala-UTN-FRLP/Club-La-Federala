@@ -27,7 +27,7 @@ import request from 'supertest';
 import app from '../../../src/app';
 import * as FileService from '../../../src/services/file.service';
 import prisma from '../../../src/config/prisma';
-import { authHeader, INVALID_PATH_IDS, useTestWebEnv } from '../../support/http';
+import { authHeader, CSRF, INVALID_PATH_IDS, useTestWebEnv } from '../../support/http';
 
 const service = FileService as unknown as Record<string, jest.Mock>;
 const archivosFindUnique = prisma.archivos.findUnique as jest.Mock;
@@ -253,8 +253,8 @@ describe('PUT /api/files/:id — eliminada', () => {
         expect(res.status).toBe(404);
     });
 
-    test('sin token también responde 404: no hay ruta que autentique', async () => {
-        const res = await request(app).put('/api/files/12').send({ nombreArchivo: 'x.pdf' });
+    test('sin sesión también responde 404: no hay ruta que autentique', async () => {
+        const res = await request(app).put('/api/files/12').set(CSRF).send({ nombreArchivo: 'x.pdf' });
         expect(res.status).toBe(404);
     });
 

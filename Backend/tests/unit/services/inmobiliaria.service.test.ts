@@ -455,6 +455,30 @@ describe('updateInmobiliaria', () => {
 });
 
 describe('eliminarInmobiliaria', () => {
+    const ACTOR = { id: 1 };
+
+    beforeEach(() => {
+        prismaMock.user.findMany.mockResolvedValue([]);
+    });
+
+    test('cierra las sesiones de cada cuenta de la inmobiliaria y audita solo las que tenían', async () => {
+        prismaMock.inmobiliaria.findUnique.mockResolvedValue(buildPrismaInmobiliaria({ id: 7 }));
+        prismaMock.inmobiliaria.update.mockResolvedValue(buildPrismaInmobiliaria({ id: 7, estadoOperativo: 'ELIMINADO' }));
+        prismaMock.user.findMany.mockResolvedValue([{ id: 20 }, { id: 21 }]);
+        prismaMock.sesion.updateMany.mockResolvedValueOnce({ count: 3 }).mockResolvedValueOnce({ count: 0 });
+        stubDetailMetricCounts(ZERO_METRICS);
+
+        await eliminarInmobiliaria(7, ACTOR);
+
+        expect(prismaMock.sesion.updateMany.mock.calls.map(([args]) => args.where)).toEqual([
+            { userId: 20, revokedAt: null },
+            { userId: 21, revokedAt: null },
+        ]);
+        expect(prismaMock.auditoriaUsuario.create.mock.calls).toEqual([[{
+            data: { actorId: 1, targetUserId: 20, accion: 'REVOCACION_SESIONES', detalles: { motivos: ['BAJA_INMOBILIARIA'], sesiones: 3 } },
+        }]]);
+    });
+
     test('hace soft delete: ELIMINADO + fechaBaja y devuelve la entidad', async () => {
         const baja = new Date('2026-03-01T12:00:00.000Z');
         prismaMock.inmobiliaria.findUnique.mockResolvedValue(buildPrismaInmobiliaria({ id: 7 }));
@@ -467,7 +491,7 @@ describe('eliminarInmobiliaria', () => {
         );
         stubDetailMetricCounts(ZERO_METRICS);
 
-        const result = await eliminarInmobiliaria(7);
+        const result = await eliminarInmobiliaria(7, ACTOR);
         const data = prismaMock.inmobiliaria.update.mock.calls[0][0].data;
 
         expect(data.estadoOperativo).toBe('ELIMINADO');
@@ -484,7 +508,7 @@ describe('eliminarInmobiliaria', () => {
 
     test('lanza 404 si no existe', async () => {
         prismaMock.inmobiliaria.findUnique.mockResolvedValue(null);
-        await expectStatusCode(() => eliminarInmobiliaria(999), 404);
+        await expectStatusCode(() => eliminarInmobiliaria(999, ACTOR), 404);
         expect(prismaMock.inmobiliaria.update).not.toHaveBeenCalled();
     });
 
@@ -492,8 +516,8 @@ describe('eliminarInmobiliaria', () => {
         prismaMock.inmobiliaria.findUnique.mockResolvedValue(
             buildPrismaInmobiliaria({ estadoOperativo: 'ELIMINADO' }),
         );
-        await expect(eliminarInmobiliaria(7)).rejects.toThrow(/ya está eliminada/i);
-        await expectStatusCode(() => eliminarInmobiliaria(7), 409);
+        await expect(eliminarInmobiliaria(7, ACTOR)).rejects.toThrow(/ya está eliminada/i);
+        await expectStatusCode(() => eliminarInmobiliaria(7, ACTOR), 409);
         expect(prismaMock.inmobiliaria.update).not.toHaveBeenCalled();
     });
 });

@@ -7,7 +7,7 @@ Compara lo que permite el backend con lo que muestra el frontend, para cada rol.
 - **Fuente:** el código, sin pruebas manuales. Cada fila tiene su referencia `archivo:línea`.
   - Backend: `Backend/src/routes/*.routes.ts` (roles de `authorize()`) y las reglas extra de `services/`, `controllers/` y `utils/`.
   - Frontend: `frontend/src/lib/auth/rbac.js` (permisos por rol), `rbac.ui.js` (módulos y helpers), `App.jsx` (rutas) y las condiciones de cada pantalla.
-- Los endpoints son relativos a `/api`. `POST /auth/login` es público y no aparece en las tablas.
+- Los endpoints son relativos a `/api`. `POST /auth/login` y `POST /auth/logout` son públicos, y `GET /auth/me` admite cualquier rol: no aparecen en las tablas.
 
 **Cómo leer las columnas**
 

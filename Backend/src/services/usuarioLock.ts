@@ -12,8 +12,10 @@
 // Se libera solo al terminar la transacción. Es un lock de PostgreSQL: vale entre instancias del
 // backend. La administración de cuentas es esporádica, así que serializarla no tiene costo práctico.
 //
-// Orden de bloqueos: administración de usuarios → inmobiliaria → usuario. La baja de una inmobiliaria
-// solo toma su propia fila, así que no puede formar un ciclo con una vinculación.
+// La baja de una inmobiliaria también lo toma, porque cierra las sesiones de todas sus cuentas (D4.2A).
+//
+// Orden de bloqueos: administración de usuarios → inmobiliaria → usuario → sesiones. El login no toma el
+// primero, pero respeta el orden de los demás (bloquearCuentaParaSesion).
 import { EstadoOperativo, Prisma } from '../generated/prisma';
 
 // Clave arbitraria y fija; no debe reutilizarse para otro advisory lock.
@@ -35,4 +37,21 @@ export async function bloquearInmobiliariaParaVincular(
   const [inmobiliaria] = await tx.$queryRaw<Array<{ estadoOperativo: EstadoOperativo }>>`
     SELECT "estadoOperativo" FROM "Inmobiliaria" WHERE "id" = ${inmobiliariaId} FOR SHARE`;
   return inmobiliaria ?? null;
+}
+
+/**
+ * Retiene la cuenta, y la inmobiliaria que tenía al leerla, mientras se crea una sesión (D4.2A). FOR SHARE
+ * choca con cualquier UPDATE de esas filas, así que login y cambio administrativo se ordenan:
+ * - el cambio confirma primero: el login espera, relee la cuenta ya cambiada y no crea la sesión;
+ * - el login confirma primero: el cambio espera y después revoca también esa sesión.
+ * Dos logins de la misma cuenta no se bloquean entre sí.
+ */
+export async function bloquearCuentaParaSesion(
+  tx: Prisma.TransactionClient,
+  cuenta: { id: number; inmobiliariaId: number | null },
+): Promise<void> {
+  if (cuenta.inmobiliariaId !== null) {
+    await tx.$queryRaw`SELECT "id" FROM "Inmobiliaria" WHERE "id" = ${cuenta.inmobiliariaId} FOR SHARE`;
+  }
+  await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${cuenta.id} FOR SHARE`;
 }

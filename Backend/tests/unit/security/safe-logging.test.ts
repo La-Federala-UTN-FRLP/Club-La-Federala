@@ -15,18 +15,16 @@ jest.mock('../../../src/services/reserva.service', () => ({
 
 import { inspect } from 'util';
 import request from 'supertest';
-import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import type { NextFunction, Request, Response } from 'express';
 import app from '../../../src/app';
-import { authHeader, useTestWebEnv } from '../../support/http';
+import { authHeader, CSRF, sessionHeader, useTestWebEnv } from '../../support/http';
 import { validate } from '../../../src/middlewares/validation.middleware';
 import { createReservaController } from '../../../src/controllers/reserva.controller';
 import { login } from '../../../src/services/auth.service';
 import { createUser } from '../../../src/services/usuario.service';
 import { createReserva } from '../../../src/services/reserva.service';
 
-const JWT_SECRET = 'unit-test-jwt-secret';
 const SECRET_PASSWORD = 'super-secret-logging-test-123';
 const LOGIN_EMAIL = 'logging.test@example.com';
 
@@ -63,22 +61,25 @@ afterEach(() => {
 
 describe('POST /api/auth/login — no expone credenciales en logs', () => {
     test('login válido: ni la contraseña ni el email aparecen en consola', async () => {
-        loginMock.mockResolvedValue({ user: { id: 1 }, token: 'fake-token' });
+        loginMock.mockResolvedValue({ user: { id: 1 }, credencial: 'credencial-nueva-de-prueba' });
 
         const res = await request(app)
             .post('/api/auth/login')
+            .set(CSRF)
             .send({ email: LOGIN_EMAIL, password: SECRET_PASSWORD });
 
         expect(res.status).toBe(200);
-        expect(loginMock).toHaveBeenCalledWith({ email: LOGIN_EMAIL, password: SECRET_PASSWORD });
+        expect(loginMock).toHaveBeenCalledWith({ email: LOGIN_EMAIL, password: SECRET_PASSWORD }, expect.anything());
         const output = consoleOutput();
         expect(output).not.toContain(SECRET_PASSWORD);
         expect(output).not.toContain(LOGIN_EMAIL);
+        expect(output).not.toContain('credencial-nueva-de-prueba');
     });
 
     test('login inválido (Zod): 400 con el contrato actual y sin la contraseña en consola ni respuesta', async () => {
         const res = await request(app)
             .post('/api/auth/login')
+            .set(CSRF)
             .send({ email: 'no-es-un-email', password: SECRET_PASSWORD });
 
         expect(res.status).toBe(400);
@@ -133,33 +134,29 @@ describe('validate() — conserva el parsing de Zod', () => {
     });
 });
 
-describe('authenticate — errores JWT esperados sin token ni stack en logs', () => {
-    test('token expirado: 401 "Token expirado" y solo una línea [AUTH] sin el token', async () => {
-        const expired = jwt.sign(
-            { sub: 1, email: 'admin@example.com', role: 'ADMINISTRADOR', exp: Math.floor(Date.now() / 1000) - 60 },
-            JWT_SECRET,
-        );
+describe('authenticate — rechazo sin la credencial en logs', () => {
+    test('sesión inválida: 401 y nada en consola', async () => {
+        const headers = sessionHeader(999);
 
-        const res = await request(app).get('/api/usuarios').set({ Authorization: `Bearer ${expired}` });
+        const res = await request(app).get('/api/usuarios').set(headers);
 
         expect(res.status).toBe(401);
-        expect(res.body).toEqual({ success: false, code: 'UNAUTHORIZED', message: 'Token expirado', error: 'Token expirado' });
-        const output = consoleOutput();
-        expect(output).toContain('[AUTH] TokenExpiredError');
-        expect(output).not.toContain(expired);
-        expect(output).not.toMatch(/\n\s+at /);
+        expect(res.body).toMatchObject({ success: false, code: 'UNAUTHORIZED' });
+        expect(consoleOutput()).toBe('');
     });
 
-    test('firma inválida: 401 "Token inválido" sin el token ni el secret en consola', async () => {
-        const forged = jwt.sign({ sub: 1, email: 'x@example.com', role: 'ADMINISTRADOR' }, 'otro-secret');
+    test('un error inesperado que arrastra la cookie o un hash se redacta', async () => {
+        const credencial = 'z'.repeat(43);
+        createUserMock.mockRejectedValue(new Error(`falló con Cookie: __session=${credencial}; hash $argon2id$v=19$m=19456,t=2,p=1$c2Fs$aGFzaA`));
 
-        const res = await request(app).get('/api/usuarios').set({ Authorization: `Bearer ${forged}` });
+        const res = await request(app).post('/api/usuarios').set(authHeader('ADMINISTRADOR'))
+            .send({ username: 'nuevo', password: SECRET_PASSWORD, rol: 'GESTOR', email: 'nuevo@example.com' });
 
-        expect(res.status).toBe(401);
-        expect(res.body).toEqual({ success: false, code: 'UNAUTHORIZED', message: 'Token inválido', error: 'Token inválido' });
-        const output = consoleOutput();
-        expect(output).not.toContain(forged);
-        expect(output).not.toContain(JWT_SECRET);
+        expect(res.status).toBe(500);
+        for (const texto of [consoleOutput(), JSON.stringify(res.body)]) {
+            expect(texto).not.toContain(credencial);
+            expect(texto).not.toContain('aGFzaA');
+        }
     });
 });
 

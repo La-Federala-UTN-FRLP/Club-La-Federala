@@ -72,6 +72,13 @@ describe('otros errores', () => {
         expect(log.stack).toMatch(/^\s+at /);
     });
 
+    test('la cookie de sesión y los hashes de contraseña se redactan', () => {
+        const texto = redactSecrets(`Cookie: otra=1; __session=${'a'.repeat(43)}; hash $argon2id$v=19$m=19456,t=2,p=1$c2Fs$aGFzaA fin`);
+        expect(texto).not.toContain('a'.repeat(43));
+        expect(texto).not.toContain('aGFzaA');
+        expect(texto).toMatch(/fin$/);
+    });
+
     test('un JWT suelto también se redacta', () => {
         expect(redactSecrets('token=eyJa.eyJb.sig-123')).toBe('token=***jwt***');
     });

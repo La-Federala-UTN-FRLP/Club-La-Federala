@@ -1,5 +1,5 @@
 // src/components/User.jsx
-// Muestra el perfil del usuario logueado con los datos de la sesión (useAuth / lf_user).
+// Muestra el perfil del usuario logueado con los datos de la sesión (useAuth).
 // Lo que no tiene fuente real (teléfono, actividad, reservas, configuraciones) no se muestra.
 import { Modal, Tabs, Tab, Row, Col, Card, Badge } from "react-bootstrap"
 

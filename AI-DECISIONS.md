@@ -5428,7 +5428,108 @@ Pendiente: #402 y #403 siguen abiertos. Faltan la pantalla de Usuarios, los enla
 - Tests nuevos: `tests/integration/usuarios.administracion.int.test.ts` (reglas por HTTP, incluido el caso de dos cuentas de una inmobiliaria), `usuarios.concurrencia.int.test.ts` e `identidad.migracion.int.test.ts`.
 - Validación local (PostgreSQL 17 descartable): 27 suites y 456/456 de integración; 130 suites unitarias, dos de ellas actualizadas al contrato nuevo y repetidas; typecheck, build y `prisma validate` OK; seeds base y QA ejecutados dos veces sin duplicados; dataset demo aplicado, verificado, replanificado sin cambios y limpiado; `qa:api` 38/38.
 
-### AI-071 — Prioridades, búsqueda remota de personas y permisos del mapa (#410)
+### AI-071 — D4.2A: sesiones opacas y Argon2id en el backend (#404, #406, #407)
+
+**Fecha:** 2026-12-15
+**Área:** Backend / Autenticación, Sesiones, Seguridad / Prisma; OpenAPI
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+El JWT no se podía revocar: desactivar una cuenta y reactivarla antes del vencimiento hacía valer otra vez un token viejo, y cambiar la contraseña o cerrar sesión no invalidaba nada. El token vivía en `localStorage`, al alcance de cualquier script de la página. El límite de intentos del login usaba la IP del socket, que en Cloud Run es la del proxy: diez fallos de una persona bloqueaban a todo el Club.
+
+#### Prompt / intención
+
+Reemplazar JWT y bcrypt por sesiones opacas persistidas en PostgreSQL y Argon2id, con las decisiones de arquitectura ya aprobadas y sin compatibilidad permanente. Solo backend: React y Firebase Hosting quedan para D4.2B, en la misma rama. Sin Redis, MFA, correo ni recursos nuevos de GCP; sin commits, bases remotas ni despliegues.
+
+#### Propuesta generada por IA
+
+- **Sesión:** tabla `Sesion` con el SHA-256 de una credencial de 256 bits. Sin caché: cada request consulta PostgreSQL.
+- **Carrera entre login y revocación:** Argon2id corre sin locks; después, una transacción corta bloquea y relee la cuenta y exige que nada de lo verificado haya cambiado.
+- **CSRF:** `Origin` autorizado más una cabecera propia en todo request que modifica estado, sin segunda cookie.
+- **Límites del login:** por cuenta, por origen confiable, general y de capacidad de Argon2id, en memoria.
+
+#### Validación humana
+
+El responsable definió de antemano el modelo de sesión, los plazos, la cookie, los parámetros de Argon2id, los eventos que revocan y el alcance. Los puntos que la IA resolvió por su cuenta (abajo) quedan para su revisión en el PR.
+
+#### Decisión adoptada
+
+Definido por el responsable: sesiones en PostgreSQL, cookie `__session`, 12 horas absolutas y 30 minutos de inactividad, Argon2id con 19 MiB, 2 iteraciones y 1 hilo, revocación transaccional y retención de 30 días.
+
+Resuelto en la implementación:
+
+- **Librería `argon2`:** Node 22, admitido en local, no trae Argon2 propio.
+- **Iniciar sesión cierra la sesión anterior del mismo navegador,** que de otro modo quedaría abierta sin que nadie la pueda usar ni cerrar.
+- **Dos operaciones Argon2id a la vez y diez en espera;** el resto recibe `429`.
+- **Valores de los límites:** 10 fallos por cuenta y 50 por origen cada 15 minutos, 60 generales por minuto.
+- **En Cloud Run no se aplica el límite por origen** hasta validar de dónde sale la IP del cliente detrás de Firebase Hosting.
+- **El cambio de contraseña ahora se audita,** sin detalles. Cambia lo resuelto en AI-070.
+- **Contraseñas de 6 a 128 caracteres,** de forma transitoria hasta acordar la política con el Club.
+
+Alternativas descartadas: caché de sesiones en memoria (demora la revocación); retener el lock de la cuenta durante Argon2id (ocupa conexiones mientras se calcula); token CSRF en una segunda cookie (Firebase Hosting solo reenvía `__session`); volver a calcular el hash bcrypt al iniciar sesión (es la compatibilidad que se pidió evitar).
+
+Riesgos aceptados: los contadores son por proceso; quien conozca un email puede bloquearle el login 15 minutos; la medición de Argon2id es local y no representa a Cloud Run.
+
+El frontend anterior no funciona con este backend: se despliega junto con D4.2B (AI-072).
+
+#### Evidencia / archivos relacionados
+
+- Backend: `prisma/migrations/20261216120000_sesiones/`, `src/services/sesion.service.ts`, `password.service.ts`, `auth.service.ts` y `usuarioLock.ts`, `src/middlewares/auth.middleware.ts`, `csrf.middleware.ts` y `loginRateLimit.middleware.ts`, `src/utils/sessionCookie.ts` y `loginLimits.ts`, `documents/documentacionApi.yaml`.
+- Documentación: `docs/architecture/identidad-y-acceso.md` (contrato para React, medición, despliegue y restablecimiento de credenciales).
+- Tests nuevos: `tests/integration/sesiones.int.test.ts` y `sesiones.concurrencia.int.test.ts`; `tests/unit/security/csrf.test.ts`, `session.cookie.test.ts`, `login.limites.test.ts` y `auth.jwt-rechazado.test.ts`; `tests/unit/services/password.service.test.ts`.
+- Validación local dirigida (PostgreSQL 17 descartable): 134 suites unitarias del backend y 4789/4789 tests; 88/88 de integración en sesiones, usuarios, identidad y archivos, con las suites de concurrencia repetidas tres veces; typecheck y build OK; seeds base y QA ejecutados dos veces; dataset demo aplicado y rotado sin cambiar ids; `qa:api` 38/38; imagen productiva con Node 24 calcula y verifica Argon2id. No se corrieron las suites del frontend, el resto de la integración ni pruebas contra staging.
+
+### AI-072 — D4.2B: integración del frontend con las sesiones y API en el mismo origen (#404, #406, #407)
+
+**Fecha:** 2026-12-15
+**Área:** Frontend / Autenticación y transporte; Firebase Hosting, Docker Compose, CI/CD
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+El backend de D4.2A identifica al usuario con una cookie del mismo origen. El frontend guardaba un JWT y el usuario en `localStorage`, llamaba a Cloud Run por su URL y cerraba la sesión solo en el navegador. Además, una respuesta atrasada de una cuenta podía llegar cuando ya había entrado otra.
+
+#### Prompt / intención
+
+Completar D4.2 en la misma rama para entregar un único PR: transporte, sesión, rutas, desarrollo local, Hosting, CI/CD, pruebas y documentación. Conservar la apariencia y la seguridad documental de #444, sin dependencias, servicios ni contratos nuevos, y sin desplegar.
+
+#### Propuesta generada por IA
+
+- **Sesión local como objeto:** cada cambio crea uno nuevo y cada solicitud compara el suyo al volver. No hay eventos globales ni contadores.
+- **Identidad solo desde el backend:** nada en `localStorage`. La falla de red al comprobar la sesión es un estado propio, con reintento.
+- **Remontar la aplicación al cambiar de cuenta,** en lugar de limpiar cada pantalla.
+- **`BroadcastChannel`** con dos mensajes sin datos para coordinar pestañas.
+- **Smoke del CD sin credenciales:** un logout sin cookie confirma el control CSRF y que el origen del sitio esté autorizado.
+
+#### Validación humana
+
+El responsable definió el contrato, los estados, el tratamiento de cada error, el mismo origen y los límites de alcance. Los puntos que la IA resolvió por su cuenta (abajo) quedan para su revisión en el PR.
+
+#### Decisión adoptada
+
+Resuelto en la implementación:
+
+- **Señal de actividad:** con una interacción y más de 5 minutos sin solicitudes se envía un `HEAD /personas?limit=1`, una lectura que ya existía y admiten los cuatro roles. Evita un endpoint nuevo.
+- **La URL de la API deja de configurarse.** Se quitaron `VITE_API_BASE_URL` y las variables relacionadas. `API_PROXY_TARGET` reemplaza a `VITE_PROXI_TARGET`, que no estaba documentada.
+- **Puerto 5173 fijo en desarrollo:** es el origen que autoriza el backend.
+- **Rewrite sin `pinTag`:** Hosting sigue a la revisión que tenga el tráfico, como ya hace el CD.
+
+Alternativas descartadas: un latido periódico (mantendría viva la sesión de quien se fue); sincronizar por `localStorage` (deja rastros y no hace falta); reenviar una escritura después de volver a entrar (podría duplicar operaciones o ejecutarlas con otra cuenta).
+
+Riesgos aceptados: si la sesión vence, se pierde lo escrito en un formulario; Hosting corta a los 60 segundos.
+
+Pendiente: comprobar el rewrite, la cookie y los permisos del deployer en staging. Hasta entonces no se puede cerrar #407.
+
+#### Evidencia / archivos relacionados
+
+- Frontend: `src/lib/auth/session.js`, `api.js` y `activity.js`, `src/lib/http/http.js`, `src/app/providers/AuthProvider.jsx`, `src/app/routes/ProtectedRoute.jsx`, `src/components/EstadoSesion.jsx`, `vite.config.js`.
+- Infraestructura: `firebase.json`, `docker-compose.yml`, `.github/workflows/frontend-ci.yml` y `staging-cd.yml`, `.github/scripts/cd/`.
+- Documentación: `docs/architecture/identidad-y-acceso.md` (mismo origen, sesión en el navegador y transición en staging).
+- Tests nuevos: `AuthProvider.test.jsx`, `http.test.js` y `activity.test.js`.
+- Validación local: 41 archivos y 356/356 tests del frontend; preparación 9/9; baseline de ESLint sin errores nuevos; builds genérico y de Hosting, sin URL de backend en el bundle; backend con 134 suites unitarias y 4789/4789 tests, typecheck, build y `prisma validate`; integración completa sobre PostgreSQL 17, 30 suites y 511/511 tests; seeds base y QA, y `qa:api` 38/38; tests de los scripts del CD 76/76; imágenes de runtime y de migraciones construidas, con las migraciones aplicadas, el arranque en modo producción y la comprobación de sesión del smoke. Recorrido en Chrome con login real a través del proxy de Vite, 26/26 comprobaciones: ingreso, recarga, dos pestañas, 403, sesión cerrada desde el servidor, backend caído, logout fallido y documentos, con el almacenamiento simulado. No se hizo ninguna prueba en staging.
+
+ ### AI-073 — Prioridades, búsqueda remota de personas y permisos del mapa (#410)
 
 - **Fecha:** 2026-12-15.
 - **Alcance:** A2-004, A1-007 y A2-003 del diagnóstico integral v1.0. Rama local para revisión independiente.

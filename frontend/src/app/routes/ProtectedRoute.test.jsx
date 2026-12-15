@@ -1,13 +1,11 @@
 // Regresión del punto B del issue #411: el "Atrás" del navegador tras cerrar sesión no deja ver
 // una vista protegida.
 //
-// Por qué no lo es: el logout de AuthProvider (src/app/providers/AuthProvider.jsx L64-69) hace las
-// tres cosas juntas — borra los tokens (clearTokens), borra el user persistido y pone
-// setUser(null), y navega a /login con replace. Y el guard de acá (ProtectedRoute.jsx L19-21) no
-// decide una sola vez: es un componente, así que se vuelve a evaluar en cada navegación y en cada
-// cambio del contexto de auth. Si no hay user, devuelve <Navigate to="/login" replace /> y el
-// <Outlet /> nunca se monta. Todas las rutas privadas cuelgan de este guard (src/App.jsx L31-95),
-// así que volver atrás a cualquiera de ellas vuelve a pasar por esta evaluación sin user.
+// Por qué no lo es: cuando el backend confirma el logout, AuthProvider deja el contexto sin user. Y el
+// guard de acá no decide una sola vez: es un componente, así que se vuelve a evaluar en cada navegación
+// y en cada cambio del contexto de auth. Si no hay user, devuelve <Navigate to="/login" replace /> y el
+// <Outlet /> nunca se monta. Todas las rutas privadas cuelgan de este guard (src/App.jsx), así que
+// volver atrás a cualquiera de ellas vuelve a pasar por esta evaluación sin user.
 //
 // Este test fija las dos mitades: sin sesión el contenido protegido no se renderiza, y pasar de
 // "con sesión" a "sin sesión" lo saca de pantalla y redirige, sin dejarlo visible en el medio.

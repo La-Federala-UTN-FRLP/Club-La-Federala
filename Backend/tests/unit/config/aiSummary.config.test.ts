@@ -56,7 +56,6 @@ describe('arranque sin IA configurada', () => {
             parseWebEnv({
                 NODE_ENV: 'development',
                 DATABASE_URL: 'postgresql://u:p@localhost:5432/db',
-                JWT_SECRET: 'secret',
                 SUPABASE_URL: 'https://example.supabase.co',
                 SUPABASE_SERVICE_KEY: 'service-key',
             }),
