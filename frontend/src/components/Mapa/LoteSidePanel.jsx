@@ -12,7 +12,7 @@ import { can, PERMISSIONS, userPermissions } from "../../lib/auth/rbac";
 import { useNavigate } from "react-router-dom";
 import { getLoteById } from "../../lib/api/lotes";
 import { useToast } from "../../app/providers/ToastProvider";
-import { getArchivosByLote, getFileSignedUrl } from "../../lib/api/archivos";
+import { getArchivosByLote } from "../../lib/api/archivos";
 import SuccessAnimation from "../Cards/Base/SuccessAnimation.jsx";
 import LoteImageCarousel from "./LoteImageCarousel";
 import StatusBadge, { fmtEstadoLote } from "../Table/TablaLotes/cells/StatusBadge";
@@ -154,23 +154,7 @@ export default function LoteSidePanel({
               (a) => ((a.tipo || "").toUpperCase() === "IMAGEN") && a.id
             );
 
-            const obtenerSignedUrl = async (img) => {
-              try {
-                const signedUrl = await getFileSignedUrl(img.id);
-                return typeof signedUrl === "string" && signedUrl.startsWith("http")
-                  ? signedUrl
-                  : signedUrl?.signedUrl && String(signedUrl.signedUrl).startsWith("http")
-                  ? signedUrl.signedUrl
-                  : null;
-              } catch (e) {
-                console.error("Error obteniendo URL firmada para imagen de lote:", img.id, e);
-                return null;
-              }
-            };
-
-            const urls = await Promise.all(imagenes.map(obtenerSignedUrl));
-            if (!active) return;
-            setLoteImages(urls.filter(Boolean));
+            setLoteImages(imagenes.map(({ id }) => ({ id })));
           } catch (err) {
             if (!active) return;
             console.error("Error cargando imágenes del lote:", err);
@@ -791,7 +775,7 @@ export default function LoteSidePanel({
             <>
               {/* Carrusel de imágenes */}
               <div style={{ marginBottom: "24px" }}>
-                <LoteImageCarousel images={images} />
+                <LoteImageCarousel key={selectedLotId} images={images} />
               </div>
 
               {/* Mini-resumen */}

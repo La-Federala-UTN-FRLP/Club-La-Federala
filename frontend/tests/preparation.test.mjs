@@ -82,8 +82,9 @@ test('Transporte real con fetch simulado, sin red ni datos de staging', async (t
       assert.equal(options.headers.Authorization, 'Bearer test-token');
     });
     await t.test('URL firmada usa el mismo transporte autenticado', async () => {
-      response = new Response('{"signedUrl":"https://files.invalid/example"}');
-      assert.equal(await getFileSignedUrl(1), 'https://files.invalid/example');
+      const expiresAt = new Date(Date.now() + 300_000).toISOString();
+      response = Response.json({ signedUrl: 'https://files.invalid/example', expiresAt });
+      assert.deepEqual(await getFileSignedUrl(1), { url: 'https://files.invalid/example', expiresAt });
       assert.equal(calls.at(-1)[0], 'https://api.invalid/api/files/1/url');
       assert.equal(calls.at(-1)[1].body, '{}');
       assert.equal(calls.at(-1)[1].headers.Authorization, 'Bearer test-token');

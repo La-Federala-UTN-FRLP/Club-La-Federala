@@ -10,8 +10,20 @@ import { CSS } from "@dnd-kit/utilities";
 import { Trash2, Upload, GripVertical } from "lucide-react";
 import { useToast } from "../../../app/providers/ToastProvider.jsx";
 
+import ImagenDocumental from "../Documentos/ImagenDocumental";
+
+function ImagenLocal({ file, alt }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+  return <img src={url || undefined} alt={alt} />;
+}
+
 // Componente para cada miniatura ordenable
-function SortableImageItem({ image, index, onRemove, getImageUrl, canRemove = true }) {
+function SortableImageItem({ image, index, onRemove, canRemove = true }) {
   const {
     attributes,
     listeners,
@@ -27,16 +39,14 @@ function SortableImageItem({ image, index, onRemove, getImageUrl, canRemove = tr
     opacity: isDragging ? 0.5 : 1,
   };
 
-  const imageUrl = getImageUrl(image);
-  
-  if (!imageUrl) {
-    return null;
-  }
-
   return (
     <div ref={setNodeRef} style={style} className="lote-image-thumbnail">
       <div className="lote-image-thumbnail__image-wrapper">
-        <img src={imageUrl} alt={`Imagen ${index + 1}`} onError={(e) => { e.target.style.display = 'none'; }} />
+        {image instanceof File ? (
+          <ImagenLocal file={image} alt={`Imagen ${index + 1}`} />
+        ) : (
+          <ImagenDocumental fileId={image.id} alt={`Imagen ${index + 1}`} />
+        )}
         <div className="lote-image-thumbnail__overlay">
           <button
             type="button"
@@ -76,18 +86,6 @@ export default function LoteImageUploader({
   const fileInputRef = useRef(null);
   const [deletedIds, setDeletedIds] = useState([]);
 
-  // Limpiar URLs de objeto al desmontar o cambiar imágenes
-  useEffect(() => {
-    const currentImages = images || [];
-    return () => {
-      currentImages.forEach((img) => {
-        if (img instanceof File && img.objectURL) {
-          URL.revokeObjectURL(img.objectURL);
-        }
-      });
-    };
-  }, [images]);
-
   // Notificar cambios en IDs eliminados
   useEffect(() => {
     if (onDeletedIdsChange) {
@@ -105,15 +103,8 @@ export default function LoteImageUploader({
       return;
     }
 
-    const filesWithPreview = imageFiles.map((file) => {
-      const fw = file;
-      fw.objectURL = URL.createObjectURL(file);
-      return fw;
-    });
+    onChange([...images.filter(Boolean), ...imageFiles]);
 
-    const currentImages = (images || []).filter(img => img != null);
-    onChange([...currentImages, ...filesWithPreview]);
-    
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
@@ -121,13 +112,6 @@ export default function LoteImageUploader({
 
   const handleRemoveImage = (index) => {
     const img = images[index];
-    if (img instanceof File && img.objectURL) {
-      try {
-        URL.revokeObjectURL(img.objectURL);
-      } catch (e) {
-        console.error("Error liberando objectURL:", e);
-      }
-    }
     if (img && img.id) {
       setDeletedIds(prev => [...prev, img.id]);
     }
@@ -152,17 +136,10 @@ export default function LoteImageUploader({
     onChange(newImages);
   };
 
-  const getImageUrl = (img) => {
-    if (!img) return null;
-    if (img instanceof File && img.objectURL) return img.objectURL;
-    if (img?.url?.startsWith('http')) return img.url;
-    return null;
-  };
-
   const validImages = (images || []).filter(img => {
     if (!img) return false;
-    if (img instanceof File) return img.objectURL != null;
-    return img?.id && img?.url?.startsWith('http');
+    if (img instanceof File) return true;
+    return Boolean(img.id);
   });
 
   return (
@@ -186,8 +163,6 @@ export default function LoteImageUploader({
             >
               <div className="lote-image-grid">
                 {validImages.map((img, idx) => {
-                  const imageUrl = getImageUrl(img);
-                  if (!imageUrl) return null;
                   const uniqueKey = img instanceof File 
                     ? `file-${idx}-${img.name}-${img.size}` 
                     : `img-${img.id}`;
@@ -197,11 +172,10 @@ export default function LoteImageUploader({
                       image={img}
                       index={images.indexOf(img)}
                       onRemove={handleRemoveImage}
-                      getImageUrl={getImageUrl}
                       canRemove={canDelete || img instanceof File}
                     />
                   );
-                }).filter(Boolean)}
+                })}
               </div>
             </SortableContext>
           </DndContext>
@@ -232,13 +206,7 @@ export default function LoteImageUploader({
                 showError("Solo se pueden subir archivos de imagen");
                 return;
               }
-              const filesWithPreview = imageFiles.map((file) => {
-                const fw = file;
-                fw.objectURL = URL.createObjectURL(file);
-                return fw;
-              });
-              const currentImages = (images || []).filter(img => img != null);
-              onChange([...currentImages, ...filesWithPreview]);
+              onChange([...images.filter(Boolean), ...imageFiles]);
             }
           }}
         >
