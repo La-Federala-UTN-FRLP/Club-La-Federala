@@ -14,7 +14,7 @@ import {
   actualizarAprobacion,
 } from "../../../lib/api/archivos";
 import { useAuth } from "../../../app/providers/AuthProvider";
-import { getAccessToken } from "../../../lib/auth/token";
+import { getSession } from "../../../lib/auth/session";
 import NiceSelect from "../../Base/NiceSelect.jsx";
 
 const APROBACION_ESTADOS = [
@@ -163,8 +163,8 @@ function DocumentoAbierto({
 
   const fetchArchivos = useCallback(async () => {
     const controller = scope.current;
-    const session = getAccessToken();
-    const isCurrent = () => !controller.signal.aborted && session === getAccessToken();
+    const session = getSession();
+    const isCurrent = () => !controller.signal.aborted && session === getSession();
     if (!isCurrent()) return [];
     if (esDocVenta && !ventaId) return [];
     if (!esDocVenta && !loteId) return [];
@@ -224,8 +224,8 @@ function DocumentoAbierto({
     const controller = new AbortController();
     previewRequest.current = controller;
     const { signal } = controller;
-    const session = getAccessToken();
-    const isCurrent = () => !signal.aborted && session === getAccessToken();
+    const session = getSession();
+    const isCurrent = () => !signal.aborted && session === getSession();
     setLoadingUrl(true);
     setError("");
     try {
@@ -425,11 +425,11 @@ function DocumentoAbierto({
   const handleDescargar = async () => {
     if (!selectedId) return;
     const { signal } = scope.current;
-    const session = getAccessToken();
+    const session = getSession();
     const selected = archivos.find((a) => a.id === selectedId);
     try {
       const { url } = await getFileSignedUrl(selectedId, { signal });
-      if (signal.aborted || session !== getAccessToken()) return;
+      if (signal.aborted || session !== getSession()) return;
       const link = document.createElement("a");
       link.href = url;
       link.download = selected?.filename || "documento";
@@ -439,7 +439,7 @@ function DocumentoAbierto({
       link.click();
       link.remove();
     } catch (err) {
-      if (!signal.aborted && session === getAccessToken()) {
+      if (!signal.aborted && session === getSession()) {
         setError(err?.status ? err.message : "No se pudo obtener acceso para descargar el documento.");
       }
     }

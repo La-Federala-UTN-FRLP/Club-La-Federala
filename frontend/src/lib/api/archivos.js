@@ -1,5 +1,5 @@
 import { http } from '../http/http';
-import { getAccessToken } from '../auth/token';
+import { getSession } from '../auth/session';
 
 const PRIMARY = "/files";
 
@@ -265,11 +265,11 @@ export function signedUrlIsFresh({ expiresAt }) {
 
 /** Emite una credencial para el uso inmediato. Cada llamada consulta la autorización vigente. */
 export async function getFileSignedUrl(fileId, { signal } = {}) {
-  const session = getAccessToken();
-  if (!session || signal?.aborted) throw new DOMException("Solicitud cancelada", "AbortError");
+  const session = getSession();
+  if (!session.active || signal?.aborted) throw new DOMException("Solicitud cancelada", "AbortError");
   const response = await http(`${PRIMARY}/${fileId}/url`, { method: "POST", body: {}, signal });
   const data = await response.json().catch(() => ({}));
-  if (signal?.aborted || session !== getAccessToken()) {
+  if (signal?.aborted || session !== getSession()) {
     throw new DOMException("Solicitud cancelada", "AbortError");
   }
 
