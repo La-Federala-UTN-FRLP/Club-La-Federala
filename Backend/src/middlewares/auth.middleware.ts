@@ -33,7 +33,7 @@ import { errorCodeForStatus } from './error.middleware';
 
  // Autenticación: Middleware para identificar usuarios
  // El JWT solo prueba identidad. Rol y tenant vigentes salen de la DB en cada request:
- // un usuario eliminado deja de entrar y un cambio de rol/inmobiliaria rige de inmediato.
+ // un usuario desactivado deja de entrar y un cambio de rol/inmobiliaria rige de inmediato.
  export async function authenticate(req: Request, res: Response, next: NextFunction) {
    // 1. Obtener token del header
    const authHeader = req.headers.authorization;
@@ -72,7 +72,7 @@ import { errorCodeForStatus } from './error.middleware';
        return next(error);
    }
    if (!identity) {
-       // Usuario eliminado: misma respuesta que un token inválido, sin revelar el motivo.
+       // Usuario inexistente o cuenta no operativa: misma respuesta que un token inválido, sin revelar el motivo.
        return sendAuthError(res, 401, 'Token inválido');
    }
 

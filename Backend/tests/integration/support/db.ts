@@ -1,5 +1,6 @@
 // Utilidades para tests de integración contra PostgreSQL real.
 import prisma from '../../../src/config/prisma';
+import type { Prisma, Role } from '../../../src/generated/prisma';
 import { assertLocalDisposableServer } from '../../../scripts/guards/localDatabase';
 import { testDatabaseName } from './testDatabaseUrl';
 
@@ -44,6 +45,19 @@ export async function crearLote(estado: 'DISPONIBLE' | 'EN_PROMOCION' = 'DISPONI
     const fraccion = await prisma.fraccion.create({ data: { numero: n } });
     const propietario = await crearPersona();
     return prisma.lote.create({ data: { tipo: 'LOTE_VENTA', estado, fraccionId: fraccion.id, propietarioId: propietario.id, numero: n } });
+}
+
+export async function crearInmobiliaria(extra: Partial<Prisma.InmobiliariaUncheckedCreateInput> = {}) {
+    const n = siguiente();
+    return prisma.inmobiliaria.create({ data: { nombre: `Inmobiliaria ${n}`, razonSocial: `Inmobiliaria ${n} SA`, ...extra } });
+}
+
+/** Cuenta activa de ese rol, escrita directo en la base (sin pasar por la administración de usuarios). */
+export async function crearUsuario(role: Role, extra: Partial<Prisma.UserUncheckedCreateInput> = {}) {
+    const n = siguiente();
+    return prisma.user.create({
+        data: { username: `usuario${n}`, email: `usuario${n}@federala.test`, password: 'sin-login', role, estado: 'ACTIVO', activadoAt: new Date(), ...extra },
+    });
 }
 
 export async function estadoLote(id: number): Promise<string | undefined> {

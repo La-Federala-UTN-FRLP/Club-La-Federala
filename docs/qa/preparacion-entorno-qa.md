@@ -2,7 +2,7 @@
 
 Entorno **local y descartable** para ejecutar la Guía de QA funcional (épica #271, Functional QA & UX): PostgreSQL 17 en Docker (la versión de Cloud SQL), migraciones, datos de prueba (`seed:qa`) y un chequeo automático de permisos, aislamiento y sesión (`qa:api`).
 
-> **Nunca uses la base Supabase compartida de `Backend/.env` para QA.** Las pruebas crean, modifican y borran datos (bajas de inmobiliarias, usuarios eliminados, reservas de prueba). Todo lo de esta guía usa `Backend/.env.qa`, que apunta a `127.0.0.1:5433`. `seed:qa`, `qa:api` y los seeds base (`seed:core`, `seed:personas`, `seed:lrv`) abortan antes de escribir si la base no es una PostgreSQL local y descartable o no es la autorizada (`QA_DB_NAME`, o `SEED_EXPECT_DB` para los seeds base). Detalle en [Seeds de desarrollo y QA](../development/setup-local.md#seeds-de-desarrollo-y-qa). Corré los seeds base a través de `npm run seed:qa -- --base`, que les pasa la base QA ya verificada.
+> **Nunca uses la base Supabase compartida de `Backend/.env` para QA.** Las pruebas crean, modifican y borran datos (bajas de inmobiliarias, usuarios desactivados, reservas de prueba). Todo lo de esta guía usa `Backend/.env.qa`, que apunta a `127.0.0.1:5433`. `seed:qa`, `qa:api` y los seeds base (`seed:core`, `seed:personas`, `seed:lrv`) abortan antes de escribir si la base no es una PostgreSQL local y descartable o no es la autorizada (`QA_DB_NAME`, o `SEED_EXPECT_DB` para los seeds base). Detalle en [Seeds de desarrollo y QA](../development/setup-local.md#seeds-de-desarrollo-y-qa). Corré los seeds base a través de `npm run seed:qa -- --base`, que les pasa la base QA ya verificada.
 
 ## Requisitos
 
@@ -167,7 +167,7 @@ Las contraseñas están solo en `Backend/.env.qa` (`QA_PASS_*`), nunca en docs n
 | INMOBILIARIA A (QA Inmobiliaria A) | `qa.inmo.a@federala.test` | `QA_PASS_INMO_A` |
 | INMOBILIARIA B (QA Inmobiliaria B) | `qa.inmo.b@federala.test` | `QA_PASS_INMO_B` |
 | TECNICO | `qa.tecnico@federala.test` | `QA_PASS_TECNICO` |
-| Auxiliar "usuario eliminado" (GESTOR) | `qa.aux.eliminado@federala.test` | `QA_PASS_AUX_ELIMINADO` |
+| Auxiliar "usuario desactivado" (GESTOR) | `qa.aux.eliminado@federala.test` | `QA_PASS_AUX_ELIMINADO` |
 | Auxiliar "rate limit / cambio de rol" (GESTOR) | `qa.aux.ratelimit@federala.test` | `QA_PASS_AUX_RATELIMIT` |
 
 Los seeds base agregan otras cuentas (`seed:core`) con contraseñas aleatorias que no se imprimen ni se guardan: no sirven para iniciar sesión. Para QA usá las de esta tabla.

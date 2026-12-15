@@ -6,7 +6,7 @@ import { createLoteSchema, updateLoteSchema } from '../../../src/validations/lot
 import { createReservaSchema, updateReservaSchema } from '../../../src/validations/reserva.validation';
 import { createPrioridadSchema, updatePrioridadSchema } from '../../../src/validations/prioridad.validation';
 import { registrarPagoSchema, aplicarRecargoSchema, reemplazarPlanPagoSchema } from '../../../src/validations/pago.validation';
-import { createInmobiliariaSchema, updateInmobiliariaSchema } from '../../../src/validations/inmobiliaria.validation';
+import { createUsuarioSchema, updateUsuarioSchema } from '../../../src/validations/usuario.validation';
 import { createPersonaSchema, updatePersonaSchema } from '../../../src/validations/persona.validation';
 import { createVentaSchema, updateVentaSchema } from '../../../src/validations/venta.validation';
 
@@ -56,7 +56,7 @@ const planReemplazoBase = {
 };
 const prioridadBase = { numero: 'P-1', loteId: 1, fechaInicio: '2030-01-01T00:00:00.000Z', fechaFin: '2030-02-01T00:00:00.000Z' };
 const pagoBase = { cuotaId: 1, fechaPago: '2026-01-01T00:00:00.000Z', monto: 100, medioPago: 'EFECTIVO' };
-const inmobBase = { nombre: 'Inmo', razonSocial: 'Inmo SA' };
+const usuarioBase = { username: 'norte', email: 'norte@x.test', rol: 'INMOBILIARIA' };
 const personaBase = { identificadorTipo: 'DNI', identificadorValor: '12345678', nombre: 'Ana', apellido: 'Paz' };
 const ventaBase = { loteId: 1, fechaVenta: '2025-12-01T18:00:00.000Z', monto: 100_000, tipoPago: 'CONTADO', compradorId: 10, numero: 'VENTA-001' };
 
@@ -109,9 +109,9 @@ const CAMPOS: CampoId[] = [
     campo('pago.recargo cuotaId', aplicarRecargoSchema, { montoRecargo: 10 }, 'cuotaId'),
     // #399: plan que el operador estaba viendo al preparar el reemplazo (obligatorio, no nullable).
     campo('pago.reemplazar planVigenteEsperadoId', reemplazarPlanPagoSchema, planReemplazoBase, 'planVigenteEsperadoId'),
-    // Inmobiliaria: userId no es nullable.
-    campo('inmobiliaria.create userId', createInmobiliariaSchema, inmobBase, 'userId'),
-    campo('inmobiliaria.update userId', updateInmobiliariaSchema, { nombre: 'Inmo' }, 'userId'),
+    // Usuario: inmobiliariaId es nullable (los demás roles no tienen).
+    campo('usuario.create inmobiliariaId', createUsuarioSchema, usuarioBase, 'inmobiliariaId', { nullable: true }),
+    campo('usuario.update inmobiliariaId', updateUsuarioSchema, {}, 'inmobiliariaId', { nullable: true }),
     // Persona: la nulabilidad actual se preserva (jefeDeFamiliaId no acepta null; inmobiliariaId sí).
     // persona.update ya no acepta jefeDeFamiliaId con ningún valor (bug QA 14): se prueba aparte, al final.
     campo('persona.create jefeDeFamiliaId', createPersonaSchema, personaBase, 'jefeDeFamiliaId'),

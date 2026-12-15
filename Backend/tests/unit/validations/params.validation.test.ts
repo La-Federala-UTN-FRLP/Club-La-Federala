@@ -7,7 +7,7 @@ import { quitarPromocionSchema, getPromocionActivaSchema } from '../../../src/va
 import { getReservaParamsSchema, patchReservaParamsSchema } from '../../../src/validations/reserva.validation';
 import { getVentaSchema, patchVentaParamsSchema } from '../../../src/validations/venta.validation';
 import { ventaIdParamSchema } from '../../../src/validations/pago.validation';
-import { getUsuarioSchema, deleteUsuarioSchema } from '../../../src/validations/usuario.validation';
+import { getUsuarioSchema } from '../../../src/validations/usuario.validation';
 import { idParamSchema, getInmobiliariaSchema } from '../../../src/validations/inmobiliaria.validation';
 import { getPrioridadParamsSchema, patchPrioridadParamsSchema } from '../../../src/validations/prioridad.validation';
 import { getPersonaSchema, deletePersonaSchema, miembroFamiliarParamsSchema } from '../../../src/validations/persona.validation';
@@ -57,7 +57,6 @@ describe('schemas de params de los módulos', () => {
         ['getVentaSchema', getVentaSchema],
         ['patchVentaParamsSchema', patchVentaParamsSchema],
         ['getUsuarioSchema', getUsuarioSchema],
-        ['deleteUsuarioSchema', deleteUsuarioSchema],
         ['idParamSchema (inmobiliarias)', idParamSchema],
         ['getInmobiliariaSchema', getInmobiliariaSchema],
         ['getPrioridadParamsSchema', getPrioridadParamsSchema],

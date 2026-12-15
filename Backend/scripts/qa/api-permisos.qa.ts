@@ -10,7 +10,7 @@
  * - Aborta si QA_API_URL no es local o si la base no es la PostgreSQL local de QA_DB_NAME
  *   (scripts/guards/localDatabase.ts). Usa Prisma (base QA) solo para buscar los IDs
  *   sembrados por seed:qa, verificar que un rechazo no escribió nada y restaurar lo que modifica.
- * - Todo lo que modifica (baja de inmobiliaria, cambio de rol, usuario eliminado, altas de prueba) se
+ * - Todo lo que modifica (baja de inmobiliaria, cambio de rol, usuario desactivado, altas de prueba) se
  *   restaura al final, aunque el script falle a mitad de camino.
  * - Nunca imprime ni guarda tokens ni contraseñas: la evidencia es método + ruta + status.
  * - El rate limit de login es por IP y en memoria: correr con el backend recién iniciado. Al terminar,
@@ -244,7 +244,7 @@ const password = (c: Cuenta) => {
 
 async function cargarIds() {
   const user = async (email: string) => (await prisma.user.findUnique({ where: { email } }))?.id;
-  const inmob = async (email: string) => (await prisma.inmobiliaria.findFirst({ where: { user: { email } } }))?.id;
+  const inmob = async (email: string) => (await prisma.inmobiliaria.findFirst({ where: { usuarios: { some: { email } } } }))?.id;
   const lote = async (mapId: string) => (await prisma.lote.findUnique({ where: { mapId } }))?.id;
   const reserva = async (numero: string) => (await prisma.reserva.findUnique({ where: { numero } }))?.id;
   const prioridad = async (numero: string) => (await prisma.prioridad.findUnique({ where: { numero } }))?.id;
@@ -331,13 +331,19 @@ async function restaurarTodo() {
   }
 }
 
+/** Solo para cuentas que este script no esperaba crear: la API no borra usuarios y la auditoría los referencia. */
+async function borrarUsuarioTemporal(id: number) {
+  await prisma.auditoriaUsuario.deleteMany({ where: { targetUserId: id } });
+  await prisma.user.delete({ where: { id } });
+}
+
 async function recrearUsuario(c: Cuenta, role: Role) {
   const hash = await bcrypt.hash(password(c), 10);
   const username = `qa_${c.toLowerCase()}`;
   await prisma.user.upsert({
     where: { email: EMAILS[c] },
-    update: { role, password: hash },
-    create: { email: EMAILS[c], username, role, password: hash },
+    update: { role, password: hash, estado: "ACTIVO", activadoAt: new Date() },
+    create: { email: EMAILS[c], username, role, password: hash, estado: "ACTIVO", activadoAt: new Date() },
   });
 }
 
@@ -517,7 +523,7 @@ async function casosPermisos(t: Tokens, ids: Ids) {
     after: async () => {
       const u = await prisma.user.findUnique({ where: { email: tmpEmail } });
       if (!u) return null;
-      await prisma.user.delete({ where: { id: u.id } });
+      await borrarUsuarioTemporal(u.id);
       return "se creó un ADMINISTRADOR (borrado por el script)";
     }, prioridad: "P0", sospecha: "Backend/src/services/usuario.service.ts → assertPuedeAsignarRol" });
 
@@ -538,15 +544,15 @@ async function casosPermisos(t: Tokens, ids: Ids) {
       if (u?.username === adminAntes?.username && u?.role === adminAntes?.role) return null;
       await prisma.user.update({ where: { id: ids.userAdmin }, data: { username: adminAntes!.username, role: adminAntes!.role } });
       return "el ADMINISTRADOR fue modificado (restaurado por el script)";
-    }, prioridad: "P0", sospecha: "Backend/src/services/usuario.service.ts → assertPuedeModificarUsuario" });
+    }, prioridad: "P0", sospecha: "Backend/src/services/usuario.service.ts → assertPuedeAdministrar" });
 
   const auxEliminadoSigue = (quien: string) => async () => {
-    if (await prisma.user.findUnique({ where: { email: EMAILS.AUX_ELIMINADO } })) return null;
+    if ((await prisma.user.findUnique({ where: { email: EMAILS.AUX_ELIMINADO } }))?.estado === "ACTIVO") return null;
     await recrearUsuario("AUX_ELIMINADO", Role.GESTOR);
-    return `${quien} eliminó un usuario (recreado por el script)`;
+    return `${quien} desactivó un usuario (restaurado por el script)`;
   };
-  await probe({ id: "ADM-07", rol: "GESTOR", token: t.GESTOR, method: "DELETE", ruta: `/api/usuarios/${ids.userAuxEliminado}`, expect: [403], esperado: "403: GESTOR no elimina usuarios; el usuario sigue existiendo",
-    after: auxEliminadoSigue("GESTOR"), prioridad: "P0", sospecha: "Backend/src/routes/usuario.routes.ts (DELETE /:id)" });
+  await probe({ id: "ADM-07", rol: "GESTOR", token: t.GESTOR, method: "PATCH", ruta: `/api/usuarios/${ids.userAuxEliminado}/desactivar`, expect: [403], esperado: "403: GESTOR no desactiva a otro GESTOR; la cuenta sigue activa",
+    after: auxEliminadoSigue("GESTOR"), prioridad: "P0", sospecha: "Backend/src/services/usuario.service.ts → assertPuedeAdministrar" });
 
   // ADM-16: INMOBILIARIA y TECNICO no administran usuarios ni fracciones.
   const fraccionesAntes = await prisma.fraccion.findMany({ orderBy: { id: "asc" } });
@@ -574,11 +580,11 @@ async function casosPermisos(t: Tokens, ids: Ids) {
         after: async () => {
           const u = await prisma.user.findUnique({ where: { email: tmp } });
           if (!u) return null;
-          await prisma.user.delete({ where: { id: u.id } });
+          await borrarUsuarioTemporal(u.id);
           return "se creó el usuario (borrado por el script)";
         } },
       { method: "PUT", ruta: `/api/usuarios/${ids.userAuxRateLimit}`, body: { username: "qa_hack" }, after: auxRlIgual },
-      { method: "DELETE", ruta: `/api/usuarios/${ids.userAuxEliminado}`, after: auxEliminadoSigue(c) },
+      { method: "PATCH", ruta: `/api/usuarios/${ids.userAuxEliminado}/desactivar`, after: auxEliminadoSigue(c) },
       { method: "POST", ruta: "/api/fracciones", body: { numero: 8 }, after: fraccionesIguales },
       { method: "PUT", ruta: `/api/fracciones/${ids.fraccion4}`, body: { numero: 6 }, after: fraccionesIguales },
       { method: "DELETE", ruta: `/api/fracciones/${ids.fraccion7}`, after: fraccionesIguales },
@@ -796,19 +802,19 @@ async function casosSesionDestructivos(t: Tokens, ids: Ids) {
     prioridad: "P0", sospecha: "Backend/src/middlewares/auth.middleware.ts → authenticate (findAuthIdentity)",
   });
 
-  // ACC-14 / ADM-08: usuario eliminado con token previo.
-  restauraciones.push({ desc: "recrear qa.aux.eliminado (GESTOR)", fn: () => recrearUsuario("AUX_ELIMINADO", Role.GESTOR) });
+  // ACC-14 / ADM-08: usuario desactivado con token previo.
+  restauraciones.push({ desc: "qa.aux.eliminado → GESTOR activo", fn: () => recrearUsuario("AUX_ELIMINADO", Role.GESTOR) });
   const previo = await http("GET", "/api/usuarios", { token: t.AUX_ELIMINADO });
-  const borrado = await http("DELETE", `/api/usuarios/${ids.userAuxEliminado}`, { token: t.ADMIN });
+  const desactivado = await http("PATCH", `/api/usuarios/${ids.userAuxEliminado}/desactivar`, { token: t.ADMIN });
   const tokenViejo = await http("GET", "/api/usuarios", { token: t.AUX_ELIMINADO });
   const relogin = await login(EMAILS.AUX_ELIMINADO, password("AUX_ELIMINADO"));
-  const okAcc14 = previo.status === 200 && [200, 204].includes(borrado.status) && tokenViejo.status === 401 && relogin.status === 401;
+  const okAcc14 = previo.status === 200 && desactivado.status === 200 && tokenViejo.status === 401 && relogin.status === 401;
   for (const id of ["ACC-14", "ADM-08"]) {
     registrar({
-      id, rol: "ADMINISTRADOR elimina a GESTOR auxiliar", request: `DELETE /api/usuarios/${ids.userAuxEliminado}; luego GET /api/usuarios con su token previo y re-login`,
-      esperado: "200 → token previo 401 → login 401", obtenido: `GET ${previo.status} → DELETE ${borrado.status} → GET ${tokenViejo.status} → login ${relogin.status}`,
-      estado: okAcc14 ? "PASS" : "FAIL", hallazgo: okAcc14 ? "" : "el usuario eliminado conserva acceso",
-      evidencia: `GET /api/usuarios → ${previo.status} | DELETE /api/usuarios/${ids.userAuxEliminado} → ${borrado.status} | GET /api/usuarios → ${tokenViejo.status} | POST /api/auth/login → ${relogin.status}`,
+      id, rol: "ADMINISTRADOR desactiva a GESTOR auxiliar", request: `PATCH /api/usuarios/${ids.userAuxEliminado}/desactivar; luego GET /api/usuarios con su token previo y re-login`,
+      esperado: "200 → token previo 401 → login 401", obtenido: `GET ${previo.status} → PATCH ${desactivado.status} → GET ${tokenViejo.status} → login ${relogin.status}`,
+      estado: okAcc14 ? "PASS" : "FAIL", hallazgo: okAcc14 ? "" : "el usuario desactivado conserva acceso",
+      evidencia: `GET /api/usuarios → ${previo.status} | PATCH /api/usuarios/${ids.userAuxEliminado}/desactivar → ${desactivado.status} | GET /api/usuarios → ${tokenViejo.status} | POST /api/auth/login → ${relogin.status}`,
       prioridad: "P0", sospecha: "Backend/src/middlewares/auth.middleware.ts → authenticate",
     });
   }
@@ -885,7 +891,7 @@ async function verificarRestauracion(ids: Ids) {
   const b = await prisma.inmobiliaria.findUnique({ where: { id: ids.inmoB } });
   if (b?.estadoOperativo !== EstadoOperativo.OPERATIVO) problemas.push("inmobiliaria B no está OPERATIVO");
   const aux1 = await prisma.user.findUnique({ where: { email: EMAILS.AUX_ELIMINADO } });
-  if (aux1?.role !== Role.GESTOR) problemas.push("qa.aux.eliminado no existe como GESTOR");
+  if (aux1?.role !== Role.GESTOR || aux1.estado !== "ACTIVO") problemas.push("qa.aux.eliminado no es un GESTOR activo");
   const aux2 = await prisma.user.findUnique({ where: { email: EMAILS.AUX_RATELIMIT } });
   if (aux2?.role !== Role.GESTOR) problemas.push("qa.aux.ratelimit no es GESTOR");
   const tmpRes = await prisma.reserva.count({ where: { numero: { startsWith: "QA-TMP-" } } });

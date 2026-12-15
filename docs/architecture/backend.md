@@ -59,12 +59,12 @@ El JWT es una **prueba de identidad firmada**; la **DB es la fuente vigente de a
 1. Lee `Authorization: Bearer <JWT>`. Sin header o sin el prefijo `Bearer ` → `401` (`Token no proporcionado`).
 2. Verifica firma y expiración con `JWT_SECRET`. Token expirado → `401` (`Token expirado`); firma inválida o token malformado → `401` (`Token inválido`).
 3. Obtiene el id de usuario del claim `sub` (o `id`, legacy): debe ser un entero positivo (number o string decimal canónico). Si no lo es → `401` (`Token inválido`).
-4. Relee la identidad con `findAuthIdentity` (`src/services/authIdentity.service.ts`): `id`, `email`, `role` y la inmobiliaria asociada (`User ← Inmobiliaria.userId`). Nunca lee la password.
-5. Usuario inexistente (por ejemplo, eliminado con un JWT todavía vigente) o usuario de una inmobiliaria dada de baja (`estadoOperativo = ELIMINADO`, D1) → `401` con el mismo mensaje que un token inválido. Un error de la DB no es un problema de credenciales: va al middleware de errores (`500` genérico).
+4. Relee la identidad con `findAuthIdentity` (`src/services/authIdentity.service.ts`): `id`, `email`, `role`, `estado` y la inmobiliaria asociada (`User.inmobiliariaId`). Nunca lee la password.
+5. Usuario inexistente, cuenta que no está `ACTIVO` (pendiente de activación o inactiva), usuario `INMOBILIARIA` sin inmobiliaria o con la inmobiliaria dada de baja (`estadoOperativo = ELIMINADO`, D1) → `401` con el mismo mensaje que un token inválido. Un error de la DB no es un problema de credenciales: va al middleware de errores (`500` genérico).
 6. Arma `req.user` con el rol y el `inmobiliariaId` **de la DB**. Los claims `role`, `email` e `inmobiliariaId` del token no se usan para autorizar.
 7. `authorize(...roles)` compara contra `req.user.role`.
 
-Consecuencias: un cambio de rol o de inmobiliaria rige desde el siguiente request autenticado, sin esperar a que venza el token, y un usuario eliminado deja de entrar. El costo es una lectura por PK en cada request autenticado. El modelo `User` no tiene un estado activo/inactivo: la única revocación es eliminar al usuario (o esperar el vencimiento del token, `JWT_EXPIRES_IN`, default `2h`).
+Consecuencias: un cambio de rol o de inmobiliaria rige desde el siguiente request autenticado, sin esperar a que venza el token, y una cuenta desactivada deja de entrar. El costo es una lectura por PK en cada request autenticado. No es una revocación de sesiones: el token sigue siendo válido hasta su vencimiento (`JWT_EXPIRES_IN`, default `2h`) y vuelve a servir si la cuenta se reactiva antes. Cuentas, estados y administración: [identidad-y-acceso.md](identidad-y-acceso.md).
 
 **Login timing.** Con un email inexistente, `POST /auth/login` igual ejecuta `bcrypt.compare` contra un hash dummy constante del mismo costo (`DUMMY_PASSWORD_HASH`, cost 10, en `auth.service.ts`). Elimina la diferencia trivial de trabajo criptográfico entre "usuario inexistente" y "password incorrecta"; ambos responden `401 Credenciales inválidas`. No pretende ser una garantía absoluta contra la enumeración de usuarios.
 
@@ -72,10 +72,11 @@ Consecuencias: un cambio de rol o de inmobiliaria rige desde el siguiente reques
 
 Una inmobiliaria con `estadoOperativo = ELIMINADO` sigue persistida (historial y reactivación), pero:
 
-- Su usuario no puede loguearse: `401 Credenciales inválidas`, la misma respuesta que unas credenciales incorrectas, evaluada después de bcrypt. Un JWT emitido antes de la baja deja de servir en el siguiente request (`authenticate` → `401`).
+- Sus usuarios no pueden loguearse: `401 Credenciales inválidas`, la misma respuesta que unas credenciales incorrectas, evaluada después de bcrypt. Un JWT emitido antes de la baja deja de servir en el siguiente request (`authenticate` → `401`).
 - No participa en operaciones nuevas: asociarla al crear o al cambiar `inmobiliariaId` (ventas, reservas, prioridades, personas) responde `409` (`assertInmobiliariaAsignable` / `assertInmobiliariaOperativa`, `src/utils/inmobiliaria.utils.ts`). Los registros históricos que ya la referencian no se tocan.
 - Los listados de inmobiliarias devuelven por defecto solo las `OPERATIVO`.
-- Al reactivarla, su usuario recupera el acceso.
+- La baja no cambia el estado de sus usuarios. Al reactivarla recuperan el acceso los que están `ACTIVO`.
+- No se le pueden vincular usuarios (`409`).
 
 No hay `DELETE /api/inmobiliarias/:id`: la baja es lógica (`PATCH /api/inmobiliarias/:id/eliminar`) y reversible (`/reactivar`).
 
@@ -116,8 +117,8 @@ La matriz completa por módulo (endpoint, roles que acepta el backend, qué mues
 
 | Superficie | Regla |
 |---|---|
-| `GET/POST/PUT /usuarios` | `ADMINISTRADOR` y `GESTOR`. Un `GESTOR` administra usuarios comunes, pero no puede crear un `ADMINISTRADOR`, promover a nadie (ni a sí mismo) a `ADMINISTRADOR`, ni modificar un usuario que ya es `ADMINISTRADOR` → `403` sin escrituras. Editar un usuario inexistente → `404`. |
-| `DELETE /usuarios/:id` | Solo `ADMINISTRADOR`. |
+| `GET /usuarios` y `/usuarios/:id` | `ADMINISTRADOR` y `GESTOR`, sin contraseña ni datos internos. |
+| `POST /usuarios`, `PUT /usuarios/:id`, `PATCH /usuarios/:id/desactivar` y `/reactivar` | `ADMINISTRADOR`, cualquier cuenta. `GESTOR`, solo cuentas `TECNICO` e `INMOBILIARIA` y sin asignar otro rol → `403` sin escrituras. No se puede perder el último administrador operativo (`409`). Editar un usuario inexistente → `404`. Ver [identidad-y-acceso.md](identidad-y-acceso.md). |
 | `PATCH /ventas/:id/eliminar` y `/reactivar` | Solo `ADMINISTRADOR` y `GESTOR`. `INMOBILIARIA` (incluso sobre ventas propias) y `TECNICO` → `403`. |
 | `PATCH /reservas/:id/eliminar` y `/reactivar` | El backend acepta a `INMOBILIARIA` sobre las reservas de su inmobiliaria; las de otra → `403` sin escrituras. Por decisión del equipo, el frontend no le ofrece estas acciones (ver [matriz-rbac.md](matriz-rbac.md), D2). |
 | `GET /lotes?deudor=…` | `TECNICO` no puede usar el filtro `deudor` (`400`, sin consultar la DB): el campo `deuda` se le oculta y el filtro permitiría inferirlo. La regla vive en `lote.service`, donde se arma el `where`. |
@@ -262,7 +263,6 @@ Quedan solo los que representan una capacidad real del dominio (D2):
 | Endpoint | Guard |
 |---|---|
 | `DELETE /fracciones/:id` | `400` si la fracción tiene lotes. |
-| `DELETE /usuarios/:id` | Solo `ADMINISTRADOR`; es la única forma de revocar el acceso de un usuario. |
 | `DELETE /personas/:id` | Solo `ADMINISTRADOR`; `409` si la persona tiene lotes, alquileres, reservas o ventas, como comprador principal o como co-compradora, o si es titular de un grupo familiar con miembros. Corre en una transacción que bloquea la fila de la persona (`SELECT … FOR UPDATE`) antes de contar: una co-compra o un miembro agregados en paralelo se serializan con ese lock (el borrado los ve y responde `409`, o el alta falla por FK). Así la FK `CASCADE` de co-compras y la `SET NULL` de familia nunca se llevan una relación en silencio. |
 | `DELETE /personas/:id/grupo-familiar/miembros/:miembroId` | `ADMINISTRADOR` y `GESTOR`; mismo borrado transaccional y mismos guards que el anterior. |
 | `DELETE /files/:id/purge` | Solo `ADMINISTRADOR`. Exige `ELIMINADO`. Un archivo operativo devuelve `409`. Borra el objeto y, tras confirmación o ausencia inequívoca, borra la fila. R-12 queda pendiente de aceptación colectiva. |

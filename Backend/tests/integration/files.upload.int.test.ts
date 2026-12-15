@@ -36,7 +36,7 @@ beforeEach(async () => {
     jest.mocked(getObjectStorage).mockReturnValue({ putObject, deleteObject, getSignedReadUrl: jest.fn(), hasObject: jest.fn() });
 
     const gestor = await prisma.user.create({
-        data: { username: 'gestor-test', email: 'test@example.com', password: 'sin-login', role: 'GESTOR' },
+        data: { username: 'gestor-test', email: 'test@example.com', password: 'sin-login', role: 'GESTOR', estado: 'ACTIVO', activadoAt: new Date() },
     });
     gestorId = gestor.id;
 

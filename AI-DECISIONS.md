@@ -5379,3 +5379,51 @@ Se evitó una dependencia de detección externa, la ampliación de vigencia para
 #### Evidencia
 
 [Matriz de resolución, casos de concurrencia y resultados de validación](docs/qa/issue-408-seguridad-documental.md).
+### AI-070 — D4.1: identidad, ciclo de vida y administración de usuarios (#402, #403)
+
+**Fecha:** 2026-12-15
+**Área:** Backend / Usuarios, Autenticación, Inmobiliarias / Prisma; OpenAPI
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+Cada inmobiliaria admitía un solo usuario (`Inmobiliaria.userId`, única), esa asociación se editaba desde inmobiliarias sin validar el rol, los usuarios se borraban físicamente y nada impedía quedarse sin administradores. Es la primera etapa del rediseño de autenticación: JWT y bcrypt siguen hasta que existan las sesiones nuevas.
+
+#### Prompt / intención
+
+Implementar D4.1 con las decisiones ya aprobadas: varios usuarios por inmobiliaria, estados de cuenta, política de administración por rol, protección atómica del último administrador, auditoría mínima y migración que detecte inconsistencias sin corregirlas en silencio. Sin commits, sin bases remotas y sin adelantar etapas. Durante el trabajo se agregó una aclaración vinculante: la representación comercial es siempre de la inmobiliaria, nunca de la cuenta.
+
+#### Propuesta generada por IA
+
+- **Modelo:** `User.inmobiliariaId` como única fuente, `User.estado`, `User.activadoAt`, contraseña opcional y `AuditoriaUsuario`. Dos `CHECK` en la base garantizan la coherencia entre rol e inmobiliaria y entre estado y activación.
+- **Último administrador:** un lock transaccional de PostgreSQL común a toda la administración de cuentas. Después de tomarlo se releen el rol del actor, el de la cuenta objetivo y los administradores restantes.
+- **Migración:** se detiene antes de cambiar nada e informa los ids inconsistentes.
+- **API:** `DELETE /usuarios/:id` se reemplaza por `PATCH /usuarios/:id/desactivar` y `/reactivar`. `/inmobiliarias` rechaza `userId`.
+
+#### Validación humana
+
+El responsable definió de antemano el modelo, los estados, la política de roles y el alcance, y aclaró que todas las cuentas de una inmobiliaria comparten permisos y registros. Los puntos que la IA resolvió por su cuenta (abajo) quedan para su revisión en el PR.
+
+#### Decisión adoptada
+
+Definido por el responsable: ver "Decisiones generales aprobadas" en `docs/architecture/identidad-y-acceso.md`.
+
+Resuelto en la implementación:
+
+- **`activadoAt` además del estado:** sin ese dato, una cuenta inactiva no permite saber si vuelve a `ACTIVO` o a pendiente.
+- **`username` deja de ser único:** ninguna función lo usa como identificador.
+- **Asignar una contraseña no activa una cuenta pendiente (`409`):** sería una activación sin su mecanismo.
+- **Un GESTOR no edita su propia cuenta** desde la administración, porque es una cuenta `GESTOR`.
+- **Al dejar de ser INMOBILIARIA, la cuenta se desvincula sola.** Para pasar a serlo hay que informar la inmobiliaria en la misma edición.
+- **El cambio de contraseña no se audita:** no está entre los eventos pedidos.
+
+Alternativas descartadas: contar administradores y después actualizar, o bloquear solo la fila del usuario (dos bajas cruzadas tocan filas distintas); transacciones `SERIALIZABLE` (obligan a reintentar); corregir en la migración los roles o asociaciones inconsistentes.
+
+Pendiente: #402 y #403 siguen abiertos. Faltan la pantalla de Usuarios, los enlaces de activación y recuperación, las sesiones opacas y el comando para crear el primer administrador. Un token emitido antes de desactivar una cuenta vuelve a servir si se la reactiva antes de su vencimiento.
+
+#### Evidencia / archivos relacionados
+
+- Backend: `prisma/schema.prisma`, `prisma/migrations/20261215120000_identidad_usuarios/`, `src/services/usuario.service.ts`, `src/services/usuarioLock.ts`, `src/services/authIdentity.service.ts`, `src/services/auth.service.ts`, `src/routes/usuario.routes.ts`, `documents/documentacionApi.yaml`, seeds y `scripts/qa/api-permisos.qa.ts`.
+- Documentación: `docs/architecture/identidad-y-acceso.md` (incluye despliegue y rollback) y RN-010. Migración declarada en `.github/cd/migraciones-aprobadas.txt`.
+- Tests nuevos: `tests/integration/usuarios.administracion.int.test.ts` (reglas por HTTP, incluido el caso de dos cuentas de una inmobiliaria), `usuarios.concurrencia.int.test.ts` e `identidad.migracion.int.test.ts`.
+- Validación local (PostgreSQL 17 descartable): 27 suites y 456/456 de integración; 130 suites unitarias, dos de ellas actualizadas al contrato nuevo y repetidas; typecheck, build y `prisma validate` OK; seeds base y QA ejecutados dos veces sin duplicados; dataset demo aplicado, verificado, replanificado sin cambios y limpiado; `qa:api` 38/38.
