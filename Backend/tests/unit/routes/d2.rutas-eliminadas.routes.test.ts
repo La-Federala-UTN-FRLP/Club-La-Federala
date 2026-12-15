@@ -92,7 +92,7 @@ describe('la baja lógica sigue disponible por PATCH', () => {
     test('PATCH /api/inmobiliarias/:id/eliminar y /reactivar', async () => {
         expect((await request(app).patch('/api/inmobiliarias/7/eliminar').set(ADMIN)).status).toBe(200);
         expect((await request(app).patch('/api/inmobiliarias/7/reactivar').set(ADMIN)).status).toBe(200);
-        expect(inmobiliariaService.eliminarInmobiliaria).toHaveBeenCalledWith(7);
+        expect(inmobiliariaService.eliminarInmobiliaria).toHaveBeenCalledWith(7, expect.objectContaining({ role: 'ADMINISTRADOR' }));
         expect(inmobiliariaService.reactivarInmobiliaria).toHaveBeenCalledWith(7);
     });
 });

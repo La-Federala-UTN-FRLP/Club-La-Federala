@@ -4,6 +4,7 @@ import prisma from '../config/prisma';
 import { expirePromotions } from './expirePromotions';
 import { expireReservas } from './expireReservas';
 import { expirePrioridades } from './expirePrioridades';
+import { eliminarSesionesAntiguas } from '../services/sesion.service';
 import { loadLocalEnv } from '../config/loadEnv';
 import { EnvValidationError, parseJobEnv } from '../config/env';
 import { safeErrorForLog } from '../utils/safeErrorLog';
@@ -53,6 +54,10 @@ export async function runExpirations(): Promise<void> {
 
     const prioridadesExpiradas = await expirePrioridades();
     console.log(`[runExpirations] Prioridades expiradas: ${prioridadesExpiradas}`);
+
+    // Última: es limpieza, y si falla las expiraciones comerciales ya quedaron aplicadas.
+    const sesionesEliminadas = await eliminarSesionesAntiguas();
+    console.log(`[runExpirations] Sesiones antiguas eliminadas: ${sesionesEliminadas}`);
 
     console.log('[runExpirations] Ejecución de jobs de expiración finalizada');
   } catch (error) {

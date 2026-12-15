@@ -12,10 +12,12 @@
         "method": "POST",
         "header": [
           {
-            "key": "Authorization",
-            "value": "Bearer {{JWT_TOKEN}}",
+            "key": "Cookie",
+            "value": "__session={{SESSION}}",
             "type": "text"
-          }
+          },
+          { "key": "Origin", "value": "http://localhost:5173", "type": "text" },
+          { "key": "X-CSRF-Protection", "value": "1", "type": "text" }
         ],
         "body": {
           "mode": "formdata",
@@ -51,8 +53,8 @@
         "method": "GET",
         "header": [
           {
-            "key": "Authorization",
-            "value": "Bearer {{JWT_TOKEN}}",
+            "key": "Cookie",
+            "value": "__session={{SESSION}}",
             "type": "text"
           }
         ],
@@ -68,16 +70,18 @@
     {
       "name": "Obtener signed URL",
       "request": {
-        "method": "GET",
+        "method": "POST",
         "header": [
           {
-            "key": "Authorization",
-            "value": "Bearer {{JWT_TOKEN}}",
+            "key": "Cookie",
+            "value": "__session={{SESSION}}",
             "type": "text"
-          }
+          },
+          { "key": "Origin", "value": "http://localhost:5173", "type": "text" },
+          { "key": "X-CSRF-Protection", "value": "1", "type": "text" }
         ],
         "url": {
-          "raw": "http://localhost:3000/files/{{FILE_ID}}/url",
+          "raw": "http://localhost:3000/api/files/{{FILE_ID}}/url",
           "protocol": "http",
           "host": ["localhost"],
           "port": "3000",
@@ -88,7 +92,7 @@
   ],
   "variable": [
     {
-      "key": "JWT_TOKEN",
+      "key": "SESSION",
       "value": ""
     },
     {

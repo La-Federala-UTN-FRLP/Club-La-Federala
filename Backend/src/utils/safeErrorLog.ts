@@ -38,7 +38,10 @@ const REDACTIONS: ReadonlyArray<[RegExp, string]> = [
     [/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]*@/gi, '$1***:***@'],
     // Header Authorization
     [/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer ***'],
-    // JWT sueltos (header.payload.signature en base64url)
+    // Credencial de sesión en una cookie (Cookie o Set-Cookie) y hashes de contraseña
+    [/(\b__session=)[^;\s"']+/gi, '$1***'],
+    [/\$argon2(?:id|i|d)\$[^\s"']+/gi, '***hash***'],
+    // JWT sueltos (header.payload.signature en base64url): los de las APIs de Google
     [/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '***jwt***'],
     // Firmas de URL de GCS y tokens de Supabase en query string. No loguear el enlace completo.
     [/([?&]X-Goog-Signature=)[^&\s]*/gi, '$1***'],

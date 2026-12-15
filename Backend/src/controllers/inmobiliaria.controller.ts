@@ -83,7 +83,7 @@ export async function updateInmobiliariaController(req: Request, res: Response, 
 export async function eliminarInmobiliariaController(req: Request, res: Response, next: NextFunction) {
   try {
     const { id } = validatedParams(req, idParamSchema);
-    const result = await inmobiliariaService.eliminarInmobiliaria(id);
+    const result = await inmobiliariaService.eliminarInmobiliaria(id, req.user!);
     
     res.json({ success: true, message: 'Inmobiliaria eliminada exitosamente', data: result });
   } catch (error) {

@@ -9,10 +9,10 @@
 //    aplican esos servicios se replican y se comprueban después con verify.ts.
 
 import { createHash } from 'node:crypto';
-import bcrypt from 'bcrypt';
 import prisma from '../../config/prisma';
 import { Prisma } from '../../generated/prisma';
 import { createPlanPagoInicial, registrarPagoEnVenta } from '../../services/pago.service';
+import { hashPassword } from '../../services/password.service';
 import { createPlanPagoSchema, registrarPagoSchema } from '../../validations/pago.validation';
 import { asignarSlots, buildDataset, descripcionDemo, type Dataset, type InmoKey, type VentaSeed } from './dataset';
 import { lotesFinales, type LoteFinal } from './estadoFinal';
@@ -145,9 +145,12 @@ export async function applyPlan(ctx: Ctx, plan: Plan, opts: { publicKeyB64?: str
         const existente = await prisma.user.findUnique({ where: { email: u.email } });
         if (existente && !opts.rotatePasswords) { ids.users.set(u.key, existente.id); continue; }
         const password = generarPassword();
-        const hash = await bcrypt.hash(password, 10);
+        const hash = await hashPassword(password);
         const row = existente
-            ? await prisma.user.update({ where: { id: existente.id }, data: { password: hash } })
+            // Conserva id, rol y relaciones. Las sesiones abiertas con la contraseña anterior se cierran.
+            ? await prisma.user.update({ where: { id: existente.id }, data: {
+                password: hash, sesiones: { updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } } },
+            } })
             : await prisma.user.create({ data: {
                 email: u.email, username: u.username, role: u.role, password: hash,
                 inmobiliariaId: inmoDe.get(u.key) ?? null, estado: 'ACTIVO', activadoAt: new Date(),

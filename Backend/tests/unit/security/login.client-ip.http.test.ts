@@ -1,13 +1,16 @@
 import express, { type Response } from 'express';
 import request from 'supertest';
 import { MemoryStore, type Options } from 'express-rate-limit';
-import { createLoginRateLimiter, loginClientKey } from '../../../src/middlewares/loginRateLimit.middleware';
+import { createLoginRateLimiter, hasTrustedLoginOrigin, LOGIN_RATE_LIMIT_MAX_FAILED as LIMITE, loginClientKey } from '../../../src/middlewares/loginRateLimit.middleware';
 
 const RUN = { LOGIN_CLIENT_IP_MODE: 'cloud-run-direct' };
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 function harness(handler?: (res: Response) => void) {
     const app = express();
-    const limiter = createLoginRateLimiter({ keyGenerator: (req) => loginClientKey(req, RUN) });
+    const limiter = createLoginRateLimiter({
+        keyGenerator: (req) => loginClientKey(req, RUN),
+        skip: (req) => !hasTrustedLoginOrigin(req, RUN),
+    });
     app.post('/api/auth/login', limiter, (_req, res) => handler ? handler(res) : res.status(401).json({ code: 'UNAUTHORIZED' }));
     app.get('/outside', (req, res) => res.json({ ip: req.ip, protocol: req.protocol, hostname: req.hostname }));
     return app;
@@ -21,14 +24,14 @@ describe('Local HTTP policy under synthetic H1 (no staging)', () => {
         expect(res.body.hostname).toBe('example.test'); expect(res.body.protocol).toBe('http');
         expect(res.body.ip).not.toBe('203.0.113.1'); expect(res.headers).not.toHaveProperty('ratelimit');
     });
-    test('L17 ten failures then 429, successes discounted, B independent, prefixes cannot bypass', async () => {
+    test('L17 failures up to the limit then 429, successes discounted, B independent, prefixes cannot bypass', async () => {
         const app = harness((res) => res.status(200).end());
-        for (let i = 0; i < 15; i++) {
+        for (let i = 0; i < LIMITE + 5; i++) {
             expect((await request(app).post('/api/auth/login').set('X-Forwarded-For', '203.0.113.1')).status).toBe(200);
             await flush();
         }
         const failing = harness();
-        for (let i = 0; i < 10; i++) {
+        for (let i = 0; i < LIMITE; i++) {
             expect((await request(failing).post('/api/auth/login').set('X-Forwarded-For', `192.0.2.${i}, 203.0.113.1`)).status).toBe(401);
         }
         const blocked = await request(failing).post('/api/auth/login').set('X-Forwarded-For', 'unknown, 203.0.113.1');
@@ -58,9 +61,9 @@ describe('Local HTTP policy under synthetic H1 (no staging)', () => {
         let hold = true;
         const app = harness((res) => {
             if (!hold) { res.status(200).end(); return; }
-            held.push(res); if (held.length === 10) ready();
+            held.push(res); if (held.length === LIMITE) ready();
         });
-        const calls = Array.from({ length: 10 }, () => request(app).post('/api/auth/login')
+        const calls = Array.from({ length: LIMITE }, () => request(app).post('/api/auth/login')
             .set('X-Forwarded-For', '203.0.113.1').then((res) => res));
         let timeout: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -81,20 +84,22 @@ describe('Local HTTP policy under synthetic H1 (no staging)', () => {
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
         try {
             const app = harness();
-            for (let i = 0; i < 11; i++) {
+            for (let i = 0; i <= LIMITE; i++) {
                 await request(app).post('/api/auth/login?private=private-query')
                     .set({ 'X-Forwarded-For': 'private-prefix, 203.0.113.1', Authorization: 'Bearer private-token' })
                     .send({ email: 'private-email@example.test', password: 'private-password' });
             }
-            expect(warn.mock.calls).toEqual([['[RATE_LIMIT] 429 POST /api/auth/login']]);
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(JSON.parse(warn.mock.calls[0][0])).toMatchObject({ message: '[RATE_LIMIT] 429 POST /api/auth/login', motivo: 'origen' });
+            expect(warn.mock.calls[0][0]).not.toMatch(/private|203\.0\.113|192\.0\.2/);
         } finally { warn.mockRestore(); }
     });
-    test('unverified is one constant bucket, separate from valid candidates', async () => {
+    test('unverified origin is not limited by origin: it cannot lock out everyone else', async () => {
         const app = harness();
-        for (let i = 0; i < 10; i++) {
+        for (let i = 0; i <= LIMITE; i++) {
             expect((await request(app).post('/api/auth/login').set('X-Forwarded-For', `192.0.2.${i}, invalid`)).status).toBe(401);
         }
-        expect((await request(app).post('/api/auth/login')).status).toBe(429);
+        expect((await request(app).post('/api/auth/login')).status).toBe(401);
         expect((await request(app).post('/api/auth/login').set('X-Forwarded-For', '203.0.113.1')).status).toBe(401);
     });
 });

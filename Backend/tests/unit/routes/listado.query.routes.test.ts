@@ -105,7 +105,7 @@ describe('GET /api/reservas — query del listado', () => {
         expect(getAllReservasMock.mock.calls[0][0]).toEqual({ loteId: 25 });
     });
 
-    test('RBAC sin cambios: sin token 401, TECNICO 403', async () => {
+    test('RBAC sin cambios: sin sesión 401, TECNICO 403', async () => {
         expect((await request(app).get('/api/reservas?loteId=25')).status).toBe(401);
         const res = await request(app).get('/api/reservas?loteId=25').set(auth('TECNICO'));
         expect(res.status).toBe(403);

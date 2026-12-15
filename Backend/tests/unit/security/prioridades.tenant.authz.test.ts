@@ -90,7 +90,7 @@ const OPERACIONES: Array<{ op: string; method: 'get' | 'post' | 'patch'; url: st
     { op: 'reactivar', method: 'patch', url: '/api/prioridades/77/reactivar' },
 ];
 
-function enviar(op: (typeof OPERACIONES)[number], headers: { Authorization: string }) {
+function enviar(op: (typeof OPERACIONES)[number], headers: Record<string, string>) {
     const req = request(app)[op.method](op.url).set(headers);
     return op.body ? req.send(op.body) : req;
 }
@@ -135,7 +135,7 @@ describe('INMOBILIARIA sin inmobiliariaId → 403 en toda operación de Priorida
 describe('INMOBILIARIA con tenant: solo opera sobre lo propio', () => {
     const PROPIO = authHeader('INMOBILIARIA', TENANT_PROPIO);
 
-    test('listar con ?inmobiliariaId=9 filtra igual por el tenant del token (5)', async () => {
+    test('listar con ?inmobiliariaId=9 filtra igual por el tenant de la cuenta (5)', async () => {
         prisma.prioridad.findMany.mockResolvedValue([]);
         const res = await request(app).get(`/api/prioridades?inmobiliariaId=${TENANT_AJENO}`).set(PROPIO);
         expect(res.status).toBe(200);

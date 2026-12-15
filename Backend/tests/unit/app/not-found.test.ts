@@ -8,7 +8,7 @@
 // No se distingue públicamente ruta inexistente de método no soportado (sin 405).
 import request from 'supertest';
 import app from '../../../src/app';
-import { useTestWebEnv } from '../../support/http';
+import { CSRF, useTestWebEnv } from '../../support/http';
 
 useTestWebEnv();
 
@@ -25,12 +25,12 @@ describe('ruta inexistente bajo /api', () => {
     });
 
     test('POST /api/ruta-inexistente → 404 JSON', async () => {
-        expectNotFoundJson(await request(app).post('/api/ruta-inexistente').send({ a: 1 }));
+        expectNotFoundJson(await request(app).post('/api/ruta-inexistente').set(CSRF).send({ a: 1 }));
     });
 });
 
 describe('método no soportado sobre una ruta existente', () => {
     test('PUT /api/auth/login → 404 JSON', async () => {
-        expectNotFoundJson(await request(app).put('/api/auth/login').send({}));
+        expectNotFoundJson(await request(app).put('/api/auth/login').set(CSRF).send({}));
     });
 });

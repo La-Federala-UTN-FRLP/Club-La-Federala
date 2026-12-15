@@ -2,7 +2,7 @@ import { canonicalObservationIp, parseLoginObservation } from '../../../src/conf
 import { parseWebEnv, EnvValidationError } from '../../../src/config/env';
 import { A, B, selector, manifest, source, cases, REV } from '../../support/loginObservation';
 
-const web = { NODE_ENV: 'test', DATABASE_URL: 'postgresql://dummy:dummy@localhost:5432/dummy', JWT_SECRET: 'synthetic-test', STORAGE_PROVIDER: 'gcs', GCS_BUCKET: 'synthetic-unit-bucket' };
+const web = { NODE_ENV: 'test', DATABASE_URL: 'postgresql://dummy:dummy@localhost:5432/dummy', STORAGE_PROVIDER: 'gcs', GCS_BUCKET: 'synthetic-unit-bucket' };
 afterEach(() => jest.restoreAllMocks());
 
 describe('Canonical IPv4-mapped /96 boundary: independent literal oracle', () => {

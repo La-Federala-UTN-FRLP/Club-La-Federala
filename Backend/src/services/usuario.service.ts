@@ -1,11 +1,11 @@
 import prisma from '../config/prisma';
 import type { Rol, UserData, PostUsuarioRequest, PostUsuarioResponse, PutUsuarioRequest, PutUsuarioResponse } from '../types/interfacesCCLF';
 import { AccionAuditoriaUsuario, EstadoUsuario, Prisma } from '../generated/prisma';
-import bcrypt from 'bcrypt';
 import { assertInmobiliariaOperativa } from '../utils/inmobiliaria.utils';
 import { bloquearAdministracionUsuarios, bloquearInmobiliariaParaVincular } from './usuarioLock';
-
-const BCRYPT_COST = 10;
+import { registrarEvento, type UsuarioActor } from './auditoriaUsuario.service';
+import { hashPassword } from './password.service';
+import { revocarSesionesDeUsuario } from './sesion.service';
 
 // Lo único que sale de este servicio: una selección explícita, para que un campo sensible nuevo del
 // modelo (la contraseña hoy, otros secretos mañana) no llegue a la API por omisión.
@@ -29,8 +29,6 @@ const USUARIO_A_DECIDIR = {
     inmobiliariaId: true,
 } satisfies Prisma.UserSelect;
 type UsuarioADecidir = Prisma.UserGetPayload<{ select: typeof USUARIO_A_DECIDIR }>;
-
-export type UsuarioActor = { id: number };
 
 function errorHttp(statusCode: number, message: string): Error {
     return Object.assign(new Error(message), { statusCode });
@@ -134,22 +132,6 @@ async function assertQuedaAdministradorOperativo(
 }
 
 // ==============================
-// Auditoría
-// ==============================
-
-// Va en la misma transacción que el cambio: si la operación se revierte, el evento también.
-// `detalles` lleva solo valores anteriores y nuevos; nunca contraseñas, hashes ni tokens.
-async function registrarEvento(
-    tx: Prisma.TransactionClient,
-    actor: UsuarioActor,
-    targetUserId: number,
-    accion: AccionAuditoriaUsuario,
-    detalles: Prisma.InputJsonObject,
-): Promise<void> {
-    await tx.auditoriaUsuario.create({ data: { actorId: actor.id, targetUserId, accion, detalles } });
-}
-
-// ==============================
 // Administración
 // ==============================
 
@@ -175,8 +157,8 @@ async function leerObjetivo(tx: Prisma.TransactionClient, rolActor: Rol, id: num
  */
 export async function createUser(req: PostUsuarioRequest, actor: UsuarioActor): Promise<PostUsuarioResponse> {
     const email = req.email.toLowerCase().trim();
-    // Fuera de la transacción: bcrypt es lento y no debe retener el lock.
-    const password = req.password ? await bcrypt.hash(req.password, BCRYPT_COST) : null;
+    // Fuera de la transacción: el hash es lento a propósito y no debe retener el lock.
+    const password = req.password ? await hashPassword(req.password) : null;
 
     const usuario = await administrar(actor, async (tx, rolActor) => {
         assertPuedeAsignarRol(rolActor, req.rol);
@@ -205,9 +187,12 @@ export async function createUser(req: PostUsuarioRequest, actor: UsuarioActor): 
 /**
  * Actualizar usuario. Solo los campos del contrato llegan a Prisma (el rol público `rol` se persiste
  * como role). El estado no se cambia por acá: tiene sus propias operaciones.
+ *
+ * Cambiar contraseña, rol, email o inmobiliaria cierra todas las sesiones de la cuenta, también si es la
+ * de quien hace el cambio. Cambiar solo el nombre visible, no.
  */
 export async function updateUser(id: number, req: PutUsuarioRequest, actor: UsuarioActor): Promise<PutUsuarioResponse> {
-    const password = req.password ? await bcrypt.hash(req.password, BCRYPT_COST) : undefined;
+    const password = req.password ? await hashPassword(req.password) : undefined;
 
     const user = await administrar(actor, async (tx, rolActor) => {
         if (req.rol !== undefined) assertPuedeAsignarRol(rolActor, req.rol);
@@ -238,12 +223,20 @@ export async function updateUser(id: number, req: PutUsuarioRequest, actor: Usua
             select: USUARIO_PUBLICO,
         });
 
+        const cambios: AccionAuditoriaUsuario[] = [];
         const registrarCambio = async (accion: AccionAuditoriaUsuario, anterior: string | number | null, nuevo: string | number | null) => {
-            if (anterior !== nuevo) await registrarEvento(tx, actor, id, accion, { anterior, nuevo });
+            if (anterior === nuevo) return;
+            await registrarEvento(tx, actor, id, accion, { anterior, nuevo });
+            cambios.push(accion);
         };
         await registrarCambio('CAMBIO_ROL', objetivo.role, role);
         await registrarCambio('CAMBIO_EMAIL', objetivo.email, email);
         await registrarCambio('CAMBIO_INMOBILIARIA', objetivo.inmobiliariaId, inmobiliariaId);
+        if (password !== undefined) {
+            await registrarEvento(tx, actor, id, 'CAMBIO_PASSWORD');
+            cambios.push('CAMBIO_PASSWORD');
+        }
+        if (cambios.length > 0) await revocarSesionesDeUsuario(tx, actor, id, cambios);
         return actualizado;
     });
     return { user, message: 'El usuario se actualizo con exito' };
@@ -261,18 +254,23 @@ async function cambiarEstado(
     return user;
 }
 
-/** Desactivar: la cuenta deja de entrar y conserva identidad, relaciones e historial. */
+/** Desactivar: la cuenta deja de entrar, sus sesiones se cierran y conserva identidad, relaciones e historial. */
 export async function desactivarUsuario(id: number, actor: UsuarioActor): Promise<PutUsuarioResponse> {
     const user = await administrar(actor, async (tx, rolActor) => {
         const objetivo = await leerObjetivo(tx, rolActor, id);
         if (objetivo.estado === 'INACTIVO') throw errorHttp(409, 'El usuario ya está inactivo');
         await assertQuedaAdministradorOperativo(tx, objetivo, { estado: 'INACTIVO' });
-        return cambiarEstado(tx, actor, objetivo, 'INACTIVO', 'DESACTIVACION');
+        const desactivado = await cambiarEstado(tx, actor, objetivo, 'INACTIVO', 'DESACTIVACION');
+        await revocarSesionesDeUsuario(tx, actor, id, ['DESACTIVACION']);
+        return desactivado;
     });
     return { user, message: 'Usuario desactivado con éxito' };
 }
 
-/** Reactivar: vuelve a ACTIVO si alguna vez completó la activación; si no, a PENDIENTE_ACTIVACION. */
+/**
+ * Reactivar: vuelve a ACTIVO si alguna vez completó la activación; si no, a PENDIENTE_ACTIVACION. No
+ * recupera sesiones: hay que iniciar una nueva.
+ */
 export async function reactivarUsuario(id: number, actor: UsuarioActor): Promise<PutUsuarioResponse> {
     const user = await administrar(actor, async (tx, rolActor) => {
         const objetivo = await leerObjetivo(tx, rolActor, id);

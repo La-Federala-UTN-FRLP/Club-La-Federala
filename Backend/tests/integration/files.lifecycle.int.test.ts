@@ -2,7 +2,7 @@ import request from 'supertest';
 import app from '../../src/app';
 import { deleteFileById, purgeFileById, restoreFileById, sustituirArchivo } from '../../src/services/file.service';
 import { getObjectStorage } from '../../src/storage';
-import { authHeader, useTestWebEnv } from '../support/http';
+import { authHeader, CSRF, useTestWebEnv } from '../support/http';
 import { PDF } from '../support/documentFiles';
 import { crearLote, crearUsuario, esperarBloqueados, prisma, resetDb, resultado, retenerLock } from './support/db';
 
@@ -88,7 +88,7 @@ test.each([false, true])('purga un eliminado incluso si el objeto ya estaba ause
 test('roles sin permiso, autenticación ausente e ID inexistente no tocan storage', async () => {
     expect((await purgar(archivoId, 'GESTOR', gestorId)).status).toBe(403);
     expect((await purgar(999, 'GESTOR', gestorId)).status).toBe(403);
-    expect((await request(app).delete(`/api/files/${archivoId}/purge`)).status).toBe(401);
+    expect((await request(app).delete(`/api/files/${archivoId}/purge`).set(CSRF)).status).toBe(401);
     expect((await purgar(999)).status).toBe(404);
     expect(deleteObject).not.toHaveBeenCalled();
     expect(await leer()).toMatchObject({ estadoOperativo: 'ELIMINADO' });

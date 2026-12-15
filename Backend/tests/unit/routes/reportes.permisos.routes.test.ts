@@ -39,7 +39,7 @@ const FECHA = /^\d{4}-\d{2}-\d{2}$/;
 const TARJETA_VACIA = { cantidad: 0, montoUSD: '0.00', cantidadAnterior: 0, montoUSDAnterior: '0.00' };
 
 describe('GET /api/reportes — autenticación y roles', () => {
-    test.each(RUTAS)('sin token → 401 en %s', async (url) => {
+    test.each(RUTAS)('sin sesión → 401 en %s', async (url) => {
         const res = await request(app).get(url);
         expect(res.status).toBe(401);
         expect(res.body).toMatchObject({ success: false, code: 'UNAUTHORIZED' });

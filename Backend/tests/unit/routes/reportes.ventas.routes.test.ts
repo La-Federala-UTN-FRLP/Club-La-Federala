@@ -192,7 +192,7 @@ describe('GET /api/reportes/ventas — validación (400 VALIDATION_ERROR, sin co
 });
 
 describe('GET /api/reportes/ventas — permisos', () => {
-    test('sin token → 401', async () => {
+    test('sin sesión → 401', async () => {
         const res = await request(app).get(`/api/reportes/ventas?${NOVIEMBRE}`);
         expect(res.status).toBe(401);
         expect(res.body).toMatchObject({ success: false, code: 'UNAUTHORIZED' });

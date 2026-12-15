@@ -2,15 +2,19 @@
 // storage → metadata). Así la metadata nunca apunta a un objeto inexistente: si la subida falla, la API
 // no crea la fila, y si la fila falla, compensa el objeto. Lo ejecuta el coordinador desde su equipo.
 //
-//   npx ts-node --transpile-only src/scripts/staging-seed/documents.ts <plan|apply|cleanup-plan|cleanup> --api=<.../api> [--confirm=<hash>]
+//   npx ts-node --transpile-only src/scripts/staging-seed/documents.ts <plan|apply|cleanup-plan|cleanup> --api=<.../api> [--origin=<frontend>] [--confirm=<hash>]
 //
 // Credenciales por entorno (no por argumentos): DOCS_ADMIN_EMAIL, DOCS_ADMIN_PASSWORD (administrador demo).
+// --origin: el FRONTEND_URL de esa API, que exige la protección CSRF. Contra localhost es http://localhost:5173.
 // Mientras Cloud Run exija IAM: DOCS_IAM_TOKEN=$(gcloud auth print-identity-token) → X-Serverless-Authorization.
 
 import { createHash } from 'node:crypto';
 import { asignarSlots, buildDataset, type DocumentoSeed } from './dataset';
 import { DEMO_ARCHIVO_PREFIX, DEMO_LOTE_PREFIX } from './markers';
 import { pdfFicticio, pngFicticio } from './fixtures';
+import { CSRF_HEADER, CSRF_HEADER_VALUE } from '../../middlewares/csrf.middleware';
+import { LOCAL_DEV_ORIGIN } from '../../config/cors.origins';
+import { SESSION_COOKIE } from '../../utils/sessionCookie';
 
 const out = (event: string, data: Record<string, unknown> = {}) => console.log(JSON.stringify({ seed: 'staging-seed-documents', event, ...data }));
 
@@ -40,10 +44,14 @@ export function contenidoDocumento(d: DocumentoSeed, ctx: { mapId: string; venta
 type Archivo = { id: number; filename: string; tipo: string; estadoOperativo: string; idLoteAsociado: number; ventaId: number | null; estadoAprobacionComision?: string | null; estadoAprobacionMunicipio?: string | null };
 
 class Api {
-    private token = '';
-    constructor(private readonly base: string, private readonly iamToken?: string) {}
+    private cookie = '';
+    constructor(private readonly base: string, private readonly origin: string, private readonly iamToken?: string) {}
     private headers(extra: Record<string, string> = {}) {
-        return { ...(this.iamToken ? { 'X-Serverless-Authorization': `Bearer ${this.iamToken}` } : {}), ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}), ...extra };
+        return {
+            Origin: this.origin, [CSRF_HEADER]: CSRF_HEADER_VALUE,
+            ...(this.iamToken ? { 'X-Serverless-Authorization': `Bearer ${this.iamToken}` } : {}),
+            ...(this.cookie ? { Cookie: this.cookie } : {}), ...extra,
+        };
     }
     async req(method: string, path: string, body?: unknown): Promise<any> {
         const isForm = body instanceof FormData;
@@ -51,14 +59,16 @@ class Api {
             method, headers: this.headers(body && !isForm ? { 'Content-Type': 'application/json' } : {}),
             body: body === undefined ? undefined : isForm ? body : JSON.stringify(body), signal: AbortSignal.timeout(30_000),
         });
+        // Solo el login emite la cookie: alcanza con el par nombre=valor, sin sus atributos.
+        const sesion = res.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`));
+        if (sesion) this.cookie = sesion.split(';')[0];
         const text = await res.text();
         if (!res.ok) throw new Error(`${method} ${path} → HTTP ${res.status}`); // sin cuerpo: puede contener datos
         return text ? JSON.parse(text) : null;
     }
     async login(email: string, password: string) {
         const r = await this.req('POST', '/auth/login', { email, password });
-        this.token = r?.data?.token;
-        if (!this.token) throw new Error('El login no devolvió token');
+        if (!this.cookie) throw new Error('El login no devolvió la cookie de sesión');
         if (r?.data?.user?.role !== 'ADMINISTRADOR') throw new Error('Se requiere un usuario ADMINISTRADOR');
     }
 }
@@ -116,7 +126,9 @@ async function main() {
     const [cmd, ...rest] = process.argv.slice(2);
     const flags = Object.fromEntries(rest.map((a) => { const m = /^--([a-z-]+)=(.*)$/.exec(a); if (!m) throw new Error(`Argumento no reconocido: ${a}`); return [m[1], m[2]]; }));
     const base = validarApi(flags.api);
-    const api = new Api(base, process.env.DOCS_IAM_TOKEN || undefined);
+    const origin = flags.origin ?? (base.startsWith('http://') ? LOCAL_DEV_ORIGIN : undefined);
+    if (!origin) throw new Error('Falta --origin=<FRONTEND_URL de la API>');
+    const api = new Api(base, origin, process.env.DOCS_IAM_TOKEN || undefined);
     // Solo para validación local con un GCS emulado: las URL firmadas apuntan a storage.googleapis.com.
     const sinVerificar = flags['verificar-objeto'] === 'no';
     if (sinVerificar && !base.startsWith('http://')) throw new Error('--verificar-objeto=no solo se admite contra una API local');

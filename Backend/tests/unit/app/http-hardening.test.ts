@@ -10,14 +10,14 @@ jest.mock('../../../src/services/auth.service', () => ({
 import request from 'supertest';
 import app from '../../../src/app';
 import { login } from '../../../src/services/auth.service';
-import { useTestWebEnv } from '../../support/http';
+import { CSRF, useTestWebEnv } from '../../support/http';
 
 const loginMock = login as jest.Mock;
 
 useTestWebEnv();
 
 beforeEach(() => {
-    loginMock.mockReset().mockResolvedValue({ user: { id: 1 }, token: 'jwt' });
+    loginMock.mockReset().mockResolvedValue({ user: { id: 1 }, credencial: 'credencial' });
 });
 
 describe('X-Powered-By', () => {
@@ -30,7 +30,7 @@ describe('X-Powered-By', () => {
 
 describe('tope del body JSON (1 MB)', () => {
     test('payload normal → llega a la ruta', async () => {
-        const res = await request(app).post('/api/auth/login').send({ email: 'ana@example.com', password: 'clave-segura' });
+        const res = await request(app).post('/api/auth/login').set(CSRF).send({ email: 'ana@example.com', password: 'clave-segura' });
 
         expect(res.status).toBe(200);
         expect(loginMock).toHaveBeenCalledTimes(1);
@@ -39,6 +39,7 @@ describe('tope del body JSON (1 MB)', () => {
     test('payload de ~900 KB (debajo del tope) → no es 413', async () => {
         const res = await request(app)
             .post('/api/auth/login')
+            .set(CSRF)
             .send({ email: 'ana@example.com', password: 'clave-segura', relleno: 'x'.repeat(900 * 1024) });
 
         expect(res.status).not.toBe(413);
@@ -47,6 +48,7 @@ describe('tope del body JSON (1 MB)', () => {
     test('payload de ~1,2 MB → 413 con el contrato de error, sin llegar a la ruta', async () => {
         const res = await request(app)
             .post('/api/auth/login')
+            .set(CSRF)
             .send({ email: 'ana@example.com', password: 'clave-segura', relleno: 'x'.repeat(1200 * 1024) });
 
         expect(res.status).toBe(413);
