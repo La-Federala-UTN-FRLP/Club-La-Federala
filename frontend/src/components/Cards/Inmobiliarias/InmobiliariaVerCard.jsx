@@ -27,20 +27,6 @@ export default function InmobiliariaVerCard({
     v === undefined ||
     (typeof v === "string" && v.trim().length === 0);
 
-  const fmtMoney = (val) => {
-    if (isBlank(val)) return NA;
-    const n =
-      typeof val === "number"
-        ? val
-        : Number(String(val).replace(/[^\d.-]/g, ""));
-    if (!isFinite(n)) return NA;
-    return n.toLocaleString("es-AR", {
-      style: "currency",
-      currency: "USD",
-      maximumFractionDigits: 2,
-    });
-  };
-
   const fmtDate = (d) => {
     if (isBlank(d)) return NA;
     const date =

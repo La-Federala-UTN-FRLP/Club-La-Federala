@@ -477,7 +477,7 @@ describe('createVenta', () => {
     test('bug QA 23: el lote se marca VENDIDO, condicionado al estado leído, antes de crear la venta', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
-            { id: 50, loteId: 10, estado: 'ACTIVA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000 },
+            { id: 50, loteId: 10, estado: 'ACTIVA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000, moneda: 'USD' },
         ]);
 
         await createVenta(baseVentaRequest());
@@ -496,7 +496,7 @@ describe('createVenta', () => {
     test('bug QA 23: si el lote ya no está en el estado leído al vender → 409 sin crear venta ni tocar prioridad o reserva', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
-            { id: 50, loteId: 10, estado: 'ACTIVA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000 },
+            { id: 50, loteId: 10, estado: 'ACTIVA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000, moneda: 'USD' },
         ]);
         mockTx.lote.updateMany.mockResolvedValue({ count: 0 });
 
@@ -526,14 +526,15 @@ describe('createVenta', () => {
     test('reserva ACTIVA → pasa a ACEPTADA y se asigna ventaId', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
-            { id: 50, loteId: 10, estado: 'ACTIVA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000 },
+            { id: 50, loteId: 10, estado: 'ACTIVA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000, moneda: 'USD' },
         ]);
 
         await createVenta(baseVentaRequest());
 
-        // #394: consumo condicionado al estado validado y a que la reserva siga sin venta.
+        // #394: consumo condicionado al estado validado, a que la reserva siga sin venta y al cliente
+        // validado por VEN-06 (AI-063), y a la moneda y las ofertas validadas (AI-067).
         expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({
-            where: { id: 50, estado: 'ACTIVA', ventaId: null },
+            where: { id: 50, estado: 'ACTIVA', ventaId: null, clienteId: 100, moneda: 'USD', ofertaInicial: 80000, ofertaActual: 80000 },
             data: expect.objectContaining({ estado: 'ACEPTADA' }),
         });
         expect(mockTx.reserva.updateMany).toHaveBeenCalledWith(
@@ -544,13 +545,13 @@ describe('createVenta', () => {
     test('reserva ACEPTADA → permanece ACEPTADA, ventaId seteado', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
-            { id: 51, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 70000, ofertaActual: 80000 },
+            { id: 51, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 70000, ofertaActual: 80000, moneda: 'USD' },
         ]);
 
         await createVenta(baseVentaRequest());
 
         expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({
-            where: { id: 51, estado: 'ACEPTADA', ventaId: null },
+            where: { id: 51, estado: 'ACEPTADA', ventaId: null, clienteId: 100, moneda: 'USD', ofertaInicial: 70000, ofertaActual: 80000 },
             data: { ventaId: 1 },
         });
     });
@@ -577,7 +578,7 @@ describe('createVenta', () => {
     test('#394: si la reserva cambió antes de consumirla (contraoferta, expiración…) → 409 y la venta se revierte', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
-            { id: 52, loteId: 10, estado: 'ACTIVA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000 },
+            { id: 52, loteId: 10, estado: 'ACTIVA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000, moneda: 'USD' },
         ]);
         mockTx.reserva.updateMany.mockResolvedValue({ count: 0 });
 
@@ -587,7 +588,7 @@ describe('createVenta', () => {
     test('reserva con inmobiliaria no-Federala: venta con misma inmobiliaria OK', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
-            { id: 52, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: 7, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000 },
+            { id: 52, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: 7, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000, moneda: 'USD' },
         ]);
 
         await expect(createVenta(baseVentaRequest({ inmobiliariaId: 7 }))).resolves.toBeDefined();
@@ -596,7 +597,7 @@ describe('createVenta', () => {
     test('reserva con inmobiliaria no-Federala: venta con distinta → error 400', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
-            { id: 53, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: 7, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000 },
+            { id: 53, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: 7, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000, moneda: 'USD' },
         ]);
 
         await expect(
@@ -607,7 +608,7 @@ describe('createVenta', () => {
     test('reserva Federala (inmobiliariaId null): venta con cualquier inmobiliaria OK', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
-            { id: 54, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000 },
+            { id: 54, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000, moneda: 'USD' },
         ]);
 
         await expect(createVenta(baseVentaRequest({ inmobiliariaId: 42 }))).resolves.toBeDefined();
@@ -624,8 +625,8 @@ describe('createVenta', () => {
     test('múltiples reservas vigentes → error 409', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
-            { id: 60, loteId: 10, estado: 'ACTIVA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000 },
-            { id: 61, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 101, ofertaInicial: 80000, ofertaActual: 80000 },
+            { id: 60, loteId: 10, estado: 'ACTIVA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 100, ofertaInicial: 80000, ofertaActual: 80000, moneda: 'USD' },
+            { id: 61, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 101, ofertaInicial: 80000, ofertaActual: 80000, moneda: 'USD' },
         ]);
 
         await expect(createVenta(baseVentaRequest())).rejects.toThrow(/Conflicto.*reservas vigentes/);
@@ -634,7 +635,7 @@ describe('createVenta', () => {
     test('VEN-06: cliente de la reserva fuera de los compradores → 400 sin abrir la transacción', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
-            { id: 55, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 999, ofertaInicial: 80000, ofertaActual: 80000 },
+            { id: 55, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 999, ofertaInicial: 80000, ofertaActual: 80000, moneda: 'USD' },
         ]);
 
         await expectStatus(() => createVenta(baseVentaRequest()), 400);
@@ -647,13 +648,13 @@ describe('createVenta', () => {
     test('VEN-06: el cliente de la reserva como co-comprador (no principal) → se crea la venta', async () => {
         setupBaseMocks({ estado: 'RESERVADO' });
         (prisma.reserva.findMany as jest.Mock).mockResolvedValue([
-            { id: 56, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 999, ofertaInicial: 80000, ofertaActual: 80000 },
+            { id: 56, loteId: 10, estado: 'ACEPTADA', estadoOperativo: 'OPERATIVO', ventaId: null, inmobiliariaId: null, clienteId: 999, ofertaInicial: 80000, ofertaActual: 80000, moneda: 'USD' },
         ]);
 
         await expect(
             createVenta(baseVentaRequest({ compradorId: undefined, compradores: [{ personaId: 100 }, { personaId: 999 }] } as any))
         ).resolves.toBeDefined();
-        expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({ where: { id: 56, estado: 'ACEPTADA', ventaId: null }, data: { ventaId: 1 } });
+        expect(mockTx.reserva.updateMany).toHaveBeenCalledWith({ where: { id: 56, estado: 'ACEPTADA', ventaId: null, clienteId: 999, moneda: 'USD', ofertaInicial: 80000, ofertaActual: 80000 }, data: { ventaId: 1 } });
     });
 
     test('finaliza prioridad activa del lote dentro de la transacción (escritura condicionada a ACTIVA)', async () => {

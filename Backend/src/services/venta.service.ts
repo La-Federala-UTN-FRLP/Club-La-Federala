@@ -11,20 +11,21 @@ import {
     assertVentaEliminable
 } from '../domain/ventaState/ventaState.rules';
 import { isFederalaInmobiliaria, assertInmobiliariaAsignable, assertInmobiliariaOperativa } from '../utils/inmobiliaria.utils';
-import {
-    montoVentaEsperadoDesdeReserva,
-    MONTO_VENTA_RESERVA_TOLERANCIA,
-} from '../domain/reserva/reservaMontoVenta.utils';
+import { montoVentaEsperadoDesdeReserva } from '../domain/reserva/reservaMontoVenta.utils';
+import { igualesImportes } from '../domain/pagoState/pagoState.rules';
 
 const VENTA_INCLUDE = {
     comprador: true,
     compradores: true,
     lote: { include: { propietario: true, fraccion: { select: { numero: true } } } },
     inmobiliaria: true,
-    /** Plan vigente (tabla ventas: Con plan / Sin plan; acceso Pagos en canceladas) */
+    /**
+     * Plan vigente (tabla ventas: Con plan / Sin plan; acceso Pagos en canceladas). Su moneda es la de
+     * la venta (Venta.moneda, AI-067); una diferencia es una financiación en revisión (M3).
+     */
     planPagos: {
         where: { esVigente: true },
-        select: { id: true },
+        select: { id: true, moneda: true },
     },
     _count: {
         select: {
@@ -32,6 +33,8 @@ const VENTA_INCLUDE = {
             pagosRegistrados: true,
         },
     },
+    // AI-067: una venta desde reserva hereda su moneda (el frontend no ofrece rectificarla).
+    reservaConsumo: { select: { id: true } },
 } as const;
 
 type VentaActor = {
@@ -89,7 +92,7 @@ function resolveCompradorIds(data: { compradorId?: number; compradores?: { perso
 // compradores se trata aparte (set + sync legacy de compradorId).
 // loteId no está: la asociación venta-lote es inmutable (#397).
 const VENTA_UPDATE_FIELDS = [
-    'monto', 'estado', 'estadoCobro', 'motivoCancelacion',
+    'monto', 'moneda', 'estado', 'estadoCobro', 'motivoCancelacion',
     'tipoPago', 'compradorId', 'inmobiliariaId', 'numero',
 ] as const;
 const VENTA_UPDATE_DATE_FIELDS = ['fechaVenta', 'plazoEscritura', 'fechaEscrituraReal', 'fechaCancelacion'] as const;
@@ -191,6 +194,28 @@ export async function getVentasByInmobiliaria(
     return ventas;
 }
 
+/**
+ * Venta.numero es @unique: guardar un número ya tomado hace que Prisma lance P2002. Sin traducir,
+ * el handler global responde el genérico "Violación de unicidad." (CONFLICT_UNIQUE), que no le dice
+ * al usuario qué campo corregir ni lo reconoce el mapper del frontend (#411). Se traduce a un 409 de
+ * dominio con el número que se intentó guardar; cualquier otro error vuelve tal cual para que lo
+ * siga manejando quien corresponda.
+ *
+ * El texto es el que el mapper del frontend ya marca sobre el campo `numero`
+ * (frontend/src/utils/ventaErrorMapper.js: /n[uú]mero.*existe/i, que exige "número" ANTES de
+ * "existe"): cambiarlo vuelve a dejar el error sin campo en la UI.
+ */
+function mapNumeroDuplicado(e: unknown, numero: unknown): unknown {
+    if (numero === undefined || numero === null) return e;
+    if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== 'P2002') return e;
+    const target = e.meta?.target;
+    const campos = Array.isArray(target) ? target : typeof target === 'string' ? [target] : [];
+    if (!campos.includes('numero')) return e;
+    const error: any = new Error(`El número de venta ${numero} ya existe`);
+    error.statusCode = 409;
+    return error;
+}
+
 export async function createVenta(data: PostVentaRequest): Promise<Venta> {
     const loteExists = await prisma.lote.findUnique({
         where: { id: data.loteId },
@@ -267,8 +292,16 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
             throw error;
         }
 
+        // AI-067: la venta desde una reserva hereda su moneda; no se pacta en otra.
+        if (data.moneda !== undefined && data.moneda !== reserva.moneda) {
+            const error = new Error(mensajeMonedaReservaDistinta(reserva.moneda));
+            (error as any).statusCode = 400;
+            throw error;
+        }
+
         const montoEsperado = montoVentaEsperadoDesdeReserva(reserva);
-        if (Math.abs(Number(data.monto) - montoEsperado) > MONTO_VENTA_RESERVA_TOLERANCIA) {
+        // #401 (AI-064): el monto de la venta es exactamente la oferta, sin tolerancia.
+        if (!igualesImportes(Number(data.monto), montoEsperado)) {
             const error = new Error(
                 `El monto de la venta debe coincidir con el monto de la reserva (esperado: ${montoEsperado.toFixed(2)})`
             );
@@ -276,6 +309,10 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
             throw error;
         }
     }
+
+    // AI-067: moneda pactada. La venta directa puede ser en ARS o USD (USD si no se indica), aunque el
+    // lote esté publicado en USD: no se compara con el precio del lote ni se convierte.
+    const monedaVenta = reserva ? reserva.moneda : (data.moneda ?? 'USD');
 
     const estadoInicial = data.estado || 'INICIADA';
     assertCamposObligatoriosPorEstado(estadoInicial as any, {
@@ -330,6 +367,7 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
                 loteId: data.loteId,
                 fechaVenta: new Date(data.fechaVenta),
                 monto: data.monto,
+                moneda: monedaVenta,
                 estado: estadoInicial,
                 estadoCobro: data.estadoCobro || 'PENDIENTE',
                 plazoEscritura: data.plazoEscritura ? new Date(data.plazoEscritura) : null,
@@ -361,8 +399,15 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
             // venta: si otra transición confirmó antes (contraoferta, expiración, cancelación, otra
             // venta), afecta 0 filas y la venta entera se revierte con 409. Las transiciones de
             // reservas bloquean primero el lote, igual que esta transacción (sin ciclos de espera).
+            // También se condiciona al cliente validado (VEN-06): una edición de la reserva que
+            // confirmó antes con otro cliente revierte la venta en vez de dejarla con otro comprador.
+            // AI-067: también a la moneda y a las ofertas validadas: una rectificación de la moneda de la
+            // reserva que confirmó antes revierte la venta en vez de dejarla en otra moneda o importe.
             const { count: consumida } = await tx.reserva.updateMany({
-                where: { id: reserva.id, estado: reserva.estado, ventaId: null },
+                where: {
+                    id: reserva.id, estado: reserva.estado, ventaId: null, clienteId: reserva.clienteId,
+                    moneda: reserva.moneda, ofertaInicial: reserva.ofertaInicial, ofertaActual: reserva.ofertaActual,
+                },
                 data: {
                     ventaId: venta.id,
                     ...(reserva.estado === EstadoReserva.ACTIVA
@@ -378,9 +423,72 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
         }
 
         return venta;
+    }).catch((e) => {
+        // Solo traduce el P2002 de `numero`; el resto del manejo (incluida la reversión de la
+        // transacción, que ya ocurrió) queda igual.
+        throw mapNumeroDuplicado(e, data.numero);
     });
 
     return newVenta;
+}
+
+export function mensajeMonedaReservaDistinta(monedaReserva: string): string {
+    return `La venta desde una reserva usa la moneda de la reserva (${monedaReserva}).`;
+}
+
+export const MENSAJE_MONEDA_SIN_MONTO =
+    'Al cambiar la moneda de la venta indicá también el importe acordado en la nueva moneda: el número anterior no se convierte.';
+export const MENSAJE_MONEDA_VENTA_DESDE_RESERVA =
+    'La venta proviene de una reserva: su moneda es la pactada en la reserva y no se modifica. No se hicieron cambios.';
+export const MENSAJE_MONEDA_CON_FINANCIACION =
+    'La venta tiene un plan de pagos: su moneda forma parte de la financiación y no se modifica. No se hicieron cambios.';
+export const MENSAJE_MONEDA_CON_DOCUMENTO =
+    'La venta tiene un boleto o una escritura cargados: su moneda forma parte de un documento contractual y no se modifica. No se hicieron cambios.';
+export const MENSAJE_MONEDA_CAMBIO_CONCURRENTE =
+    'La moneda de la venta cambió mientras se preparaba la edición. Actualizá la página y revisá los datos. No se hicieron cambios.';
+
+/**
+ * Rectificación de la moneda pactada (AI-067, B2). Se decide con la venta bloqueada: es el mismo lock que
+ * toman el alta de planes (que relee la moneda) y la carga de boletos y escrituras (file.service), así que
+ * una rectificación y esas operaciones se serializan y la segunda ve a la primera.
+ * Permitida solo en una venta directa (sin reserva consumida, que fija la moneda y la seña), sin ningún
+ * plan de pagos (vigente o histórico: sin financiación no hay pagos ni recargos) y sin boleto ni
+ * escritura operativos. Cambiar la moneda exige el importe en la nueva moneda (`monto` presente): nunca
+ * se reinterpreta el número anterior. Reenviar la moneda vigente no es un cambio.
+ */
+async function validarRectificacionMoneda(
+    tx: Prisma.TransactionClient,
+    ventaId: number,
+    monedaActual: string,
+    updateData: PutVentaRequest,
+    data: Record<string, unknown>,
+): Promise<boolean> {
+    if (updateData.moneda === undefined) return false;
+    if (updateData.moneda === monedaActual) {
+        delete data.moneda;
+        return false;
+    }
+    if (updateData.monto === undefined) {
+        const error = new Error(MENSAJE_MONEDA_CAMBIO_CONCURRENTE);
+        (error as any).statusCode = 409;
+        throw error;
+    }
+    const [reserva, planes, documentos] = await Promise.all([
+        tx.reserva.count({ where: { ventaId } }),
+        tx.planPago.count({ where: { ventaId } }),
+        tx.archivos.count({ where: { ventaId, tipo: { in: ['BOLETO', 'ESCRITURA'] }, estadoOperativo: 'OPERATIVO' } }),
+    ]);
+    const motivo =
+        reserva > 0 ? MENSAJE_MONEDA_VENTA_DESDE_RESERVA
+        : planes > 0 ? MENSAJE_MONEDA_CON_FINANCIACION
+        : documentos > 0 ? MENSAJE_MONEDA_CON_DOCUMENTO
+        : null;
+    if (motivo) {
+        const error = new Error(motivo);
+        (error as any).statusCode = 409;
+        throw error;
+    }
+    return true;
 }
 
 export const MENSAJE_MONTO_CON_PLAN_VIGENTE =
@@ -422,7 +530,8 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
             inmobiliariaId: true,
             fechaEscrituraReal: true,
             fechaCancelacion: true,
-            motivoCancelacion: true
+            motivoCancelacion: true,
+            moneda: true,
         }
     });
 
@@ -442,6 +551,13 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
 
     if (updateData.estado && updateData.estado !== ventaActual.estado) {
         assertTransicionEstadoValida(ventaActual.estado, updateData.estado as any);
+    }
+
+    // AI-067: cambiar la moneda exige el importe acordado en la nueva moneda (no se reinterpreta el número).
+    if (updateData.moneda !== undefined && updateData.moneda !== ventaActual.moneda && updateData.monto === undefined) {
+        const error = new Error(MENSAJE_MONEDA_SIN_MONTO);
+        (error as any).statusCode = 400;
+        throw error;
     }
 
     // Compradores solo editables en estados no-terminales y operativos
@@ -510,6 +626,10 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
         }
     }
 
+    // `numero` está en el contrato del body (venta.validation.ts) y buildVentaUpdateData lo escribe,
+    // pero PutVentaRequest no lo declara: se lee igual que ahí, sin tocar la interfaz.
+    const numeroActualizado = (updateData as unknown as Record<string, unknown>).numero;
+
     try {
         const prismaUpdateData: any = buildVentaUpdateData(updateData);
 
@@ -523,7 +643,8 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
         }
 
         const cambiaMonto = updateData.monto !== undefined;
-        if (updateData.estado !== undefined || cambiaMonto) {
+        const cambiaMoneda = updateData.moneda !== undefined;
+        if (updateData.estado !== undefined || cambiaMonto || cambiaMoneda) {
             // Cambio de estado (#395): la transición se validó sobre una lectura previa; acá se
             // confirma con la fila de la venta bloqueada. Si otra transición confirmó antes (p. ej.
             // se escrituró mientras se cancelaba), se revalida desde el estado vigente.
@@ -548,7 +669,13 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
                 }
 
                 const data = { ...prismaUpdateData };
-                if (cambiaMonto) {
+                if (bloqueada.estadoOperativo === 'ELIMINADO' && cambiaMoneda && updateData.moneda !== bloqueada.moneda) {
+                    const error = new Error('La venta está eliminada');
+                    (error as any).statusCode = 409;
+                    throw error;
+                }
+                const rectificaMoneda = await validarRectificacionMoneda(tx, id, bloqueada.moneda, updateData, data);
+                if (cambiaMonto && !rectificaMoneda) {
                     await validarCambioDeMonto(tx, id, bloqueada.monto, updateData.monto, data);
                 }
                 const yaCancelada = esCancelacion && bloqueada.estado === EstadoVenta.CANCELADA;
@@ -569,6 +696,11 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
                     await liberarLoteDeVentaCancelada(tx, ventaActual.loteId, id);
                 }
                 return updatedVenta;
+            }).catch((e) => {
+                // El `return` de la transacción devuelve la promesa sin await, así que su rechazo no
+                // pasa por el catch de abajo: acá se traduce el P2002 de `numero` igual que en el
+                // camino directo. El resto del manejo de este camino queda como estaba.
+                throw mapNumeroDuplicado(e, numeroActualizado);
             });
         }
 
@@ -585,7 +717,9 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
             (error as any).statusCode = 404;
             throw error;
         }
-        throw e;
+        // Camino directo (prisma.venta.update). El transaccional traduce el mismo error en su
+        // propio .catch, porque su promesa no pasa por acá.
+        throw mapNumeroDuplicado(e, numeroActualizado);
     }
 }
 

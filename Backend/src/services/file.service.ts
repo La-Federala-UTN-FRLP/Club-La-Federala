@@ -9,6 +9,8 @@ import {
 } from "../utils/file.auth.utils";
 import { ensureVentaPerteneceALote } from "../utils/file.validation.utils";
 import prisma from "../config/prisma";
+import { Prisma } from "../generated/prisma";
+import { bloquearVenta } from "./ventaLock";
 import { getObjectStorage } from "../storage";
 import { safeErrorForLog } from '../utils/safeErrorLog';
 
@@ -126,23 +128,60 @@ function toFileMetadata(row: any): FileMetadata {
   };
 }
 
+/** Documentos contractuales: con uno operativo, el monto de la venta ya no se corrige (AI-063, M2). */
+const TIPOS_CONTRACTUALES: readonly string[] = ["BOLETO", "ESCRITURA"];
+
+/**
+ * Un boleto o una escritura quedan operativos al registrar su fila (alta o restauración), no al subir
+ * el objeto al storage. Ese registro toma el lock de la venta, como la corrección de monto, así que los
+ * dos confirman en el orden del lock: la corrección que llega después ve el documento y se rechaza, y
+ * un documento que llega durante una corrección se registra después de ella. Orden de bloqueos: solo la
+ * venta (sin lote ni plan), compatible con lote → venta → plan/cuotas (ventaLock.ts).
+ */
+async function conVentaBloqueadaSiContractual<T>(
+  tipo: string,
+  ventaId: number | null | undefined,
+  escribir: (db: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  if (ventaId == null || !TIPOS_CONTRACTUALES.includes(tipo)) return escribir(prisma);
+  return prisma.$transaction(async (tx) => {
+    await bloquearVenta(tx, ventaId);
+    return escribir(tx);
+  });
+}
+
+export async function ensureLoteForUpload(loteId: number): Promise<void> {
+  const lote = await prisma.lote.findUnique({ where: { id: loteId }, select: { id: true } });
+  if (!lote) throw errorHttp("Lote no encontrado", 404);
+}
+
 export async function saveFileMetadata(metadata: NewFileMetadata): Promise<FileMetadata> {
   const isPlano = metadata.tipo === "PLANO";
-  const newFile = await prisma.archivos.create({
-    data: {
-      nombreArchivo: metadata.filename,
-      linkArchivo: metadata.url,
-      tipo: metadata.tipo,
-      idLoteAsociado: metadata.idLoteAsociado,
-      ventaId: metadata.ventaId ?? null,
-      uploadedBy: metadata.uploadedBy || null,
-      ...(isPlano && {
-        estadoAprobacionComision: "PENDIENTE",
-        estadoAprobacionMunicipio: "PENDIENTE",
-      }),
-    },
-  });
-  return toFileMetadata(newFile);
+  try {
+    const newFile = await conVentaBloqueadaSiContractual(metadata.tipo, metadata.ventaId, (db) => db.archivos.create({
+      data: {
+        nombreArchivo: metadata.filename,
+        linkArchivo: metadata.url,
+        tipo: metadata.tipo,
+        idLoteAsociado: metadata.idLoteAsociado,
+        ventaId: metadata.ventaId ?? null,
+        uploadedBy: metadata.uploadedBy || null,
+        ...(isPlano && {
+          estadoAprobacionComision: "PENDIENTE",
+          estadoAprobacionMunicipio: "PENDIENTE",
+        }),
+      },
+    }));
+    return toFileMetadata(newFile);
+  } catch (error) {
+    // El lote puede borrarse entre la validación inicial y el INSERT.
+    if (error instanceof Prisma.PrismaClientKnownRequestError
+        && error.code === "P2003"
+        && error.meta?.constraint === "Archivos_idLoteAsociado_fkey") {
+      throw errorHttp("Lote no encontrado", 404);
+    }
+    throw error;
+  }
 }
 
 /**
@@ -262,7 +301,7 @@ export async function restoreFileById(id: number): Promise<FileMetadata> {
   if (file.estadoOperativo !== "ELIMINADO") {
     throw errorHttp("Solo se pueden restaurar archivos eliminados", 400);
   }
-  const updated = await prisma.archivos.update({
+  const updated = await conVentaBloqueadaSiContractual(file.tipo, file.ventaId, (db) => db.archivos.update({
     where: { id },
     data: {
       estadoOperativo: "OPERATIVO",
@@ -270,7 +309,7 @@ export async function restoreFileById(id: number): Promise<FileMetadata> {
       deletedBy: null,
     },
     include: { venta: { select: { numero: true } } },
-  });
+  }));
   return toFileMetadata(updated);
 }
 

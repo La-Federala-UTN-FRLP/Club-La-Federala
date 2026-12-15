@@ -37,6 +37,7 @@ jest.mock('../../../src/services/pago.service', () => ({
     aplicarRecargoManualEnVenta: jest.fn(),
     registrarPagoEnVenta: jest.fn(),
     reemplazarPlanPagoVigente: jest.fn(),
+    corregirMontoVenta: jest.fn(),
     createPlanPagoInicial: jest.fn(),
 }));
 
@@ -180,8 +181,16 @@ const RUTAS: Ruta[] = [
     {
         ruta: 'POST /api/ventas/:ventaId/pagos/plan/reemplazar',
         param: 'ventaId',
-        enviar: (id) => post(`/api/ventas/${id}/pagos/plan/reemplazar`, { ...PLAN, planVigenteEsperadoId: 1 }),
+        enviar: (id) => post(`/api/ventas/${id}/pagos/plan/reemplazar`, { ...PLAN, planVigenteEsperadoId: 1, origen: 'CORRECCION', motivo: 'Cuotas mal cargadas' }),
         service: mock(pagoService.reemplazarPlanPagoVigente),
+    },
+    {
+        ruta: 'POST /api/ventas/:ventaId/pagos/plan/corregir-monto',
+        param: 'ventaId',
+        enviar: (id) => post(`/api/ventas/${id}/pagos/plan/corregir-monto`, {
+            ...PLAN, montoEsperado: 1000, montoNuevo: 1100, planVigenteEsperadoId: 1, motivo: 'Monto mal cargado',
+        }),
+        service: mock(pagoService.corregirMontoVenta),
     },
     {
         ruta: 'POST /api/ventas/:ventaId/pagos/plan',

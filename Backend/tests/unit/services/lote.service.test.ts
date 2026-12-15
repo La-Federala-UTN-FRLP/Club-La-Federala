@@ -84,9 +84,8 @@ function buildPrismaLote(overrides: Record<string, unknown> = {}) {
     };
 }
 
-function stubList(lotes: unknown[], count = lotes.length) {
+function stubList(lotes: unknown[]) {
     prismaMock.lote.findMany.mockResolvedValue(lotes);
-    prismaMock.lote.count.mockResolvedValue(count);
 }
 
 function listWhere() {
@@ -214,19 +213,17 @@ describe('getAllLotes', () => {
     });
 
     test('ocupacion=ALQUILADO deja solo lotes con alquiler activo y total post-filtro', async () => {
-        stubList(
-            [
-                buildPrismaLote({ id: 1, alquileres: [buildAlquilerActivo()] }),
-                buildPrismaLote({ id: 2, alquileres: [] }),
-            ],
-            99,
-        );
+        stubList([
+            buildPrismaLote({ id: 1, alquileres: [buildAlquilerActivo()] }),
+            buildPrismaLote({ id: 2, alquileres: [] }),
+        ]);
 
         const result = await getAllLotes({ ocupacion: 'ALQUILADO' });
 
         expect(result.lotes).toHaveLength(1);
         expect(result.lotes[0].id).toBe(1);
         expect(result.total).toBe(1);
+        expect(prismaMock.lote.count).not.toHaveBeenCalled();
     });
 
     test('ocupacion=NO_ALQUILADO deja solo lotes sin alquiler activo', async () => {

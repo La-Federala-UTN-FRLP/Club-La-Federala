@@ -36,6 +36,7 @@ import {
   PersonaCategoria,
   EstadoAlquiler,
   EstadoPlanPago,
+  OrigenPlanPago,
   TipoFinanciacion,
   Moneda,
   TipoCuota,
@@ -260,6 +261,8 @@ type ReservaDef = {
   fechaFinReserva: Date;
   ofertaInicial: number;
   contraofertaCclf?: number;
+  /** AI-067: USD si no se indica. */
+  moneda?: Moneda;
 };
 
 async function upsertReserva(def: ReservaDef, dato: string, casos: string) {
@@ -275,6 +278,8 @@ async function upsertReserva(def: ReservaDef, dato: string, casos: string) {
     clienteId: def.clienteId,
     inmobiliariaId: def.inmobiliaria.id,
     sena: Math.round(def.ofertaInicial * 0.1),
+    // AI-067: se reescribe en cada corrida, así una rectificación hecha durante QA no persiste.
+    moneda: def.moneda ?? Moneda.USD,
     ofertaInicial: def.ofertaInicial,
     ofertaActual,
     fechaFinReserva: def.fechaFinReserva,
@@ -347,6 +352,8 @@ type VentaDef = {
   estadoCobro: EstadoCobro;
   monto: number;
   tipoPago: string;
+  /** AI-067: USD si no se indica (los planes de seedPagos son USD). */
+  moneda?: Moneda;
 };
 
 async function upsertVenta(def: VentaDef, dato: string, casos: string) {
@@ -355,6 +362,7 @@ async function upsertVenta(def: VentaDef, dato: string, casos: string) {
     loteId: def.loteId,
     fechaVenta: daysFromNow(-20),
     monto: def.monto,
+    moneda: def.moneda ?? Moneda.USD,
     estado: def.estado,
     estadoPrevio: null,
     estadoOperativo: EstadoOperativo.OPERATIVO,
@@ -386,7 +394,7 @@ async function seedPagos(ventaId: number) {
     where: { ventaId_version: { ventaId, version: 1 } },
     update: { estadoPlan: EstadoPlanPago.REEMPLAZADO, esVigente: false },
     create: {
-      ...planBase, version: 1, nombre: "Plan original (QA)", estadoPlan: EstadoPlanPago.REEMPLAZADO, esVigente: false,
+      ...planBase, version: 1, origen: OrigenPlanPago.INICIAL, nombre: "Plan original (QA)", estadoPlan: EstadoPlanPago.REEMPLAZADO, esVigente: false,
       tipoFinanciacion: TipoFinanciacion.CUOTAS_FIJAS, cantidadCuotas: 2, montoTotalPlanificado: 30000, montoFinanciado: 30000,
     },
   });
@@ -394,7 +402,7 @@ async function seedPagos(ventaId: number) {
     where: { ventaId_version: { ventaId, version: 2 } },
     update: { estadoPlan: EstadoPlanPago.VIGENTE, esVigente: true },
     create: {
-      ...planBase, version: 2, nombre: "Plan reemplazo (QA)", estadoPlan: EstadoPlanPago.VIGENTE, esVigente: true,
+      ...planBase, version: 2, origen: OrigenPlanPago.REFINANCIACION, motivo: "Refinanciación de prueba (QA)", nombre: "Plan reemplazo (QA)", estadoPlan: EstadoPlanPago.VIGENTE, esVigente: true,
       tipoFinanciacion: TipoFinanciacion.ANTICIPO_CUOTAS, cantidadCuotas: 3, montoAnticipo: 10000,
       montoTotalPlanificado: 30000, montoFinanciado: 20000,
     },

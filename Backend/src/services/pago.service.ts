@@ -6,9 +6,10 @@ import {
   calcularMontoTotalExigible,
   calcularSaldoPendiente,
   determinarEstadoCuota,
-  determinarEstadoCobro,
   estaCuotaVencida,
+  igualesImportes,
   obtenerPrimeraCuotaPendiente,
+  sumarImportes,
 } from '../domain/pagoState/pagoState.rules';
 import {
   PLAN_INCLUDE,
@@ -17,10 +18,16 @@ import {
   toNum,
   type PagoUserContext,
   assertVentaAdmitePlanes,
+  calcularEstadoCobroVenta,
   conConflictoDeUnicidad,
+  evaluarBaseFinanciacion,
+  assertFinanciacionSinRevision,
+  MENSAJE_FINANCIACION_REQUIERE_REVISION,
+  planVigenteUnico,
 } from './pago.shared';
-import { MONTO_VENTA_RESERVA_TOLERANCIA } from '../domain/reserva/reservaMontoVenta.utils';
+import { motivoNoCorregibleMonto } from './pagoCorreccionMonto.service';
 import { bloquearVenta } from './ventaLock';
+import { calcularSaldoPendienteRealPlan } from './pagoPlanReemplazo.service';
 
 type PagoConCuotaHistorica = Prisma.PagoRegistradoGetPayload<{
   include: {
@@ -73,8 +80,30 @@ function normalizarCuotaPlanPagoContext(
   };
 }
 
+/**
+ * Contexto de pagos de la venta (consulta). Revisión de #434:
+ * - Una sola instantánea: todas las lecturas corren en una transacción REPEATABLE READ de solo lectura,
+ *   así la respuesta corresponde a un único estado confirmado aunque una corrección de monto, un
+ *   reemplazo o un pago confirmen en el medio (antes eran consultas sueltas: podía combinar el monto
+ *   anterior con el plan nuevo o mostrar el plan reemplazado como vigente e histórico a la vez). No toma
+ *   locks de escritura ni cambia el aislamiento global; las escrituras siguen decidiendo con la venta
+ *   bloqueada.
+ * - Con más de un plan vigente no se elige ninguno: `planVigente` es null, el historial lista todas las
+ *   versiones (las vigentes con `esVigente: true`), no hay cuotas operables y el resumen no presenta un
+ *   saldo (`saldoPendienteTotal` y `montoTotalPlanificado` en null). La causa la informa la planificación.
+ */
 export async function getPagosContextByVentaId(ventaId: number) {
-  const venta = await prisma.venta.findUnique({
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+      return armarContextoPagos(tx, ventaId);
+    },
+    { isolationLevel: 'RepeatableRead' }
+  );
+}
+
+async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number) {
+  const venta = await db.venta.findUnique({
     where: { id: ventaId },
     include: VENTA_INCLUDE_PAGOS,
   });
@@ -93,13 +122,17 @@ export async function getPagosContextByVentaId(ventaId: number) {
 
   const ahora = new Date();
 
-  const planVigente = await prisma.planPago.findFirst({
+  const vigentes = await db.planPago.findMany({
     where: { ventaId, esVigente: true },
+    orderBy: { version: 'desc' },
     include: PLAN_INCLUDE,
   });
+  // Más de un plan vigente: ninguno se presenta como el vigente (revisión de #434).
+  const vigenteAmbiguo = vigentes.length > 1;
+  const planVigente = vigenteAmbiguo ? null : (vigentes[0] ?? null);
 
   const cuotas = planVigente?.cuotas ?? [];
-  const pagos = (await prisma.pagoRegistrado.findMany({
+  const pagos = (await db.pagoRegistrado.findMany({
     where: { ventaId },
     orderBy: { fechaPago: 'desc' },
     include: {
@@ -115,8 +148,8 @@ export async function getPagosContextByVentaId(ventaId: number) {
     },
   })) as PagoConCuotaHistorica[];
 
-  const planesHistoricosRaw = await prisma.planPago.findMany({
-    where: { ventaId, esVigente: false },
+  const planesHistoricosRaw = await db.planPago.findMany({
+    where: vigenteAmbiguo ? { ventaId } : { ventaId, esVigente: false },
     orderBy: { version: 'desc' },
     include: PLAN_INCLUDE,
   });
@@ -138,10 +171,15 @@ export async function getPagosContextByVentaId(ventaId: number) {
     observaciones: ph.observaciones,
     createdAt: ph.createdAt,
     createdBy: ph.createdBy,
+    // AI-063: null en versiones anteriores a la trazabilidad (el frontend lo informa como histórico).
+    origen: ph.origen,
+    motivo: ph.motivo,
+    // Un plan no vigente solo se modifica al cerrarlo (REEMPLAZADO/CANCELADO): es la fecha de ese cierre.
+    updateAt: ph.updateAt,
     cuotas: ph.cuotas.map((c) => normalizarCuotaPlanPagoContext(c, ahora)),
   }));
 
-  let saldoPendienteTotal = 0;
+  let saldoPendienteTotal: number | null = 0;
   let cuotasPagas = 0;
   let cuotasPendientes = 0;
   let cuotasVencidas = 0;
@@ -173,13 +211,19 @@ export async function getPagosContextByVentaId(ventaId: number) {
   const montoTotalPagado = roundMoney2(sumPagosRegistrados + montoSena);
   const montoVentaNum = toNum(venta.monto);
 
-  if (planVigente) {
+  if (vigenteAmbiguo) {
+    // Sin un plan vigente único no hay saldo confirmado: no se elige uno ni se suman.
+    saldoPendienteTotal = null;
+  } else if (planVigente) {
     const planTotal = toNum(planVigente.montoTotalPlanificado);
-    const cierraNetoConSeña =
-      Math.abs(planTotal + montoSena - montoVentaNum) <= MONTO_VENTA_RESERVA_TOLERANCIA;
+    const cierraNetoConSeña = igualesImportes(sumarImportes(planTotal, montoSena), montoVentaNum);
+    // Solo un plan inicial (versión 1) pudo armarse sobre el monto bruto: un reemplazo refinancia el
+    // saldo real del plan anterior y nunca incluye la seña, aunque su total coincida con el monto de la
+    // venta (por ejemplo, por recargos). Ver AI-063.
     const planLegacyBrutoConSeña =
+      planVigente.version === 1 &&
       montoSena > 0 &&
-      Math.abs(planTotal - montoVentaNum) <= MONTO_VENTA_RESERVA_TOLERANCIA;
+      igualesImportes(planTotal, montoVentaNum);
     if (cierraNetoConSeña) {
       // Plan armado sobre venta − seña (I8 2B) o sin seña: el cronograma ya no incluye la seña.
       saldoPendienteTotal = roundMoney2(sumSaldoCuotasPlanVigente);
@@ -265,7 +309,49 @@ export async function getPagosContextByVentaId(ventaId: number) {
   );
 
   // Visión global de la venta: planificado = pagado (incl. seña) + saldo pendiente coherente.
-  const montoTotalPlanificadoResumen = roundMoney2(montoTotalPagado + saldoPendienteTotal);
+  const montoTotalPlanificadoResumen = saldoPendienteTotal == null ? null : roundMoney2(montoTotalPagado + saldoPendienteTotal);
+
+  // Importe que refinanciaría un reemplazo, con la misma fórmula que valida el servidor (AI-063). En
+  // un plan heredado con la seña incluida puede diferir de `resumen.saldoPendienteTotal`: el frontend
+  // no ofrece el reemplazo en ese caso, porque cuál de los dos es correcto depende de #315.
+  const saldoReemplazo = planVigente ? await calcularSaldoPendienteRealPlan(planVigente.id, db) : null;
+  // Misma evaluación que bloquea el reemplazo en el servidor: si el plan inicial no coincide con
+  // monto − seña, el saldo a refinanciar no es determinable y el frontend muestra el aviso.
+  const baseFinanciacion = await evaluarBaseFinanciacion(db, ventaId, venta.monto, venta.moneda);
+  const pagosPlanVigente = planVigente
+    ? roundMoney2(pagos.filter((p) => p.planPagoId === planVigente.id).reduce((acc, p) => acc + toNum(p.monto), 0))
+    : null;
+  const recargosPlanVigente = planVigente
+    ? roundMoney2(cuotas.reduce((acc, c) => acc + toNum(c.montoRecargoManual), 0))
+    : null;
+  // Elegibilidad calculada por el servidor con las mismas reglas que deciden las operaciones (el
+  // frontend no repite fórmulas). Con la financiación en revisión no se habilita ninguna escritura.
+  const motivoSinCorreccionMonto = !baseFinanciacion.coherente
+    ? MENSAJE_FINANCIACION_REQUIERE_REVISION
+    : await motivoNoCorregibleMonto(db, ventaId, venta);
+  const correccionesMontoRaw = await db.correccionMontoVenta.findMany({
+    where: { ventaId },
+    orderBy: { versionNueva: 'asc' },
+    include: {
+      planAnterior: { select: { id: true } },
+      planNuevo: { select: { id: true, motivo: true, createdBy: true, createdAt: true } },
+    },
+  });
+  const correccionesMonto = correccionesMontoRaw.map((c) => ({
+    id: c.id,
+    montoAnterior: toNum(c.montoAnterior),
+    montoNuevo: toNum(c.montoNuevo),
+    senaConsiderada: toNum(c.senaConsiderada),
+    moneda: c.moneda,
+    versionAnterior: c.versionAnterior,
+    versionNueva: c.versionNueva,
+    planAnteriorId: c.planAnterior.id,
+    planNuevoId: c.planNuevo.id,
+    // Motivo, responsable y fecha son los de la versión que creó la corrección (no se duplican).
+    motivo: c.planNuevo.motivo,
+    createdBy: c.planNuevo.createdBy,
+    createdAt: c.planNuevo.createdAt,
+  }));
 
   return {
     venta: {
@@ -273,6 +359,8 @@ export async function getPagosContextByVentaId(ventaId: number) {
       numero: venta.numero,
       fechaVenta: venta.fechaVenta,
       monto: toNum(venta.monto),
+      // AI-067: moneda pactada de la venta; el plan (y sus cuotas, pagos y recargos) la hereda.
+      moneda: venta.moneda,
       estado: venta.estado,
       estadoCobro: venta.estadoCobro,
       lote: venta.lote,
@@ -296,6 +384,8 @@ export async function getPagosContextByVentaId(ventaId: number) {
       observaciones: planVigente.observaciones,
       createdAt: planVigente.createdAt,
       createdBy: planVigente.createdBy,
+      origen: planVigente.origen,
+      motivo: planVigente.motivo,
     } : null,
     cuotas: cuotasNormalizadas,
     pagos: pagosHistorialOrdenados,
@@ -313,14 +403,28 @@ export async function getPagosContextByVentaId(ventaId: number) {
       montoVenta: montoVentaNum,
       montoSenaReserva: montoSena,
       saldoAPlanificar: roundMoney2(Math.max(0, montoVentaNum - montoSena)),
+      saldoReemplazo,
+      pagosPlanVigente,
+      recargosPlanVigente,
+      requiereRevision: !baseFinanciacion.coherente,
+      causaRevision: baseFinanciacion.causa,
+      montoPlanInicial: baseFinanciacion.montoPlanInicial,
+      // Reemplazo: con pagos registrados en la venta solo se admite una refinanciación.
+      origenesReemplazo: pagos.length > 0 ? ['REFINANCIACION'] : ['CORRECCION', 'REFINANCIACION'],
+      correccionMonto: {
+        habilitada: motivoSinCorreccionMonto == null,
+        motivoNoHabilitada: motivoSinCorreccionMonto,
+      },
     },
+    correccionesMonto,
   };
 }
 
 interface CreatePlanPayload {
   nombre: string;
   tipoFinanciacion: string;
-  moneda: string;
+  /** Opcional (AI-067): el plan hereda la moneda de la venta; si viene, debe ser esa. */
+  moneda?: string;
   cantidadCuotas: number;
   montoTotalPlanificado: number;
   fechaInicio: string;
@@ -336,6 +440,11 @@ interface CreatePlanPayload {
   observaciones?: string;
 }
 
+/** AI-067: la financiación hereda la moneda de la venta; no se crea un plan en otra moneda. */
+export function mensajeMonedaPlanDistinta(monedaVenta: string): string {
+  return `La venta está pactada en ${monedaVenta}: el plan de pagos se crea en esa moneda. Revisá la venta y volvé a armar el cronograma. No se hicieron cambios.`;
+}
+
 export async function createPlanPagoInicial(
   ventaId: number,
   payload: CreatePlanPayload,
@@ -348,6 +457,7 @@ export async function createPlanPagoInicial(
       estado: true,
       estadoOperativo: true,
       monto: true,
+      moneda: true,
       reservaConsumo: { select: { sena: true } },
     },
   });
@@ -365,12 +475,18 @@ export async function createPlanPagoInicial(
   }
   assertVentaAdmitePlanes(venta);
 
+  if (payload.moneda != null && payload.moneda !== venta.moneda) {
+    const error = new Error(mensajeMonedaPlanDistinta(venta.moneda)) as Error & { statusCode?: number };
+    error.statusCode = 409;
+    throw error;
+  }
+
   const montoVenta = toNum(venta.monto);
   const rc = venta.reservaConsumo;
   const montoSena =
     rc?.sena != null && toNum(rc.sena) > 0 ? roundMoney2(toNum(rc.sena)) : 0;
 
-  if (montoSena > montoVenta + MONTO_VENTA_RESERVA_TOLERANCIA) {
+  if (montoSena > montoVenta) {
     const error = new Error(
       'La seña de la reserva no puede superar el monto de la venta'
     ) as Error & { statusCode?: number };
@@ -378,8 +494,9 @@ export async function createPlanPagoInicial(
     throw error;
   }
 
-  const saldoAPlanificar = roundMoney2(montoVenta - montoSena);
-  if (Math.abs(payload.montoTotalPlanificado - saldoAPlanificar) > MONTO_VENTA_RESERVA_TOLERANCIA) {
+  // #401 (AI-064): el capital del plan inicial es exactamente venta − seña, sin tolerancia.
+  const saldoAPlanificar = sumarImportes(montoVenta, -montoSena);
+  if (!igualesImportes(payload.montoTotalPlanificado, saldoAPlanificar)) {
     const error = new Error(
       montoSena > 0
         ? `El monto total del plan debe coincidir con el saldo a planificar (${saldoAPlanificar.toFixed(2)} = venta − seña)`
@@ -432,11 +549,23 @@ export async function createPlanPagoInicial(
       error.statusCode = 409;
       throw error;
     }
+    // Revisión de #434: sin plan vigente pero con versiones anteriores (por ejemplo, una cadena sin la
+    // versión 1), el alta no crea la versión faltante: la financiación requiere revisión. Sin planes,
+    // la regla no objeta nada.
+    await assertFinanciacionSinRevision(tx, ventaId, ventaBloqueada.monto, ventaBloqueada.moneda);
+
+    // AI-067: el plan se crea en la moneda de la venta, releída con la venta bloqueada. Si se rectificó
+    // la moneda después de preparar el cronograma, sus importes estaban en otra moneda: 409, sin crear.
+    if (payload.moneda != null && payload.moneda !== ventaBloqueada.moneda) {
+      const error = new Error(mensajeMonedaPlanDistinta(ventaBloqueada.moneda)) as any;
+      error.statusCode = 409;
+      throw error;
+    }
 
     const reservaVigente = await tx.reserva.findUnique({ where: { ventaId }, select: { sena: true } });
     const senaVigente =
       reservaVigente?.sena != null && toNum(reservaVigente.sena) > 0 ? roundMoney2(toNum(reservaVigente.sena)) : 0;
-    if (roundMoney2(toNum(ventaBloqueada.monto) - senaVigente) !== saldoAPlanificar) {
+    if (!igualesImportes(sumarImportes(toNum(ventaBloqueada.monto), -senaVigente), saldoAPlanificar)) {
       const error = new Error(MENSAJE_MONTO_VENTA_CAMBIO) as any;
       error.statusCode = 409;
       throw error;
@@ -448,7 +577,7 @@ export async function createPlanPagoInicial(
         nombre: payload.nombre,
         estadoPlan: 'VIGENTE',
         tipoFinanciacion: payload.tipoFinanciacion as any,
-        moneda: payload.moneda as any,
+        moneda: ventaBloqueada.moneda,
         cantidadCuotas: payload.cantidadCuotas,
         montoTotalPlanificado: payload.montoTotalPlanificado,
         montoFinanciado,
@@ -459,6 +588,8 @@ export async function createPlanPagoInicial(
         descripcion: payload.descripcion ?? null,
         observaciones: payload.observaciones ?? null,
         createdBy,
+        // AI-063: la alta inicial la marca el servidor; no lleva motivo.
+        origen: 'INICIAL',
       },
     });
 
@@ -510,7 +641,7 @@ export const MENSAJE_PLAN_REEMPLAZADO_PAGO =
 export const MENSAJE_PLAN_REEMPLAZADO_RECARGO =
   'El plan de pagos fue reemplazado mientras se aplicaba el recargo. El recargo no se aplicó: actualizá la página y revisá el plan vigente.';
 export const MENSAJE_MONTO_VENTA_CAMBIO =
-  'El monto de la venta cambió mientras se creaba el plan. Actualizá la página y volvé a intentarlo.';
+  'El monto de la venta o la seña de la reserva cambiaron mientras se creaba el plan. Actualizá la página y volvé a intentarlo.';
 
 /**
  * Primer paso de la transacción de un pago o un recargo (bug QA 22, #399): bloquea la venta (ver
@@ -537,11 +668,10 @@ async function releerCuotaDelPlanVigente(
     throw error;
   }
   assertVentaAdmitePagos(venta);
+  // M3 (AI-063): sin una base de financiación coherente no se registran pagos ni recargos.
+  await assertFinanciacionSinRevision(tx, ventaId, venta.monto, venta.moneda);
 
-  const plan = await tx.planPago.findFirst({
-    where: { ventaId, esVigente: true },
-    include: PLAN_INCLUDE,
-  });
+  const plan = await planVigenteUnico(tx, ventaId, { include: PLAN_INCLUDE });
   if (!plan) {
     const error = new Error('La venta no tiene un plan de pago vigente') as any;
     error.statusCode = 409;
@@ -590,10 +720,7 @@ export async function registrarPagoEnVenta(
 
   assertVentaAdmitePagos(venta);
 
-  const plan = await prisma.planPago.findFirst({
-    where: { ventaId, esVigente: true },
-    include: PLAN_INCLUDE,
-  });
+  const plan = await planVigenteUnico(prisma, ventaId, { include: PLAN_INCLUDE });
 
   if (!plan) {
     const error = new Error('La venta no tiene un plan de pago vigente') as any;
@@ -690,10 +817,10 @@ export async function registrarPagoEnVenta(
       },
     });
 
-    const montoPagadoActual = toNum(cuotaBloqueada.montoPagado);
-    const montoTotalExigible = toNum(cuotaBloqueada.montoTotalExigible);
-    const nuevoMontoPagado = montoPagadoActual + payload.monto;
-    const nuevoSaldoPendiente = Math.max(0, montoTotalExigible - nuevoMontoPagado);
+    // #401: pagado y saldo en aritmética exacta de importes; con `number` directo, un pago que completa
+    // la cuota podía dejar un saldo de 1e-12 y la cuota en PAGO_PARCIAL con saldo persistido 0,00.
+    const nuevoMontoPagado = sumarImportes(toNum(cuotaBloqueada.montoPagado), payload.monto);
+    const nuevoSaldoPendiente = calcularSaldoPendiente(toNum(cuotaBloqueada.montoTotalExigible), nuevoMontoPagado);
     const nuevoEstadoCuota = determinarEstadoCuota(nuevoMontoPagado, nuevoSaldoPendiente);
     const fechaPagoCompleto = nuevoSaldoPendiente <= 0 ? new Date(payload.fechaPago) : null;
 
@@ -721,10 +848,9 @@ export async function registrarPagoEnVenta(
     const ahora = new Date();
 
     for (const c of cuotasActualizadas) {
-      const pagado = toNum(c.montoPagado);
       const saldo = toNum(c.saldoPendiente);
-      montoTotalPagado += pagado;
-      saldoPendienteTotal += saldo;
+      montoTotalPagado = sumarImportes(montoTotalPagado, toNum(c.montoPagado));
+      saldoPendienteTotal = sumarImportes(saldoPendienteTotal, saldo);
 
       if (c.estadoCuota === 'PAGA') {
         cuotasPagas++;
@@ -736,7 +862,7 @@ export async function registrarPagoEnVenta(
       }
     }
 
-    const estadoCobro = determinarEstadoCobro(montoTotalPagado, saldoPendienteTotal);
+    const estadoCobro = await calcularEstadoCobroVenta(tx, ventaId, saldoPendienteTotal);
 
     await tx.venta.update({
       where: { id: ventaId },
@@ -815,10 +941,7 @@ export async function aplicarRecargoManualEnVenta(
 
   assertVentaAdmitePagos(venta);
 
-  const plan = await prisma.planPago.findFirst({
-    where: { ventaId, esVigente: true },
-    include: PLAN_INCLUDE,
-  });
+  const plan = await planVigenteUnico(prisma, ventaId, { include: PLAN_INCLUDE });
 
   if (!plan) {
     const error = new Error('La venta no tiene un plan de pago vigente') as any;
@@ -877,7 +1000,7 @@ export async function aplicarRecargoManualEnVenta(
     const montoOriginal = toNum(cuotaBloqueada.montoOriginal);
     const montoPagado = toNum(cuotaBloqueada.montoPagado);
     const recargoPrevio = toNum(cuotaBloqueada.montoRecargoManual);
-    const nuevoMontoRecargoManual = recargoPrevio + payload.montoRecargo;
+    const nuevoMontoRecargoManual = sumarImportes(recargoPrevio, payload.montoRecargo);
     const montoTotalExigible = calcularMontoTotalExigible(montoOriginal, nuevoMontoRecargoManual);
     const nuevoSaldoPendiente = calcularSaldoPendiente(montoTotalExigible, montoPagado);
     const nuevoEstadoCuota = determinarEstadoCuota(montoPagado, nuevoSaldoPendiente);
@@ -900,15 +1023,11 @@ export async function aplicarRecargoManualEnVenta(
       orderBy: { numeroCuota: 'asc' },
     });
 
-    let montoTotalPagado = 0;
     let saldoPendienteTotal = 0;
     const ref = new Date();
 
     for (const c of cuotasActualizadas) {
-      const pagado = toNum(c.montoPagado);
-      const saldo = toNum(c.saldoPendiente);
-      montoTotalPagado += pagado;
-      saldoPendienteTotal += saldo;
+      saldoPendienteTotal = sumarImportes(saldoPendienteTotal, toNum(c.saldoPendiente));
     }
 
     let cuotasPagas = 0;
@@ -927,7 +1046,7 @@ export async function aplicarRecargoManualEnVenta(
       }
     }
 
-    const estadoCobro = determinarEstadoCobro(montoTotalPagado, saldoPendienteTotal);
+    const estadoCobro = await calcularEstadoCobroVenta(tx, ventaId, saldoPendienteTotal);
 
     await tx.venta.update({
       where: { id: ventaId },
@@ -937,3 +1056,4 @@ export async function aplicarRecargoManualEnVenta(
 }
 
 export { reemplazarPlanPagoVigente } from './pagoPlanReemplazo.service';
+export { corregirMontoVenta } from './pagoCorreccionMonto.service';

@@ -11,7 +11,7 @@ import { createRegistrarPagoSchema } from "../../lib/validations/registrarPago.s
 import { MEDIOS_PAGO_OPTIONS } from "../../lib/constants/pagos";
 import NiceSelect from "../Base/NiceSelect.jsx";
 import { fmtMonto } from "../../utils/pagoUtils";
-import { fmtFecha } from "../Table/TablaVentas/utils/formatters";
+import { fmtFechaVencimiento } from "../../lib/fechas";
 import "../Cards/Base/cards.css";
 import "../../styles/venta-pagos.css";
 
@@ -143,7 +143,7 @@ export default function PagoRegistrarCard({ open, ventaId, cuotaHabilitada, mone
                   <div className="vp-pago-resumen__grid">
                     <div className="vp-pago-resumen__cell">
                       <span className="vp-pago-contexto-label">Vencimiento</span>
-                      <span className="vp-pago-contexto-value">{fmtFecha(cuotaHabilitada.fechaVencimiento)}</span>
+                      <span className="vp-pago-contexto-value">{fmtFechaVencimiento(cuotaHabilitada.fechaVencimiento)}</span>
                     </div>
                     <div className="vp-pago-resumen__cell">
                       <span className="vp-pago-contexto-label">Monto exigible</span>

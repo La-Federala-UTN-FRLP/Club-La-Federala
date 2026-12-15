@@ -20,6 +20,24 @@ export function fmtFechaCalendario(ymd) {
 }
 
 /**
+ * Formatea como dd/mm/aaaa una fecha calendario que el backend guarda como instante, como el
+ * vencimiento de una cuota (#348, AI-067).
+ *
+ * Su día es la parte de fecha en UTC: este frontend la manda a las 12:00Z y la API con
+ * "YYYY-MM-DD" la guarda a las 00:00Z. Con `toLocaleDateString`, un 00:00Z se vería el día
+ * anterior en Buenos Aires y no coincidiría con el reporte de cuotas vencidas ni con el backend.
+ *
+ * @param {string|Date} instante - ISO 8601 (p. ej. "2026-12-14T00:00:00.000Z") o Date
+ * @returns {string} dd/mm/aaaa, o "—" si no es una fecha válida
+ */
+export function fmtFechaVencimiento(instante) {
+  if (typeof instante !== "string" && !(instante instanceof Date)) return "—";
+  const fecha = new Date(instante);
+  if (Number.isNaN(fecha.getTime())) return "—";
+  return fmtFechaCalendario(fecha.toISOString().slice(0, 10));
+}
+
+/**
  * Zona de negocio del club. El backend calcula el día de corte en esta zona
  * (`ZONA_NEGOCIO` de reporte.service.ts), así que el frontend usa la misma para que "hoy"
  * signifique lo mismo en los dos lados.

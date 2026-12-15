@@ -31,29 +31,3 @@ export async function getAllFracciones() {
     };
   }
 }
-
-/**
- * Obtener fracción por ID
- * @param {number} id 
- * @returns {Promise<{success: boolean, data?: Object, message?: string}>}
- */
-export async function getFraccionById(id) {
-  try {
-    const response = await httpJson(`/fracciones/${id}`, { method: "GET" });
-    
-    const fraccion = response?.fraccion ?? response?.data ?? null;
-    
-    return {
-      success: true,
-      data: fraccion,
-      message: response?.message || "Fracción obtenida exitosamente"
-    };
-  } catch (error) {
-    console.error("Error obteniendo fracción:", error);
-    return {
-      success: false,
-      data: null,
-      message: error?.message || "Error al obtener la fracción"
-    };
-  }
-}

@@ -2,14 +2,17 @@
 // globales de unicidad y compatibilidad con los reportes. Devuelve la lista de fallas.
 
 import prisma from '../../config/prisma';
-import { determinarEstadoCobro, determinarEstadoCuota } from '../../domain/pagoState/pagoState.rules';
-import { montoVentaEsperadoDesdeReserva, MONTO_VENTA_RESERVA_TOLERANCIA } from '../../domain/reserva/reservaMontoVenta.utils';
+import {
+    calcularSaldoPendiente, determinarEstadoCobro, determinarEstadoCuota, igualesImportes, montoEsperadoCuotas, sumarImportes,
+} from '../../domain/pagoState/pagoState.rules';
+import { montoVentaEsperadoDesdeReserva } from '../../domain/reserva/reservaMontoVenta.utils';
 import * as reporte from '../../services/reporte.service';
 import type { Ctx } from './seed';
 import { DEMO_LOTE_PREFIX, DEMO_NUMERO_PREFIX, DEMO_PAGO_PREFIX } from './markers';
 
 const n = (v: unknown) => Number(v);
-const casi = (a: number, b: number) => Math.abs(a - b) <= MONTO_VENTA_RESERVA_TOLERANCIA;
+// Igualdad monetaria al centavo (#401, AI-064): el seed tiene que generar importes exactos.
+const igual = igualesImportes;
 
 export type Resultado = { fallas: string[]; metricas: Record<string, unknown> };
 
@@ -49,7 +52,7 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
         prisma.reserva.findMany({ where: { loteId: { in: ids } }, include: { cliente: true, ofertas: { orderBy: { createdAt: 'asc' } } } }),
         prisma.prioridad.findMany({ where: { loteId: { in: ids } } }),
         prisma.promocion.findMany({ where: { loteId: { in: ids } } }),
-        prisma.venta.findMany({ where: { loteId: { in: ids } }, include: { compradores: true, reservaConsumo: true, planPagos: { include: { cuotas: { include: { pagos: true } } } }, pagosRegistrados: true } }),
+        prisma.venta.findMany({ where: { loteId: { in: ids } }, include: { compradores: true, reservaConsumo: true, planPagos: { include: { cuotas: { include: { pagos: true } } } }, pagosRegistrados: true, correccionesMonto: { orderBy: { versionNueva: 'asc' } } } }),
         prisma.alquiler.findMany({ where: { loteId: { in: ids } } }),
     ]);
     for (const l of lotes) {
@@ -60,7 +63,7 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
         const esperado = vta.length ? 'VENDIDO' : vig.length ? 'RESERVADO' : pri.length ? 'CON_PRIORIDAD' : pro.length ? 'EN_PROMOCION' : null;
         if (esperado && l.estado !== esperado) falla(`lote ${l.mapId}: ${l.estado} con operación que exige ${esperado}`);
         if (!esperado && !['DISPONIBLE', 'NO_DISPONIBLE'].includes(l.estado)) falla(`lote ${l.mapId}: ${l.estado} sin operación que lo sostenga`);
-        if (pro.length && l.estado === 'EN_PROMOCION' && !casi(n(l.precio), n(pro[0].precioPromocional))) falla(`lote ${l.mapId}: precio distinto del promocional`);
+        if (pro.length && l.estado === 'EN_PROMOCION' && !igual(n(l.precio), n(pro[0].precioPromocional))) falla(`lote ${l.mapId}: precio distinto del promocional`);
         if (vta.length > 1) falla(`lote ${l.mapId}: más de una venta vigente`);
     }
     for (const p of promos) if (n(p.precioPromocional) >= n(p.precioAnterior)) falla(`promoción del lote ${p.loteId}: precio promocional no menor`);
@@ -70,8 +73,8 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
     for (const r of reservas.filter((x) => x.numero.startsWith(DEMO_NUMERO_PREFIX))) {
         if (r.ofertas.length === 0) falla(`${r.numero}: sin ofertas`);
         else {
-            if (!casi(n(r.ofertaInicial), n(r.ofertas[0].monto))) falla(`${r.numero}: ofertaInicial ≠ primera oferta`);
-            if (!casi(n(r.ofertaActual), n(r.ofertas[r.ofertas.length - 1].monto))) falla(`${r.numero}: ofertaActual ≠ última oferta`);
+            if (!igual(n(r.ofertaInicial), n(r.ofertas[0].monto))) falla(`${r.numero}: ofertaInicial ≠ primera oferta`);
+            if (!igual(n(r.ofertaActual), n(r.ofertas[r.ofertas.length - 1].monto))) falla(`${r.numero}: ofertaActual ≠ última oferta`);
         }
         if (r.inmobiliariaId && r.cliente.inmobiliariaId !== r.inmobiliariaId) falla(`${r.numero}: cliente de otra inmobiliaria`);
         for (const o of r.ofertas) if ((o.ownerType === 'INMOBILIARIA') !== (o.efectorId != null)) falla(`${r.numero}: efector de oferta inconsistente`);
@@ -86,24 +89,37 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
         if (!v.compradores.some((c) => c.id === v.compradorId)) falla(`${v.numero}: comprador principal fuera de compradores`);
         if (v.inmobiliariaId && v.compradores.some((c) => c.inmobiliariaId !== v.inmobiliariaId)) falla(`${v.numero}: comprador de otra inmobiliaria`);
         const r = v.reservaConsumo;
+        // AI-067: Venta.moneda es la autoritativa; la reserva consumida y todos los planes la comparten.
+        if (r && r.moneda !== v.moneda) falla(`${v.numero}: moneda ${v.moneda} distinta de la de su reserva (${r.moneda})`);
+        if (v.planPagos.some((p) => p.moneda !== v.moneda)) falla(`${v.numero}: plan en una moneda distinta de la venta`);
         if (r) {
             if (!v.compradores.some((c) => c.id === r.clienteId)) falla(`${v.numero}: el cliente de la reserva no es comprador`);
             if (r.inmobiliariaId !== v.inmobiliariaId) falla(`${v.numero}: inmobiliaria distinta de la reserva`);
-            if (!casi(n(v.monto), montoVentaEsperadoDesdeReserva({ ...r, estado: 'ACEPTADA' }))) falla(`${v.numero}: monto ≠ oferta aceptada`);
+            // Una corrección de monto (AI-063) deja la oferta como antecedente: la primera parte de ella.
+            const montoOriginal = v.correccionesMonto.length ? n(v.correccionesMonto[0].montoAnterior) : n(v.monto);
+            if (!igual(montoOriginal, montoVentaEsperadoDesdeReserva({ ...r, estado: 'ACEPTADA' }))) falla(`${v.numero}: monto ≠ oferta aceptada`);
+            const ultima = v.correccionesMonto[v.correccionesMonto.length - 1];
+            if (ultima && !igual(n(v.monto), n(ultima.montoNuevo))) falla(`${v.numero}: monto ≠ última corrección de monto`);
         }
         const plan = v.planPagos.find((p) => p.esVigente);
         let pagado = 0, saldo = 0;
         if (plan) {
             const sena = r?.sena ? n(r.sena) : 0;
-            if (!casi(n(plan.montoTotalPlanificado), n(v.monto) - sena)) falla(`${v.numero}: total del plan ≠ venta − seña`);
+            if (!igual(n(plan.montoTotalPlanificado), n(v.monto) - sena)) falla(`${v.numero}: total del plan ≠ venta − seña`);
+            const capitalCuotas = sumarImportes(...plan.cuotas.map((c) => n(c.montoOriginal)));
+            if (!igual(capitalCuotas, montoEsperadoCuotas(plan.tipoFinanciacion, n(plan.montoTotalPlanificado), n(plan.montoAnticipo)))) {
+                falla(`${v.numero}: las cuotas no suman el importe del plan`);
+            }
             for (const c of plan.cuotas) {
                 cuotasTotal++;
-                const pagosC = c.pagos.reduce((a, p) => a + n(p.monto), 0);
-                const exigible = n(c.montoOriginal) + n(c.montoRecargoManual);
-                if (!casi(n(c.montoTotalExigible), exigible)) falla(`${v.numero} cuota ${c.numeroCuota}: exigible`);
-                if (!casi(n(c.montoPagado), pagosC)) falla(`${v.numero} cuota ${c.numeroCuota}: pagado ≠ suma de pagos`);
-                if (!casi(n(c.saldoPendiente), Math.max(0, exigible - pagosC))) falla(`${v.numero} cuota ${c.numeroCuota}: saldo`);
-                if (c.estadoCuota !== determinarEstadoCuota(pagosC, Math.max(0, exigible - pagosC))) falla(`${v.numero} cuota ${c.numeroCuota}: estado`);
+                // Misma aritmética exacta que el pago y el recargo (#401, AI-064).
+                const pagosC = sumarImportes(...c.pagos.map((p) => n(p.monto)));
+                const exigible = sumarImportes(n(c.montoOriginal), n(c.montoRecargoManual));
+                const saldoEsperado = calcularSaldoPendiente(exigible, pagosC);
+                if (!igual(n(c.montoTotalExigible), exigible)) falla(`${v.numero} cuota ${c.numeroCuota}: exigible`);
+                if (!igual(n(c.montoPagado), pagosC)) falla(`${v.numero} cuota ${c.numeroCuota}: pagado ≠ suma de pagos`);
+                if (!igual(n(c.saldoPendiente), saldoEsperado)) falla(`${v.numero} cuota ${c.numeroCuota}: saldo`);
+                if (c.estadoCuota !== determinarEstadoCuota(pagosC, saldoEsperado)) falla(`${v.numero} cuota ${c.numeroCuota}: estado`);
                 pagado += n(c.montoPagado); saldo += n(c.saldoPendiente);
             }
             for (const p of v.pagosRegistrados) {

@@ -8,6 +8,8 @@ import EliminarBase from "../Base/EliminarBase.jsx";
 import { esReservaConsumida } from "./reservaEstados.js";
 
 export default function OfertasReservaCard({ open, onClose, reserva, onSuccess }) {
+    // AI-067: ofertas, contraofertas y seña en la moneda pactada de la reserva.
+    const monedaReserva = reserva?.moneda || "USD";
     const { user } = useAuth();
     const [ofertas, setOfertas] = useState([]);
     const [submitting, setSubmitting] = useState(false);
@@ -69,6 +71,8 @@ export default function OfertasReservaCard({ open, onClose, reserva, onSuccess }
             setSubmitting(true);
             // Fix Date Offset: UTC 12:00
             let payload = { ...data, action: data.action || actionType };
+            // AI-067: la oferta está en la moneda de la reserva; si se rectificó mientras tanto, 409.
+            if (reserva?.moneda) payload.moneda = reserva.moneda;
 
 
             await createOferta(reserva.id, payload);
@@ -132,7 +136,7 @@ export default function OfertasReservaCard({ open, onClose, reserva, onSuccess }
                 open={!!pendingAction}
                 title={pendingAction?.action === 'ACEPTAR' ? 'Aceptar Oferta' : 'Rechazar Oferta'}
                 message={pendingAction?.action === 'ACEPTAR' 
-                    ? `¿Estás seguro de que deseas ACEPTAR esta oferta por ${Number(pendingAction?.oferta?.monto).toLocaleString("es-AR", { style: "currency", currency: "USD", maximumFractionDigits: 0 })}?`
+                    ? `¿Estás seguro de que deseas ACEPTAR esta oferta por ${Number(pendingAction?.oferta?.monto).toLocaleString("es-AR", { style: "currency", currency: monedaReserva, minimumFractionDigits: 2, maximumFractionDigits: 2 })}?`
                     : "¿Estás seguro de que deseas RECHAZAR esta oferta?"}
                 confirmLabel={pendingAction?.action === 'ACEPTAR' ? "Aceptar Oferta" : "Rechazar Oferta"}
                 onConfirm={handleConfirmAction}
@@ -180,7 +184,7 @@ export default function OfertasReservaCard({ open, onClose, reserva, onSuccess }
                                             <td style={{ padding: 10, textAlign: 'center' }}>{new Date(o.createdAt).toLocaleDateString()}</td>
                                             <td style={{ padding: 10, fontWeight: 'bold', textAlign: 'center' }}>{o.nombreEfector}</td>
                                             <td style={{ padding: 10, textAlign: 'center' }}>
-                                              {Number(o.monto).toLocaleString("es-AR", { style: "currency", currency: "USD", maximumFractionDigits: 0 })}
+                                              {Number(o.monto).toLocaleString("es-AR", { style: "currency", currency: monedaReserva, minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                             </td>
                                             <td style={{ padding: 10, textAlign: 'center', whiteSpace: 'normal', wordWrap: 'break-word' }}>{o.motivo || '-'}</td>
                                             <td style={{ padding: 10, textAlign: 'center' }}>
@@ -231,7 +235,7 @@ export default function OfertasReservaCard({ open, onClose, reserva, onSuccess }
                                 <div>
                                     <label className="form-label" style={{ fontWeight: 500, fontSize: '0.9rem' }}>Monto Oferta</label>
                                     <div className="input-group">
-                                        <span className="input-group-text" style={{ borderRadius: '8px 0 0 8px' }}>$</span>
+                                        <span className="input-group-text" style={{ borderRadius: '8px 0 0 8px' }}>{monedaReserva}</span>
                                         <input 
                                             type="number" 
                                             step="0.01"

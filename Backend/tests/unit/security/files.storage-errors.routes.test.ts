@@ -33,6 +33,7 @@ import { authHeader, useTestWebEnv } from '../../support/http';
 
 const db = prisma as unknown as {
     archivos: { findUnique: jest.Mock; create: jest.Mock; delete: jest.Mock };
+    lote: { findUnique: jest.Mock };
 };
 
 useTestWebEnv();
@@ -56,6 +57,7 @@ beforeEach(() => {
     db.archivos.findUnique.mockReset().mockResolvedValue(fila);
     db.archivos.delete.mockReset().mockResolvedValue(fila);
     db.archivos.create.mockReset();
+    db.lote.findUnique.mockReset().mockResolvedValue({ id: 3 });
 });
 
 const subir = () =>

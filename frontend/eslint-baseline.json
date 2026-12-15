@@ -8,12 +8,6 @@
       "count": 1
     },
     {
-      "file": "src/components/Cards/Inmobiliarias/InmobiliariaVerCard.jsx",
-      "rule": "no-unused-vars",
-      "message": "'fmtMoney' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
-      "count": 1
-    },
-    {
       "file": "src/components/Cards/Lotes/LoteCrearCard.jsx",
       "rule": "no-unused-vars",
       "message": "'normNum' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
@@ -248,12 +242,6 @@
       "count": 1
     },
     {
-      "file": "src/components/FilterBar/utils/inmobiliariasChips.js",
-      "rule": "no-unused-vars",
-      "message": "'catalogs' is defined but never used.",
-      "count": 1
-    },
-    {
       "file": "src/components/FilterBar/utils/personasChips.js",
       "rule": "no-unused-vars",
       "message": "'error' is defined but never used.",
@@ -327,36 +315,6 @@
     },
     {
       "file": "src/components/SidePanel.jsx",
-      "rule": "no-unused-vars",
-      "message": "'abrirModalEditar' is defined but never used.",
-      "count": 1
-    },
-    {
-      "file": "src/components/SidePanel.jsx",
-      "rule": "no-unused-vars",
-      "message": "'abrirModalEliminar' is defined but never used.",
-      "count": 1
-    },
-    {
-      "file": "src/components/SidePanel.jsx",
-      "rule": "no-unused-vars",
-      "message": "'error' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
-      "count": 1
-    },
-    {
-      "file": "src/components/SidePanel.jsx",
-      "rule": "no-unused-vars",
-      "message": "'handleRegisterSale' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
-      "count": 1
-    },
-    {
-      "file": "src/components/SidePanel.jsx",
-      "rule": "no-unused-vars",
-      "message": "'success' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
-      "count": 1
-    },
-    {
-      "file": "src/components/SidePanel.jsx",
       "rule": "react-hooks/rules-of-hooks",
       "message": "React Hook \"useAuth\" is called conditionally. React Hooks must be called in the exact same order in every component render. Did you accidentally call a React Hook after an early return?",
       "count": 1
@@ -365,36 +323,6 @@
       "file": "src/components/SidePanel.jsx",
       "rule": "react-hooks/rules-of-hooks",
       "message": "React Hook \"useToast\" is called conditionally. React Hooks must be called in the exact same order in every component render. Did you accidentally call a React Hook after an early return?",
-      "count": 1
-    },
-    {
-      "file": "src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx",
-      "rule": "no-unused-vars",
-      "message": "'fmtCantidadVentas' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
-      "count": 1
-    },
-    {
-      "file": "src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx",
-      "rule": "no-unused-vars",
-      "message": "'fmtComxVenta' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
-      "count": 1
-    },
-    {
-      "file": "src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx",
-      "rule": "no-unused-vars",
-      "message": "'fmtContacto' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
-      "count": 1
-    },
-    {
-      "file": "src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx",
-      "rule": "no-unused-vars",
-      "message": "'inmobiliariaNombre' is defined but never used.",
-      "count": 1
-    },
-    {
-      "file": "src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx",
-      "rule": "no-unused-vars",
-      "message": "'loading' is assigned a value but never used.",
       "count": 1
     },
     {
@@ -527,30 +455,6 @@
       "file": "src/pages/Dashboard.jsx",
       "rule": "no-unused-vars",
       "message": "'reserva' is defined but never used.",
-      "count": 1
-    },
-    {
-      "file": "src/pages/Inmobiliarias.jsx",
-      "rule": "no-unused-vars",
-      "message": "'saving' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
-      "count": 1
-    },
-    {
-      "file": "src/pages/Inmobiliarias.jsx",
-      "rule": "no-unused-vars",
-      "message": "'setSaving' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
-      "count": 1
-    },
-    {
-      "file": "src/pages/Inmobiliarias.jsx",
-      "rule": "no-unused-vars",
-      "message": "'success' is assigned a value but never used. Allowed unused vars must match /^[A-Z_]/u.",
-      "count": 1
-    },
-    {
-      "file": "src/pages/Inmobiliarias.jsx",
-      "rule": "no-unused-vars",
-      "message": "'updateInmobiliaria' is defined but never used. Allowed unused vars must match /^[A-Z_]/u.",
       "count": 1
     },
     {

@@ -14,6 +14,7 @@ type DatosVenta = {
     fechaCancelacion?: string;
     estadoOperativo?: 'OPERATIVO' | 'ELIMINADO';
     planes?: Array<'ARS' | 'USD'>;
+    moneda?: 'ARS' | 'USD';
 };
 
 let numeroVenta = 0;
@@ -26,6 +27,8 @@ async function crearVenta(d: DatosVenta) {
             loteId: d.loteId,
             fechaVenta: new Date(d.fechaVenta),
             monto: d.monto,
+            // AI-067: moneda pactada de la venta (la de sus planes; USD sin plan, salvo que se indique).
+            moneda: d.moneda ?? d.planes?.[d.planes.length - 1] ?? 'USD',
             estado: d.estado ?? 'INICIADA',
             estadoOperativo: d.estadoOperativo ?? 'OPERATIVO',
             fechaEscrituraReal: d.fechaEscrituraReal ? new Date(d.fechaEscrituraReal) : null,
@@ -51,6 +54,8 @@ async function crearVenta(d: DatosVenta) {
                 montoFinanciado: d.monto,
                 fechaInicio: new Date(d.fechaVenta),
                 version,
+                // AI-063: toda versión nueva registra su origen (la versión 1 la marca la base).
+                ...(version > 1 ? { origen: 'REFINANCIACION' as const, motivo: 'Refinanciación (prueba)' } : {}),
             },
         });
     }

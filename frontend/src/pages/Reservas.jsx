@@ -238,7 +238,7 @@ export default function Reservas() {
           // ADMIN / GESTOR: cargar todo
           const [reservasResp, inmosResp, lotesResp] = await Promise.all([
             getAllReservas(queryParams),
-            getAllInmobiliarias({ pageSize: 1000 }),
+            getAllInmobiliarias(),
             getAllLotes({}),
           ]);
           

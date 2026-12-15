@@ -47,6 +47,20 @@ export async function aplicarRecargoManual(req: Request, res: Response, next: Ne
   }
 }
 
+export async function corregirMontoVenta(req: Request, res: Response, next: NextFunction) {
+  try {
+    const { ventaId } = validatedParams(req, ventaIdParamSchema);
+    const result = await pagoService.corregirMontoVenta(ventaId, req.body, req.user);
+    res.status(201).json({
+      success: true,
+      message: 'Monto de la venta corregido: se generó una nueva versión del plan',
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 export async function reemplazarPlanPago(req: Request, res: Response, next: NextFunction) {
   try {
     const { ventaId } = validatedParams(req, ventaIdParamSchema);

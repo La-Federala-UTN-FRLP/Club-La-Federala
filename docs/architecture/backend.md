@@ -241,6 +241,10 @@ Una ruta retirada responde el `404` JSON global.
 ### Errores HTTP concretos de Files y Promociones
 
 - **Multipart inválido**: un `MulterError` causado por el input del cliente (campo de archivo que no es `file`, demasiados archivos o partes, nombre o valor de campo fuera de límites) responde `400` en lugar de `500`. `LIMIT_FILE_SIZE` conserva su `400` con el mensaje de tamaño máximo (20 MB). Un error interno que no es de Multer sigue respondiendo `500`.
+- **Lote inexistente al subir (bug 29):** `POST /files` devuelve `404 NOT_FOUND` con `Lote no encontrado`.
+  La subida valida el lote antes de escribir el objeto. Si se borra durante la subida, la FK
+  impide insertar metadata y se intenta borrar el objeto recién subido. Una falla de esa limpieza
+  se registra sin reemplazar la respuesta original.
 - **Archivo inexistente**: `POST /files/:id/restore` y `POST /files/:id/sustituir` responden `404`. Restaurar un archivo que no está eliminado, sustituir uno eliminado o sustituir un tipo no sustituible responden `400`. El status sale del `statusCode` que lanza `file.service`, no del texto del mensaje. En `POST /files/:id/sustituir`, `validateParams` se ejecuta antes que multer.
 - **Promociones**: `aplicar` y `quitar` delegan los errores en el middleware global con `next(error)`; ya no responden de forma manual. Un error con `statusCode` conserva su status y mensaje, `P2002` responde `409`, `P2025` responde `404` y un error inesperado responde `500` genérico sin exponer su mensaje interno. Esos códigos Prisma se reconocen con `instanceof Prisma.PrismaClientKnownRequestError` del cliente generado en `src/generated/prisma`, que es la clase que ese cliente lanza. La clase homónima de `@prisma/client/runtime/library` es otra y no identifica estos errores.
 

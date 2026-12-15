@@ -87,6 +87,8 @@ export default function ReservaCrearCard({
   const [showSuccess, setShowSuccess] = useState(false);
   const [busquedaLote, setBusquedaLote] = useState("");
   const [numeroError, setNumeroError] = useState(null); // Error específico de duplicado backend
+  // AI-067: moneda pactada de la reserva (oferta y seña). USD por defecto; sin conversiones.
+  const [moneda, setMoneda] = useState("USD");
 
   // React Hook Form
   const {
@@ -221,6 +223,7 @@ export default function ReservaCrearCard({
         numero: "",
         userRole: user?.role,
       });
+      setMoneda("USD");
       setGeneralError(null);
       setNumeroError(null);
       setBusquedaLote("");
@@ -377,6 +380,7 @@ export default function ReservaCrearCard({
         seña: data.montoSeña !== undefined && data.montoSeña !== "" ? safeNumber(data.montoSeña) : undefined, 
         numero: numeroTrim,
         fechaFinReserva: fechaFinReservaISO,
+        moneda,
       };
 
       console.log("📤 Payload Reserva:", payload);
@@ -660,12 +664,25 @@ export default function ReservaCrearCard({
                                 className={`field-input ${errors.ofertaInicial ? "is-invalid" : ""}`}
                                 type="number"
                                 inputMode="decimal"
-                                step="100"
                                 placeholder="0"
-                                style={{ flex: 1, paddingRight: "50px" }}
+                                step="0.01"
+                                style={{ flex: 1, paddingRight: "76px" }}
                                 {...register("ofertaInicial")}
                              />
-                             <span style={{ position: "absolute", right: "12px", color: "#6B7280", fontSize: "13.5px", fontWeight: 500 }}>USD</span>
+                             {/* AI-067: al cambiar la moneda se vacían oferta y seña para pedir los importes acordados. */}
+                             <select
+                                className="venta-monto-currency-select"
+                                aria-label="Moneda de la reserva"
+                                value={moneda}
+                                onChange={(e) => {
+                                  setMoneda(e.target.value);
+                                  setValue("ofertaInicial", undefined);
+                                  setValue("montoSeña", undefined);
+                                }}
+                             >
+                                <option value="USD">USD</option>
+                                <option value="ARS">ARS</option>
+                             </select>
                         </div>
                     </div>
                     {errors.ofertaInicial && <div className="fieldError">{errors.ofertaInicial.message}</div>}
@@ -680,12 +697,12 @@ export default function ReservaCrearCard({
                                 className={`field-input ${errors.montoSeña ? "is-invalid" : ""}`}
                                 type="number"
                                 inputMode="decimal"
-                                step="100"
                                 placeholder="0"
+                                step="0.01"
                                 style={{ flex: 1, paddingRight: "50px" }}
                                 {...register("montoSeña")}
                              />
-                             <span style={{ position: "absolute", right: "12px", color: "#6B7280", fontSize: "13.5px", fontWeight: 500 }}>USD</span>
+                             <span style={{ position: "absolute", right: "12px", color: "#6B7280", fontSize: "13.5px", fontWeight: 500 }}>{moneda}</span>
                         </div>
                     </div>
                     {errors.montoSeña && <div className="fieldError">{errors.montoSeña.message}</div>}

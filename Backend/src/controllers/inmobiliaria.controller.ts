@@ -2,24 +2,16 @@ import { Request, Response, NextFunction } from 'express';
 import * as inmobiliariaService from '../services/inmobiliaria.service';
 import { validatedParams, validatedQuery } from '../middlewares/validation.middleware';
 import { getInmobiliariaSchema, idParamSchema, listInmobiliariasQuerySchema } from '../validations/inmobiliaria.validation';
-import {
-    PostInmobiliariaRequest,
-    // PutInmobiliariaRequest // No se estaba usando explícitamente en el código anterior, pero está bien tenerlo
-} from '../types/interfacesCCLF';
+import type { PostInmobiliariaRequest } from '../types/interfacesCCLF';
 
 // ==============================
 // Obtener todas las inmobiliarias
 // ==============================
 export async function getAllInmobiliariasController(req: Request, res: Response, next: NextFunction) {
     try {
-        // El listado solo filtra por estadoOperativo, ya validado en la ruta; el resto de los
-        // parámetros (el frontend manda estado y pageSize) se descarta.
-        const { estadoOperativo } = validatedQuery(req, listInmobiliariasQuerySchema);
-        const filters = estadoOperativo !== undefined ? { estadoOperativo } : {};
-
-        // Pasamos los filtros al servicio
+        const filters = validatedQuery(req, listInmobiliariasQuerySchema);
         const result = await inmobiliariaService.getAllInmobiliarias(filters);
-        
+
         res.json({ success: true, data: result });
     } catch (error) {
         next(error); 

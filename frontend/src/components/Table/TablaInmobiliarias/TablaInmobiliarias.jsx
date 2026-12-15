@@ -11,11 +11,11 @@ import { canEditByEstadoOperativo } from "../../../utils/estadoOperativo";
 import TablaBase from "../TablaBase";
 import StatusBadge from "./cells/StatusBadge";
 import { inmobiliariasTablePreset } from "./presets/inmobiliarias.table";
-import { fmtComxVenta, fmtCantidadVentas, fmtFecha, fmtContacto } from "./utils/formatters";
+import { fmtFecha } from "./utils/formatters";
 import "./TablaInmobiliarias.css";
 
 // Componente dropdown para "Ver asociadas" (ventas y reservas)
-function VerAsociadasDropdown({ inmobiliariaId, inmobiliariaNombre, navigate }) {
+function VerAsociadasDropdown({ inmobiliariaId, navigate }) {
   const [open, setOpen] = useState(false);
   const btnRef = useRef(null);
   const menuRef = useRef(null);
@@ -145,7 +145,6 @@ function VerAsociadasDropdown({ inmobiliariaId, inmobiliariaNombre, navigate }) 
 
 export default function TablaInmobiliarias({
   data = [],
-  loading = false,
   onAgregarInmobiliaria,
   onEditarInmobiliaria,
   onEliminarInmobiliaria,
@@ -284,7 +283,6 @@ export default function TablaInmobiliarias({
           <VerAsociadasDropdown
             key="ver-asociadas"
             inmobiliariaId={row.id}
-            inmobiliariaNombre={row.nombre}
             navigate={navigate}
           />
         );
