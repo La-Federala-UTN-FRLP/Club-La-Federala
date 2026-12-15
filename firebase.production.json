@@ -1,0 +1,8 @@
+{
+  "hosting": {
+    "site": "cclf-produccion",
+    "public": "frontend/dist",
+    "ignore": ["firebase.json", "firebase.production.json", "**/.*", "**/node_modules/**"],
+    "rewrites": [{ "source": "**", "destination": "/index.html" }]
+  }
+}

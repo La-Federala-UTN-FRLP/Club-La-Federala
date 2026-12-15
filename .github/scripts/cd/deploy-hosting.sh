@@ -2,20 +2,23 @@
 # shellcheck source-path=SCRIPTDIR
 # Publica en Firebase Hosting (sitio existente, solo Hosting) el build que generó y verificó el job
 # build-web, y comprueba el sitio publicado. Autenticación: ADC federadas (WIF), sin FIREBASE_TOKEN.
+# FIREBASE_CONFIG elige la configuración de Hosting: por defecto firebase.json (staging);
+# producción usa firebase.production.json.
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
+FIREBASE_CONFIG=${FIREBASE_CONFIG:-firebase.json}
 require_env PROJECT_ID HOSTING_SITE HOSTING_URL API_BASE_URL DIST_DIR PREV_HOSTING_VERSION FIREBASE_TOOLS_VERSION COMMIT_SHA RUN_ID
-[ -f firebase.json ] || fail "ejecutar desde la raíz del repositorio (falta firebase.json)"
-[ "$(jq -r '.hosting.site' firebase.json)" = "$HOSTING_SITE" ] || fail "firebase.json no apunta al sitio $HOSTING_SITE"
-[ "$(jq -r '.hosting.public' firebase.json)" = frontend/dist ] || fail "firebase.json no publica frontend/dist"
+[ -f "$FIREBASE_CONFIG" ] || fail "ejecutar desde la raíz del repositorio (falta $FIREBASE_CONFIG)"
+[ "$(jq -r '.hosting.site' "$FIREBASE_CONFIG")" = "$HOSTING_SITE" ] || fail "$FIREBASE_CONFIG no apunta al sitio $HOSTING_SITE"
+[ "$(jq -r '.hosting.public' "$FIREBASE_CONFIG")" = frontend/dist ] || fail "$FIREBASE_CONFIG no publica frontend/dist"
 
 (cd "$DIST_DIR" && sha256sum --strict -c --quiet SHA256SUMS) || fail "el build no coincide con su SHA256SUMS"
-grep -rqF "$API_BASE_URL" "$DIST_DIR/dist/assets" || fail "el bundle no contiene la API de staging"
+grep -rqF "$API_BASE_URL" "$DIST_DIR/dist/assets" || fail "el bundle no contiene la API configurada"
 ! grep -rqE 'api\.example\.invalid|localhost:3000' "$DIST_DIR/dist" || fail "el bundle contiene una API de prueba o local"
 rm -rf frontend/dist
 cp -R "$DIST_DIR/dist" frontend/dist
 
-npx --yes "firebase-tools@$FIREBASE_TOOLS_VERSION" deploy --only hosting --project "$PROJECT_ID" \
+npx --yes "firebase-tools@$FIREBASE_TOOLS_VERSION" deploy --only hosting --project "$PROJECT_ID" --config "$FIREBASE_CONFIG" \
   --non-interactive --message "CD ${COMMIT_SHA:0:12} run $RUN_ID" \
   || fail "firebase deploy falló; Hosting debería seguir sirviendo ${PREV_HOSTING_VERSION##*/} (verificar en la consola)"
 

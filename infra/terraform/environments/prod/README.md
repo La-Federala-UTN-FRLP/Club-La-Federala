@@ -252,6 +252,65 @@ Volver a una API anterior sobre un esquema ya migrado solo es seguro si las migr
 
 **Antes de la primera ejecución:** crear en GitHub el environment `production`, restringido a `main`, con revisores obligatorios y *Prevent self-review*. La condición de WIF rechaza cualquier token sin ese environment.
 
+## Firebase Hosting (T10)
+
+| Pieza | Estado |
+|---|---|
+| APIs `firebase.googleapis.com` y `firebasehosting.googleapis.com` | En `locals.tf` (Terraform) |
+| Firebase en el proyecto y sitio `cclf-produccion` | **Hecho fuera de Terraform**, con Firebase CLI (ver abajo). `hashicorp/google` 8.12.0 no tiene `google_firebase_project` ni `google_firebase_hosting_site`, que solo existen en `google-beta`, y no se usa ese provider. URL: `https://cclf-produccion.web.app` |
+| `roles/firebasehosting.admin` para `federala-prod-deployer` | En `iam.tf`, sobre el proyecto: Hosting no admite IAM por sitio |
+| `frontend_origin = "https://cclf-produccion.web.app"` | En `locals.tf`. Es el `FRONTEND_URL` de la API (cuando se cree) y el origen CORS del bucket |
+| CORS del bucket de documentos | `storage.tf`: solo `GET` desde ese origen, `Content-Type`, 3600 s, igual que staging. El bucket sigue privado (URLs firmadas) |
+| Configuración de Hosting | `firebase.production.json` (raíz): sitio `cclf-produccion`, publica `frontend/dist`, rewrite SPA a `/index.html`. Staging (`firebase.json`) no cambia |
+| Build del frontend | `npm run build:hosting` (modo `hosting`: ignora los `.env` y valida la configuración), con `VITE_API_BASE_URL=<URL de federala-prod-api>/api` y los mocks en `false`, igual que staging |
+
+Solo se habilita el dominio `web.app`: el backend admite un único origen. `https://cclf-produccion.firebaseapp.com` sirve el mismo sitio, pero sus llamadas a la API y al bucket fallarían por CORS.
+
+### Incorporación de Firebase (hecha, una sola vez)
+
+Se hizo con Firebase CLI y una cuenta con permisos de administración del proyecto. Queda registrada para reconstruir el entorno:
+
+```bash
+firebase projects:addfirebase cclf-produccion
+# Comprobar el sitio antes de crearlo: al agregar Firebase puede existir ya un sitio con el ID del proyecto.
+firebase hosting:sites:list --project cclf-produccion
+# Solo si cclf-produccion no aparece en la lista:
+firebase hosting:sites:create cclf-produccion --project cclf-produccion
+```
+
+Firebase exige el plan Blaze, que hoy está cubierto por la prueba gratuita de Google Cloud. No se crearon Auth, Firestore, Functions ni App Hosting.
+
+### Operación `hosting` de `production-cd.yml`
+
+| Job | Credenciales | Qué hace |
+|---|---|---|
+| `frontend-ci` | Ninguna | El mismo workflow que corre en los PR |
+| `build-hosting` | Ninguna | `.github/scripts/cd/build-hosting.sh`: `npm ci` y `npm run build:hosting` con `VITE_API_BASE_URL=<api_url>/api` y los mocks en `false`. Exige que el bundle contenga esa URL y no contenga APIs de prueba ni `localhost`, y genera `SHA256SUMS`. Es el mismo procedimiento que el `build-web` de staging |
+| `hosting` | `environment: production`, WIF | Lee la versión publicada (para el rollback) y ejecuta `deploy-hosting.sh` con `FIREBASE_CONFIG=firebase.production.json`: comprueba el build, ejecuta `firebase deploy --only hosting --project cclf-produccion --config firebase.production.json` y verifica el sitio publicado |
+
+- **Input `api_url`:** URL HTTPS de `federala-prod-api`, sin ruta ni barra final. El guard la rechaza si no es HTTPS y en cualquier otra operación.
+- **Protecciones:** mantiene las del resto del workflow (origen, concurrencia y environment).
+- **Staging:** `deploy-hosting.sh` sigue usando `firebase.json` por defecto, así que staging no cambia. Solo se generalizaron dos mensajes de error que mencionaban staging.
+
+**Permisos.** El deployer solo recibe `roles/firebasehosting.admin`.
+- Staging además tiene `roles/serviceusage.apiKeysViewer`. No se otorga de forma preventiva: agregarlo solo si la primera publicación lo exige.
+- `deploy-hosting.sh` consulta la API de Hosting con `x-goog-user-project`. Si esa llamada devuelve 403 por consumo de servicio, el permiso faltante es `serviceusage.services.use`.
+
+**Rollback:** el resumen informa la versión anterior. Se restaura desde la consola de Firebase (Hosting → historial de versiones), o publicando de nuevo un commit anterior.
+
+### Orden de despliegue
+
+1. `apply`: APIs, CORS del bucket y el rol de Hosting del deployer.
+2. Crear el environment `production` en GitHub.
+3. `publish` → `migrate` → `verify-post`. Después, escribir `api_image` y aplicar: así se crean la API y el Job de vencimientos.
+4. `deploy` cuando haya una versión nueva.
+5. `hosting` con `api_url` = `status.url` de `federala-prod-api`.
+
+### Dependencias pendientes
+
+- La API productiva debe existir antes de `hosting`: su URL se compila en el bundle.
+- El environment `production` de GitHub.
+
 ## Dependencias entre recursos
 
 | Recurso | Depende de | Cómo |

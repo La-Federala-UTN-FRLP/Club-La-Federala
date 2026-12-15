@@ -12,6 +12,8 @@ locals {
     "cloudresourcemanager.googleapis.com",
     "cloudscheduler.googleapis.com",
     "compute.googleapis.com",
+    "firebase.googleapis.com",
+    "firebasehosting.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
     "run.googleapis.com",
@@ -59,9 +61,10 @@ locals {
   # después de crearla: GitHub Actions actualiza los digests sin pelearse con este stack.
   migrate_image = ""
   api_image     = ""
-  # Origen CORS de la API. Vacío hasta que exista el frontend productivo.
-  # NODE_ENV=production no arranca sin FRONTEND_URL, y no se inventa un origen.
-  frontend_origin = ""
+  # Origen del frontend productivo: sitio de Firebase Hosting cclf-produccion. Es el único
+  # origen CORS de la API (FRONTEND_URL) y del bucket de documentos. Solo web.app:
+  # el dominio firebaseapp.com del mismo sitio no queda habilitado.
+  frontend_origin = "https://cclf-produccion.web.app"
 
   # Una identidad por proceso. Los permisos se otorgan sobre cada recurso cuando
   # existe; la matriz completa está en README.md.

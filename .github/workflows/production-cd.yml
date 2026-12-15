@@ -1,4 +1,6 @@
-# CD de producción: tres operaciones manuales e independientes sobre recursos que crea Terraform.
+# CD de producción: cuatro operaciones manuales e independientes sobre recursos que crea Terraform.
+#   hosting  compila el frontend sin credenciales con api_url/api y lo publica en Firebase Hosting
+#            (sitio cclf-produccion, firebase.production.json).
 #   publish  valida el SHA de main (backend-ci, docker-ci, Trivy) y publica api y migrate por digest.
 #   migrate  actualiza la imagen de federala-prod-migrate (digest publicado) y lo ejecuta.
 #   deploy   despliega una imagen api publicada en federala-prod-api (sin tráfico → smoke → 100 %)
@@ -14,10 +16,15 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: "publish: compila y publica imágenes. migrate: ejecuta migraciones. deploy: despliega la API."
+        description: "publish: compila y publica imágenes. migrate: ejecuta migraciones. deploy: despliega la API. hosting: compila y publica el frontend."
         type: choice
-        options: [publish, migrate, deploy]
+        options: [publish, migrate, deploy, hosting]
         required: true
+      api_url:
+        description: "hosting: URL HTTPS de federala-prod-api, sin ruta (https://…run.app). Se compila como <url>/api. Vacío en las demás."
+        type: string
+        required: false
+        default: ""
       image:
         description: "migrate/deploy: imagen publicada por digest (…/federala-backend/<migrate|api>@sha256:…). Vacío en publish."
         type: string
@@ -50,6 +57,10 @@ env:
   EXPIRATIONS_JOB: federala-prod-expirations
   GCLOUD_VERSION: 582.0.0
   TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+  HOSTING_SITE: cclf-produccion
+  HOSTING_URL: https://cclf-produccion.web.app
+  FIREBASE_CONFIG: firebase.production.json
+  FIREBASE_TOOLS_VERSION: 15.37.0
 
 jobs:
   guard:
@@ -70,6 +81,7 @@ jobs:
           OPERATION: ${{ inputs.operation }}
           IMAGE: ${{ inputs.image }}
           MIGRATIONS_VERIFIED: ${{ inputs.migrations_verified }}
+          API_URL: ${{ inputs.api_url }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
@@ -80,9 +92,14 @@ jobs:
           [ "$WORKFLOW_REF" = "La-Federala-UTN-FRLP/Club-La-Federala/.github/workflows/production-cd.yml@refs/heads/main" ] \
             || fail "workflow no permitido: $WORKFLOW_REF"
           [ "$(git rev-parse HEAD)" = "$SHA" ] || fail "el checkout no es el commit del evento"
+          [ "$OPERATION" = hosting ] || [ -z "$API_URL" ] || fail "api_url solo se usa con hosting"
           case "$OPERATION" in
             publish)
               [ -z "$IMAGE" ] || fail "publish no recibe imagen" ;;
+            hosting)
+              [ -z "$IMAGE" ] || fail "hosting no recibe imagen"
+              [[ "$API_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] \
+                || fail "hosting exige api_url HTTPS sin ruta ni barra final (https://…run.app)" ;;
             migrate)
               [[ "$IMAGE" =~ ^${repo_re}/migrate@sha256:[0-9a-f]{64}$ ]] \
                 || fail "migrate exige una imagen migrate del repositorio productivo fijada por digest" ;;
@@ -315,3 +332,81 @@ jobs:
         env:
           API_IMAGE: ${{ inputs.image }}
         run: bash .github/scripts/cd/update-expirations.sh
+
+  # --- hosting: build sin credenciales y publicación separada ---
+  frontend-ci:
+    needs: guard
+    if: inputs.operation == 'hosting'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/frontend-ci.yml
+
+  build-hosting:
+    name: Build de Hosting (sin credenciales)
+    needs: frontend-ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - env:
+          API_BASE_URL: ${{ inputs.api_url }}/api
+          OUT_DIR: ${{ runner.temp }}/hosting
+        run: bash .github/scripts/cd/build-hosting.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hosting-dist
+          path: ${{ runner.temp }}/hosting
+          if-no-files-found: error
+
+  hosting:
+    name: Publicar Firebase Hosting
+    needs: build-hosting
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hosting-dist
+          path: ${{ runner.temp }}/hosting
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: ${{ env.GCLOUD_VERSION }}
+      # Versión vigente, para comprobar que se publicó una nueva y para el rollback. "ninguna" en el primer deploy.
+      - id: prev
+        run: |
+          set -euo pipefail
+          token=$(gcloud auth print-access-token)
+          prev=$(curl -fsS -H "Authorization: Bearer $token" -H "x-goog-user-project: $PROJECT_ID" \
+            "https://firebasehosting.googleapis.com/v1beta1/sites/$HOSTING_SITE/channels/live/releases?pageSize=1" \
+            | jq -r '.releases[0].version.name // "ninguna"')
+          echo "version=$prev" >> "$GITHUB_OUTPUT"
+          echo "- Hosting anterior (rollback): \`${prev##*/}\`" >> "$GITHUB_STEP_SUMMARY"
+      - env:
+          API_BASE_URL: ${{ inputs.api_url }}/api
+          DIST_DIR: ${{ runner.temp }}/hosting
+          PREV_HOSTING_VERSION: ${{ steps.prev.outputs.version }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: bash .github/scripts/cd/deploy-hosting.sh

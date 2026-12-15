@@ -34,3 +34,11 @@ resource "google_service_account_iam_member" "web_url_signer" {
   role               = google_project_iam_custom_role.url_signer.name
   member             = google_service_account.workload["federala-prod-web"].member
 }
+
+# Publicar Firebase Hosting desde el CD (operación hosting de production-cd.yml). Hosting no
+# admite IAM por sitio: el rol se otorga sobre el proyecto y solo incluye permisos de Hosting.
+resource "google_project_iam_member" "deployer_firebase_hosting" {
+  project = var.project_id
+  role    = "roles/firebasehosting.admin"
+  member  = google_service_account.workload["federala-prod-deployer"].member
+}

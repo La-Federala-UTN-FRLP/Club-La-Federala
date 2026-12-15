@@ -20,8 +20,18 @@ resource "google_storage_bucket" "files" {
   }
 
   # Sin bloque encryption: cifrado administrado por Google.
-  # Sin bloque cors: el origen del frontend productivo todavía no está definido
-  # y no se admiten comodines. Ver README.md antes de habilitar descargas.
+
+  # La vista previa de documentos hace fetch de la URL firmada desde el frontend. Igual que
+  # staging: solo GET desde el origen exacto de Hosting, sin comodines. El bucket sigue privado.
+  dynamic "cors" {
+    for_each = local.frontend_origin == "" ? [] : [local.frontend_origin]
+    content {
+      origin          = [cors.value]
+      method          = ["GET"]
+      response_header = ["Content-Type"]
+      max_age_seconds = 3600
+    }
+  }
 
   labels = merge(local.labels, { component = "files" })
 
