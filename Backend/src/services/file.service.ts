@@ -7,9 +7,10 @@ import {
   canUpdateAprobacion,
   type FileAuthUser,
 } from "../utils/file.auth.utils";
+import { validateUploadFile, type UploadFile } from "../utils/file.upload.validation";
 import { ensureVentaPerteneceALote } from "../utils/file.validation.utils";
 import prisma from "../config/prisma";
-import { Prisma } from "../generated/prisma";
+import { Prisma, type Archivos } from "../generated/prisma";
 import { bloquearVenta } from "./ventaLock";
 import { getObjectStorage } from "../storage";
 import { safeErrorForLog } from '../utils/safeErrorLog';
@@ -98,8 +99,22 @@ export async function compensateUploadedObject(objectPath: string): Promise<void
   }
 }
 
-export async function generateSignedUrl(objectPath: string, expiresIn: number = 3600): Promise<string> {
-  return getObjectStorage().getSignedReadUrl(objectPath, expiresIn);
+const SIGNED_READ_TTL_SECONDS: Record<TipoFile, number> = {
+  BOLETO: 300,
+  ESCRITURA: 300,
+  OTRO: 300,
+  PLANO: 900,
+  IMAGEN: 900,
+};
+
+export async function generateSignedUrl(file: { linkArchivo: string; tipo: TipoFile }) {
+  const ttl = SIGNED_READ_TTL_SECONDS[file.tipo];
+  // El SDK V4 usa segundos enteros y Supabase empieza a contar al firmar en el servidor.
+  // Tomar el reloj antes de la firma evita sumar la latencia al vencimiento publicado.
+  const deadline = (Math.floor(Date.now() / 1000) + ttl) * 1000;
+  const signedUrl = await getObjectStorage().getSignedReadUrl(file.linkArchivo, ttl);
+  if (Date.now() >= deadline) throw new Error("Venció la ventana de firma antes de emitir la URL");
+  return { signedUrl, signedURL: signedUrl, expiresAt: new Date(deadline).toISOString() };
 }
 
 function toFileMetadata(row: any): FileMetadata {
@@ -266,69 +281,81 @@ export async function getFileById(id: number): Promise<FileMetadata | null> {
   return toFileMetadata(file);
 }
 
-// Soft delete: marca el registro como ELIMINADO sin tocar el binario en storage (Etapa 5.4.3)
-export async function deleteFileById(id: number, deletedByEmail?: string): Promise<void> {
-  const file = await prisma.archivos.findUnique({ where: { id } });
-  if (!file) {
-    const err = new Error("Archivo no encontrado") as Error & { statusCode?: number };
-    err.statusCode = 404;
-    throw err;
-  }
-  if (file.estadoOperativo === "ELIMINADO") {
-    const err = new Error("El archivo ya está eliminado") as Error & { statusCode?: number };
-    err.statusCode = 400;
-    throw err;
-  }
+// Error de negocio con status HTTP explícito: el controller usa error.statusCode, no el texto.
+const errorHttp = (message: string, statusCode: number): Error =>
+  Object.assign(new Error(message), { statusCode });
 
-  await prisma.archivos.update({
-    where: { id },
+export async function deleteFileById(id: number, deletedByEmail?: string): Promise<void> {
+  const changed = await prisma.archivos.updateMany({
+    where: { id, estadoOperativo: "OPERATIVO" },
     data: {
       estadoOperativo: "ELIMINADO",
       fechaBaja: new Date(),
       deletedBy: deletedByEmail || null,
     },
   });
+  if (changed.count === 1) return;
+  const file = await prisma.archivos.findUnique({ where: { id }, select: { id: true } });
+  if (!file) throw errorHttp("Archivo no encontrado", 404);
+  throw errorHttp("El archivo ya está eliminado", 400);
 }
 
-// Error de negocio con status HTTP explícito: el controller usa error.statusCode, no el texto del mensaje.
-const errorHttp = (message: string, statusCode: number): Error =>
-  Object.assign(new Error(message), { statusCode });
+function fileLifecycleTransaction<T>(run: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    // Reserva tiempo para el proveedor incluso si antes hay que esperar dos filas.
+    await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`;
+    return run(tx);
+  }, { maxWait: 5_000, timeout: 30_000 });
+}
 
-/** Restaurar archivo eliminado: OPERATIVO, limpia fechaBaja y deletedBy */
-export async function restoreFileById(id: number): Promise<FileMetadata> {
-  const file = await prisma.archivos.findUnique({ where: { id }, include: { venta: { select: { numero: true } } } });
+async function bloquearArchivo(tx: Prisma.TransactionClient, id: number) {
+  const [file] = await tx.$queryRaw<Pick<Archivos, "estadoOperativo" | "linkArchivo">[]>`
+    SELECT "estadoOperativo", "linkArchivo" FROM "Archivos" WHERE "id" = ${id} FOR UPDATE`;
   if (!file) throw errorHttp("Archivo no encontrado", 404);
-  if (file.estadoOperativo !== "ELIMINADO") {
-    throw errorHttp("Solo se pueden restaurar archivos eliminados", 400);
-  }
-  const updated = await conVentaBloqueadaSiContractual(file.tipo, file.ventaId, (db) => db.archivos.update({
-    where: { id },
-    data: {
-      estadoOperativo: "OPERATIVO",
-      fechaBaja: null,
-      deletedBy: null,
-    },
-    include: { venta: { select: { numero: true } } },
-  }));
+  return file;
+}
+
+export async function restoreFileById(id: number): Promise<FileMetadata> {
+  const reference = await prisma.archivos.findUnique({ where: { id }, select: { tipo: true, ventaId: true } });
+  if (!reference) throw errorHttp("Archivo no encontrado", 404);
+
+  const updated = await fileLifecycleTransaction(async (tx) => {
+    // Los documentos contractuales toman la venta antes que el archivo, como el alta.
+    if (reference.ventaId != null && TIPOS_CONTRACTUALES.includes(reference.tipo)) {
+      await bloquearVenta(tx, reference.ventaId);
+    }
+    const file = await bloquearArchivo(tx, id);
+    if (file.estadoOperativo !== "ELIMINADO") {
+      throw errorHttp("Solo se pueden restaurar archivos eliminados", 400);
+    }
+    // Si el borrado externo terminó y la transacción falló, la fila sigue en papelera.
+    if (!(await getObjectStorage().hasObject(file.linkArchivo))) {
+      throw errorHttp("No se puede restaurar el archivo porque su contenido ya no está disponible.", 409);
+    }
+    return tx.archivos.update({
+      where: { id },
+      data: { estadoOperativo: "OPERATIVO", fechaBaja: null, deletedBy: null },
+      include: { venta: { select: { numero: true } } },
+    });
+  });
   return toFileMetadata(updated);
 }
 
-/**
- * Purga definitiva. El objeto se borra antes que la fila.
- * Un error real de storage conserva la metadata para poder reintentar.
- * Si el objeto ya no existe, el borrado de storage se considera hecho.
- * Si storage responde bien y falla PostgreSQL, la fila queda para un reintento idempotente.
- */
+/** Purga serializada con restauración y cambios de estado de la fila. */
 export async function purgeFileById(id: number): Promise<void> {
-  const file = await prisma.archivos.findUnique({ where: { id } });
-  if (!file) throw errorHttp("Archivo no encontrado", 404);
-  try {
-    await getObjectStorage().deleteObject(file.linkArchivo);
-  } catch (error) {
-    console.warn('No se pudo eliminar el objeto; se conserva la metadata:', safeErrorForLog(error));
-    throw error;
-  }
-  await prisma.archivos.delete({ where: { id } });
+  await fileLifecycleTransaction(async (tx) => {
+    const file = await bloquearArchivo(tx, id);
+    if (file.estadoOperativo !== "ELIMINADO") {
+      throw errorHttp("Para purgar el archivo, primero debe estar eliminado.", 409);
+    }
+    try {
+      await getObjectStorage().deleteObject(file.linkArchivo);
+    } catch (error) {
+      console.warn('No se pudo eliminar el objeto; se conserva la metadata:', safeErrorForLog(error));
+      throw error;
+    }
+    await tx.archivos.delete({ where: { id } });
+  });
 }
 
 // Busca un archivo operativo por ID y devuelve el registro crudo (para signed URL)
@@ -346,8 +373,7 @@ export async function getOperativeFileRaw(id: number) {
  */
 export async function sustituirArchivo(
   id: number,
-  fileBuffer: Buffer,
-  originalname: string,
+  file: UploadFile | undefined,
   uploadedBy?: string | null,
   deletedByEmail?: string,
   user?: FileAuthUser
@@ -368,12 +394,15 @@ export async function sustituirArchivo(
     );
   }
 
+  validateUploadFile(file);
+  const { buffer, originalname } = file;
+
   // Etapa 5.4.3: validar Venta ↔ Lote para documentos de venta
   if (oldFile.ventaId != null) {
     await ensureVentaPerteneceALote(oldFile.ventaId, oldFile.idLoteAsociado);
   }
 
-  const { objectPath } = await uploadObject(fileBuffer, {
+  const { objectPath } = await uploadObject(buffer, {
     idLoteAsociado: oldFile.idLoteAsociado,
     tipo,
     filename: originalname,

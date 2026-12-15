@@ -47,11 +47,14 @@ async function doFetch(url, { method, headers, body, access, ...rest }) {
 // ---------------------------------------------------------------------
 export async function http(path, opts = {}) {
   const url = absUrl(path);
-  const res = await doFetch(url, { ...opts, access: getAccessToken() });
+  const access = getAccessToken();
+  const res = await doFetch(url, { ...opts, access });
 
   if (res.status === 401) {
-    clearTokens();
-    window.location.href = '/login';
+    if (!opts.signal?.aborted && access === getAccessToken()) {
+      clearTokens();
+      window.location.href = '/login';
+    }
     const err = new Error("Sesión expirada o inválida. Iniciá sesión de nuevo.");
     err.status = 401;
     throw err;

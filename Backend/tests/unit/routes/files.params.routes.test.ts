@@ -101,15 +101,18 @@ describe('ids válidos llegan como números', () => {
         const res = await RUTAS[5][1]('7').set(ADMIN);
         expect(res.status).toBe(200);
         expect(service.sustituirArchivo).toHaveBeenCalledWith(
-            7, expect.any(Buffer), 'doc.pdf', 'test@example.com', 'test@example.com', expect.objectContaining({ role: 'ADMINISTRADOR' }),
+            7, expect.objectContaining({ buffer: PDF.buffer, originalname: 'doc.pdf', mimetype: 'application/pdf' }), 'test@example.com', 'test@example.com', expect.objectContaining({ role: 'ADMINISTRADOR' }),
         );
     });
 
     test('POST /:id/url', async () => {
-        service.getOperativeFileRaw.mockResolvedValue({ id: 7, linkArchivo: 'lotes/7/plano.pdf', tipo: 'PLANO', ventaId: null });
+        const file = { id: 7, linkArchivo: 'lotes/7/plano.pdf', tipo: 'PLANO', ventaId: null };
+        service.getOperativeFileRaw.mockResolvedValue(file);
+        service.generateSignedUrl.mockResolvedValue({ signedUrl: 'https://example.invalid/firmada' });
         const res = await request(app).post('/api/files/7/url').set(ADMIN);
         expect(res.status).toBe(200);
         expect(service.getOperativeFileRaw).toHaveBeenCalledWith(7);
+        expect(service.generateSignedUrl).toHaveBeenCalledWith(file);
     });
 
     test('POST /:id/restore', async () => {

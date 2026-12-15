@@ -55,6 +55,8 @@ Una persona asociada se desactiva sin borrarse físicamente.
 ### Estado
 Vigente
 
+**Propuesta R-12 en revisión (#408, #420).** La purga de documentos queda reservada a ADMINISTRADOR y requiere baja lógica previa. Un archivo operativo conserva su binario y su registro si se intenta purgar. GESTOR y ADMINISTRADOR pueden restaurar una fila en papelera cuando el objeto sigue disponible. La propuesta está implementada para revisión local y requiere aceptación colectiva.
+
 ## RN-005 - Las promociones restauran el contexto del lote
 ### Descripción
 Una promoción conserva precio y estado anteriores del lote para restaurarlos al cerrarse. Su ciclo comercial (R-03, #393):

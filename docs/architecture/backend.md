@@ -86,7 +86,7 @@ No hay `DELETE /api/inmobiliarias/:id`: la baja es lógica (`PATCH /api/inmobili
 login → token en localStorage (lf_token) → Authorization: Bearer → backend
 ```
 
-No hay cookies de autenticación, ni `Set-Cookie`, ni refresh cookie. El frontend no envía `credentials: "include"` y el CORS del backend no habilita credentials. El helper general (`frontend/src/lib/http/http.js`) y los fetch directos de multipart y signed URLs (`lib/api/archivos.js`) agregan el header `Authorization`.
+No hay cookies de autenticación, ni `Set-Cookie`, ni refresh cookie. El frontend no envía `credentials: "include"` y el CORS del backend no habilita credentials. El helper general (`frontend/src/lib/http/http.js`) agrega el header `Authorization` a los pedidos a la API, incluidos multipart y emisión de URLs firmadas. Las transferencias directas desde almacenamiento usan la credencial de la URL.
 
 Como el navegador no adjunta credenciales de forma automática, el CSRF clásico basado en cookies no aplica a este modelo y no hay protección CSRF dedicada.
 
@@ -265,7 +265,7 @@ Quedan solo los que representan una capacidad real del dominio (D2):
 | `DELETE /fracciones/:id` | `400` si la fracción tiene lotes. |
 | `DELETE /personas/:id` | Solo `ADMINISTRADOR`; `409` si la persona tiene lotes, alquileres, reservas o ventas, como comprador principal o como co-compradora, o si es titular de un grupo familiar con miembros. Corre en una transacción que bloquea la fila de la persona (`SELECT … FOR UPDATE`) antes de contar: una co-compra o un miembro agregados en paralelo se serializan con ese lock (el borrado los ve y responde `409`, o el alta falla por FK). Así la FK `CASCADE` de co-compras y la `SET NULL` de familia nunca se llevan una relación en silencio. |
 | `DELETE /personas/:id/grupo-familiar/miembros/:miembroId` | `ADMINISTRADOR` y `GESTOR`; mismo borrado transaccional y mismos guards que el anterior. |
-| `DELETE /files/:id/purge` | Solo `ADMINISTRADOR`. Borra el objeto y, si eso termina bien o el objeto ya no existe, borra la fila. Un error real de storage conserva la metadata y la purga se puede reintentar. Si storage responde y falla PostgreSQL, la fila queda para un reintento idempotente. |
+| `DELETE /files/:id/purge` | Solo `ADMINISTRADOR`. Exige `ELIMINADO`. Un archivo operativo devuelve `409`. Borra el objeto y, tras confirmación o ausencia inequívoca, borra la fila. R-12 queda pendiente de aceptación colectiva. |
 | `DELETE /lotes/:id` | Solo `ADMINISTRADOR`; solo lotes sin historia ni asociaciones. Con ventas, reservas (y sus ofertas), prioridades, promociones, alquileres o archivos, en cualquier estado → `409` `CONFLICT` sin borrar nada. El chequeo y el borrado corren en una transacción y el lote es lo único que se borra; si aparece una asociación entre ambos, la FK (`RESTRICT`) rechaza el DELETE y se responde el mismo `409`. Storage no se toca. La ubicación no bloquea (FK `SET NULL`): queda sin lote y puede reasignarse con `ubicacionId`. No hay baja lógica de lotes. |
 
 ### Grupo familiar (modelo plano)
@@ -343,12 +343,14 @@ Solo `DATABASE_URL`. Validado al inicio de `runExpirationsCli`. Sin JWT, storage
 
 ### Almacenamiento de archivos
 
-Files habla con un adaptador de tres operaciones (`putObject`, `getSignedReadUrl`, `deleteObject`). `STORAGE_PROVIDER` lo elige al arrancar:
+Files habla con un adaptador con `putObject`, `getSignedReadUrl`, `deleteObject` y `hasObject`. `STORAGE_PROVIDER` lo elige al arrancar:
 
 - `supabase` (default, Render y local): `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` y bucket `lotes-files` si no se define `SUPABASE_BUCKET`. Upload sin sobrescritura (`upsert: false`) y URL firmada de lectura.
-- `gcs` (staging): `GCS_BUCKET`. El cliente usa Application Default Credentials, sin clave JSON y sin `GOOGLE_APPLICATION_CREDENTIALS`. Subida no resumible, `ifGenerationMatch: 0`, sin ACL pública. URL firmada V4 de lectura, 3600 segundos. El `delete` no usa `ignoreNotFound`: un objeto ausente (`No such object`) sigue la purga; un bucket ausente o un 404 ambiguo la frenan y conservan la fila.
+- `gcs` (staging): `GCS_BUCKET`. El cliente usa Application Default Credentials, sin clave JSON y sin `GOOGLE_APPLICATION_CREDENTIALS`. Subida no resumible, `ifGenerationMatch: 0`, sin ACL pública. URL firmada V4 de lectura con la política por tipo documental indicada abajo. El `delete` no usa `ignoreNotFound`: un objeto ausente (`No such object`) sigue la purga; un bucket ausente o un 404 ambiguo la frenan y conservan la fila.
 
-`linkArchivo` sigue siendo la ruta interna del objeto. No hay migración de Prisma ni cambio del contrato HTTP. El contenido se guarda como `application/octet-stream`, igual que antes.
+`linkArchivo` guarda la ruta interna y el binario se guarda como `application/octet-stream`. Subir o sustituir exige que coincidan extensión, MIME y firma de PDF, JPEG, PNG o WebP, con el límite de 20 MB. La comprobación está acotada a identificación de formato.
+
+La emisión usa `Cache-Control: no-store` en la respuesta de la API. BOLETO, ESCRITURA y OTRO reciben 300 segundos. PLANO e IMAGEN reciben 900. `expiresAt` se calcula antes de firmar y se redondea hacia abajo al segundo. Un pedido a la API posterior a la baja lógica queda denegado. Las credenciales emitidas y las copias descargadas siguen sujetas a su propio ciclo de vida. [GCS V4](https://docs.cloud.google.com/storage/docs/access-control/signed-urls) · [Supabase Storage](https://supabase.com/docs/reference/javascript/storage-from-createsignedurl)
 
 Staging (`la-federala-staging-utn`, `southamerica-east1`):
 
@@ -359,14 +361,15 @@ Staging (`la-federala-staging-utn`, `southamerica-east1`):
 - Para firmar sin clave JSON hace falta la API `iamcredentials.googleapis.com` y el permiso `iam.serviceAccounts.signBlob` de esa service account sobre sí misma. Todavía no está concedido: hasta entonces `POST /api/files/:id/url` responde 500 aunque el upload funcione.
 - El bucket sigue privado. La vista previa de documentos hace `fetch` de la URL firmada, así que el bucket necesita CORS `GET`/`HEAD` para el origen real del frontend. Ese origen todavía no está configurado. Un `<img>` o un enlace no necesitan CORS.
 
-La purga ya no borra la fila si storage devuelve un error real. Ese era el comportamiento anterior y se corrigió en los dos proveedores. La respuesta exitosa sigue siendo `204`.
+Purga y restauración verifican estado con `FOR UPDATE` sobre la fila documental. La restauración contractual toma primero el lock de Venta de AI-063. Baja y sustitución actualizan condicionalmente sobre el estado operativo. Las operaciones documentales con proveedor usan un presupuesto de 30 s de transacción, 5 s de espera por lock en PostgreSQL y 10 s para la petición de objetos. [Bloqueos de PostgreSQL 17](https://www.postgresql.org/docs/17/explicit-locking.html)
 
-Consistencia, best-effort, sin transacción distribuida:
+Consistencia entre PostgreSQL y almacenamiento:
 
 - Si el objeto se sube y falla la metadata, se intenta borrar solo ese objeto. Si la limpieza también falla, el error original se mantiene y el objeto puede quedar huérfano.
 - Si falla la transacción de una sustitución, se intenta borrar solo el objeto nuevo. El registro anterior no se reemplaza.
 - Dos sustituciones del mismo id se serializan con un `UPDATE` condicionado a `estadoOperativo = OPERATIVO`. La que pierde responde `400` y compensa su objeto.
-- Si la purga borra el objeto y después falla PostgreSQL, la fila queda. Un reintento trata el objeto ausente como éxito y vuelve a borrar la fila.
+- Si falla el provider de forma inequívoca, la fila sigue eliminada. Si se confirma el borrado del objeto y falla PostgreSQL, la fila vuelve a quedar en papelera, la restauración verifica la ausencia y responde `409`, y otro intento completa la purga. Si la fila ya fue purgada, se responde `404` sin volver a llamar al proveedor.
+- Un timeout o caída de conexión puede dejar un resultado remoto indeterminado. Un borrado que el proveedor aplique tarde puede superar la comprobación de existencia hecha por una restauración posterior. El lock de PostgreSQL cubre la transacción local. Si el borrado remoto termina después de restaurar, la fila puede quedar `OPERATIVO` sin objeto. La decisión de integridad debe evaluarse antes del go-live. [Secuencia y alternativas](../qa/issue-408-seguridad-documental.md#riesgo-residual-de-purga) · [Consistencia de objetos en GCS](https://docs.cloud.google.com/storage/docs/consistency)
 
 Estas operaciones no se probaron contra el bucket real. El smoke en Cloud Run queda para después de conceder `signBlob`, configurar CORS y desplegar el servicio.
 

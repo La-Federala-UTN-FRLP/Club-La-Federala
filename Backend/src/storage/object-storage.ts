@@ -1,12 +1,16 @@
 /**
- * Almacenamiento de objetos usado por Files. Tres operaciones y nada más:
+ * Almacenamiento de objetos usado por Files:
  * el servicio de dominio sigue dueño de rutas, metadata y autorización.
  */
 export interface ObjectStorage {
     putObject(path: string, body: Buffer, contentType: string): Promise<void>;
     getSignedReadUrl(path: string, expiresInSeconds: number): Promise<string>;
     deleteObject(path: string): Promise<void>;
+    hasObject(path: string): Promise<boolean>;
 }
+
+// Presupuesto de la petición de metadatos o borrado dentro del lock documental.
+export const OBJECT_LIFECYCLE_TIMEOUT_MS = 10_000;
 
 /** Mismo 409 que ya devolvía un path duplicado en Supabase. */
 export class StorageConflictError extends Error {

@@ -7,7 +7,7 @@ import { updateLote, getLoteById } from "../../../lib/api/lotes.js";
 import { construirPayloadLote, controlesOcupacion, normalizarCopropietarioIds, validarOcupacionAntesDeGuardar } from "./lotePayload.js";
 import { getVentaAsociadaByLoteId } from "../../../lib/api/ventas.js";
 import { getAllPersonas } from "../../../lib/api/personas.js";
-import { uploadArchivo, getArchivosByLote, deleteArchivo, getFileSignedUrl } from "../../../lib/api/archivos.js";
+import { uploadArchivo, getArchivosByLote, deleteArchivo } from "../../../lib/api/archivos.js";
 import { useToast } from "../../../app/providers/ToastProvider.jsx";
 import { useAuth } from "../../../app/providers/AuthProvider.jsx";
 import { canSeeDeuda, canEditLoteComercial, canDeleteArchivo } from "../../../lib/auth/rbac.ui.js";
@@ -351,18 +351,9 @@ export default function LoteEditarCard({
         const archivos = Array.isArray(resp) ? resp : (resp?.archivos ?? resp?.data?.archivos ?? []);
         const imagenes = archivos.filter(a => (a.tipo || "").toUpperCase() === "IMAGEN" && a.id);
         
-        const imagenesConUrls = await Promise.all(
-          imagenes.map(async (img) => {
-            const signedUrl = await getFileSignedUrl(img.id);
-            return signedUrl?.startsWith('http') ? { id: img.id, url: signedUrl } : null;
-          })
-        );
-        
-        if (cancelled) return;
-        
-        const imagenesValidas = imagenesConUrls.filter(i => i?.id && i?.url);
+        const imagenesValidas = imagenes.map(({ id }) => ({ id }));
         setForm(prev => {
-          const existingFiles = (prev.images || []).filter(img => img instanceof File && img.objectURL);
+          const existingFiles = (prev.images || []).filter(img => img instanceof File);
           return { ...prev, images: [...existingFiles, ...imagenesValidas] };
         });
       } catch (err) {
@@ -535,14 +526,8 @@ export default function LoteEditarCard({
         const archivos = Array.isArray(resp) ? resp : (resp?.archivos ?? resp?.data?.archivos ?? []);
         const imagenes = archivos.filter(a => (a.tipo || "").toUpperCase() === "IMAGEN" && a.id);
         
-        imagenesActualizadas = await Promise.all(
-          imagenes.map(async (img) => {
-            const signedUrl = await getFileSignedUrl(img.id);
-            return signedUrl?.startsWith('http') ? { id: img.id, url: signedUrl } : null;
-          })
-        );
-        imagenesActualizadas = imagenesActualizadas.filter(i => i?.id && i?.url);
-        
+        imagenesActualizadas = imagenes.map(({ id }) => ({ id }));
+
         const imagenesMap = new Map(imagenesActualizadas.map(img => [img.id, img]));
         const imagenesOrdenadas = [];
         
@@ -560,7 +545,7 @@ export default function LoteEditarCard({
         setForm(prev => ({ ...prev, images: imagenesActualizadas }));
       } catch (err) {
         console.error("Error recargando imágenes:", err);
-        imagenesActualizadas = (form.images || []).filter(img => !(img instanceof File) && img?.id && img?.url);
+        imagenesActualizadas = (form.images || []).filter(img => !(img instanceof File) && img?.id);
         setForm(prev => ({ ...prev, images: imagenesActualizadas }));
       }
 
