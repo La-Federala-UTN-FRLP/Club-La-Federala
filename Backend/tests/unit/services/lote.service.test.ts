@@ -10,6 +10,7 @@ import {
     createLote,
     deleteLote,
     MENSAJE_LOTE_CON_ASOCIACIONES,
+    MENSAJE_PARTIDA_REPETIDA,
     getAllLotes,
     getLoteById,
     updatedLote,
@@ -62,6 +63,7 @@ function buildPrismaLote(overrides: Record<string, unknown> = {}) {
         fondo: new Prisma.Decimal('35.50'),
         frente: new Prisma.Decimal('20.75'),
         numPartido: 62,
+        partida: null,
         superficie: new Prisma.Decimal('480.33'),
         alquiler: false,
         deuda: false,
@@ -192,6 +194,7 @@ describe('getAllLotes', () => {
         // #427: principal o copropietario
         [{ propietarioId: '7' }, { OR: [{ propietarioId: 7 }, { copropietarios: { some: { id: 7 } } }] }],
         [{ ubicacionId: 5 }, { ubicacionId: 5 }],
+        [{ partida: '0123' }, { partida: { contains: '0123' } }], // #429
         [{ deudor: true }, { deuda: true }],
         [{ deudor: 'false' }, { deuda: false }],
     ])('filtro %j se traduce a Prisma %j', async (query, expectedWhere) => {
@@ -305,6 +308,78 @@ describe('getLoteById', () => {
         prismaMock.lote.findUnique.mockResolvedValue(null);
         await expect(getLoteById(999)).rejects.toThrow('Lote no encontrado');
         await expectStatus(() => getLoteById(999), 404);
+    });
+});
+
+describe('partida inmobiliaria (#429)', () => {
+    test('crear sin partida: no la exige ni la inventa', async () => {
+        stubCreateLookups();
+        prismaMock.lote.create.mockResolvedValue(buildPrismaLote());
+
+        const lote = await createLote(buildCreatePayload());
+
+        expect(prismaMock.lote.create.mock.calls[0][0].data.partida).toBeUndefined();
+        expect(lote.partida).toBeNull();
+    });
+
+    test('crear con partida la persiste como texto, aparte de numPartido', async () => {
+        stubCreateLookups();
+        prismaMock.lote.create.mockResolvedValue(buildPrismaLote({ partida: '062-012345-6' }));
+
+        const lote = await createLote(buildCreatePayload({ numPartido: 62, partida: '062-012345-6' }));
+
+        expect(prismaMock.lote.create.mock.calls[0][0].data).toMatchObject({ numPartido: 62, partida: '062-012345-6' });
+        expect(lote.partida).toBe('062-012345-6');
+    });
+
+    test.each([['agregarla', '062-012345-6'], ['borrarla', null]])('editar para %s escribe solo la partida', async (_caso, partida) => {
+        stubLoteActual();
+        prismaMock.lote.update.mockResolvedValue(buildPrismaLote({ partida }));
+
+        const lote: any = await updatedLote(1, { partida }, 'GESTOR');
+
+        expect(prismaMock.lote.update.mock.calls[0][0].data).toEqual({ partida });
+        expect(lote.partida).toBe(partida);
+    });
+
+    test('TECNICO no puede editarla: 403', async () => {
+        await expectStatus(() => updatedLote(1, { partida: '1' }, 'TECNICO'), 403);
+        expect(prismaMock.lote.update).not.toHaveBeenCalled();
+    });
+
+    describe('partida única dentro de su partido', () => {
+        const p2002 = (target: unknown) =>
+            new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test', meta: { target } });
+        const crear = (e: Error) => {
+            stubCreateLookups();
+            prismaMock.lote.create.mockRejectedValue(e);
+            return createLote(buildCreatePayload({ partida: '234567' }));
+        };
+        const editar = (e: Error) => {
+            stubLoteActual();
+            prismaMock.lote.update.mockRejectedValue(e);
+            return updatedLote(1, { numPartido: 55 }, 'GESTOR');
+        };
+
+        test.each([['crear', crear], ['editar', editar]])('%s: el choque del índice responde 409 con su mensaje', async (_caso, accion) => {
+            for (const target of [['numPartido', 'partida'], 'Lote_numPartido_partida_key']) {
+                await expect(accion(p2002(target))).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_PARTIDA_REPETIDA });
+            }
+        });
+
+        test.each([['crear', crear], ['editar', editar]])('%s: otra unicidad (mapId) se propaga sin traducir', async (_caso, accion) => {
+            const otro = p2002(['mapId']);
+            await expect(accion(otro)).rejects.toBe(otro);
+        });
+    });
+
+    test('la búsqueda por partida se combina con el filtro de propietario (no lo reemplaza)', async () => {
+        stubList([]);
+        await getAllLotes({ partida: '0123', propietarioId: 7 });
+        expect(listWhere()).toEqual({
+            OR: [{ propietarioId: 7 }, { copropietarios: { some: { id: 7 } } }],
+            partida: { contains: '0123' },
+        });
     });
 });
 

@@ -298,7 +298,8 @@ export default function LoteVerCard({
 
   const leftPairs = [
     ["ID", loteDisplayId],
-      ["NUMERO PARTIDA", safe(lot?.numPartido ?? lot?.numeroPartida)],
+      ["N° DE PARTIDO", safe(lot?.numPartido)],
+      ["N° DE PARTIDA", safe(lot?.partida)],
       ["FRACCIÓN", fraccion],
       ["TIPO", titleCase(lot?.tipo)],
       ["ESTADO", getEstadoValue(lot?.estado ?? lot?.status)],

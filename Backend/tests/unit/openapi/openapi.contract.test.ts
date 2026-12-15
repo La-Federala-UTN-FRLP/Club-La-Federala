@@ -12,7 +12,7 @@ import path from 'path';
 import YAML from 'yaml';
 import app, { apiRouters } from '../../../src/app';
 import { authenticate } from '../../../src/middlewares/auth.middleware';
-import { updateLoteSchema } from '../../../src/validations/lote.validation';
+import { createLoteSchema, PARTIDA_MAX, queryLoteSchema, updateLoteSchema } from '../../../src/validations/lote.validation';
 
 const SPEC_PATH = path.resolve(__dirname, '../../../documents/documentacionApi.yaml');
 const spec = YAML.parse(fs.readFileSync(SPEC_PATH, 'utf8'));
@@ -199,6 +199,33 @@ describe('OpenAPI — respuestas por tipo de operación', () => {
     test('el campo legacy `error` de auth está marcado deprecated', () => {
         const auth = spec.components.schemas.AuthErrorResponse.allOf[1].properties.error;
         expect(auth.deprecated).toBe(true);
+    });
+});
+
+describe('OpenAPI — partida del lote (#429)', () => {
+    const schemas = () => spec.components.schemas;
+    const ref = { $ref: '#/components/schemas/PartidaEntrada' };
+
+    test('opcional en crear y actualizar; nullable en la respuesta', () => {
+        expect(schemas().LoteCrear.properties.partida).toEqual(ref);
+        expect(schemas().LoteCrear.required).not.toContain('partida');
+        expect(schemas().LoteActualizar.properties.partida).toEqual(ref);
+        expect(schemas().Lote.properties.partida).toMatchObject({ type: 'string', nullable: true });
+    });
+
+    test('PartidaEntrada tiene el mismo largo y los mismos caracteres que la validación', () => {
+        const { maxLength, pattern, nullable, example } = schemas().PartidaEntrada;
+        expect({ maxLength, nullable }).toEqual({ maxLength: PARTIDA_MAX, nullable: true });
+        for (const valor of [example, '', '007/8-9', '12a', '1.2', '1 2']) {
+            expect({ valor, ok: new RegExp(pattern).test(valor) })
+                .toEqual({ valor, ok: updateLoteSchema.safeParse({ partida: valor }).success });
+        }
+        expect(createLoteSchema.shape).toHaveProperty('partida');
+    });
+
+    test('GET /lotes documenta cada filtro del schema de query, incluida la partida', () => {
+        const documentados = opByKey.get('GET /api/lotes').parameters.map((p: { name: string }) => p.name).sort();
+        expect(documentados).toEqual(Object.keys(queryLoteSchema.shape).sort());
     });
 });
 

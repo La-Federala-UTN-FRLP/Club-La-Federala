@@ -83,6 +83,7 @@ function fromApi(x = {}) {
     fraccion: x.fraccion ?? null,
     inquilino: x.inquilino ?? null,
     numPartido: x.numPartido ?? null,
+    partida: x.partida ?? null,
     promocionActiva,
   };
 }

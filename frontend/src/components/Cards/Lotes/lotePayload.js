@@ -57,6 +57,9 @@ export function construirPayloadLote({ form, inicial, detalle, puedeEditarComerc
   const numPartido = toNumberOrNull(form.numPartido);
   if (cambioNumero(form.numPartido, inicial.numPartido) && numPartido != null) payload.numPartido = numPartido;
 
+  // Partida inmobiliaria (#429): vaciarla la borra (null).
+  if (cambio(form.partida, inicial.partida)) payload.partida = texto(form.partida) || null;
+
   const precio = toNumberOrNull(form.precio);
   if (cambioNumero(form.precio, inicial.precio) && precio != null) {
     payload.precio = precio;

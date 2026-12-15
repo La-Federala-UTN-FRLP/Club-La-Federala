@@ -66,6 +66,8 @@ export interface Lote {
     idLote: number;
     fraccion: number;
     readonly numPartido: 62;
+    /** #429: partida inmobiliaria de ARBA (numPartido es el partido). */
+    partida?: string | null;
     frente?: number;
     fondo?: number;
     superficie?: number; 

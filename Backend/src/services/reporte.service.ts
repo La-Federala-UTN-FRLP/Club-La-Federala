@@ -85,6 +85,8 @@ export interface InventarioFila {
     loteId: number;
     /** Lote.numero: opcional en el schema. */
     numero: number | null;
+    /** Partida inmobiliaria (ARBA, #429); null si no se cargó. */
+    partida: string | null;
     fraccionId: number;
     /** Número visible de la fracción (Fraccion.numero). */
     fraccion: number;
@@ -145,6 +147,7 @@ export async function getReporteInventario(filtros: QueryReporteInventario): Pro
             select: {
                 id: true,
                 numero: true,
+                partida: true,
                 estado: true,
                 subestado: true,
                 precio: true,
@@ -195,6 +198,7 @@ export async function getReporteInventario(filtros: QueryReporteInventario): Pro
     const filas: InventarioFila[] = lotes.map((l) => ({
         loteId: l.id,
         numero: l.numero,
+        partida: l.partida,
         fraccionId: l.fraccionId,
         fraccion: l.fraccion.numero,
         estado: l.estado,

@@ -164,6 +164,10 @@ paths:
         - { name: ocupacion, in: query, schema: { $ref: '#/components/schemas/Ocupacion' } }
         - { name: propietarioId, in: query, description: Propietario principal o copropietario del lote, schema: { $ref: '#/components/schemas/IdQuery' } }
         - { name: ubicacionId, in: query, schema: { $ref: '#/components/schemas/IdQuery' } }
+        - name: partida
+          in: query
+          description: Texto contenido en la partida inmobiliaria del lote (#429). Vacío responde 400.
+          schema: { type: string, minLength: 1, maxLength: 30, pattern: '^[0-9/-]+$' }
         - name: deudor
           in: query
           description: true = solo lotes con deuda; false = sin deuda. No disponible para TECNICO ni INMOBILIARIA (400).
@@ -202,6 +206,8 @@ paths:
         Copropietarios (#427): `copropietarioIds` (opcional) agrega titulares además del propietario
         principal. Sin repetidos y sin el principal (400); una persona inexistente responde 404 y no se
         crea el lote.
+
+        Partida (#429): no puede repetirse dentro del mismo `numPartido` (409); sí en otro partido.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ bearerAuth: [] }]
       requestBody:
@@ -297,6 +303,9 @@ paths:
         copropietarios sin él; el servidor no los reescribe por su cuenta. Una persona inexistente
         responde 404 y no se aplica nada de la edición. TECNICO no puede modificarlos (403).
 
+        Partida (#429): el par `numPartido` + `partida` resultante no puede ser el de otro lote (409),
+        se cambie uno, el otro o los dos.
+
         Respuesta: el lote resultante de la transacción, con `ocupacion` y `alquilerActivo` (el
         alquiler creado, el que se conserva o null si se finalizó), para que el editor reabierto sin
         recargar informe el `alquilerActivoEsperadoId` correcto.
@@ -335,8 +344,8 @@ paths:
         '409':
           description: >-
             El lote cambió desde que se abrió el formulario (estado, precio, alquiler activo o
-            titularidad esperados distintos de los vigentes), la transición manual no está permitida o
-            el lote tiene alquileres activos heredados. No se escribe nada de la edición.
+            titularidad esperados distintos de los vigentes), la transición manual no está permitida,
+            el lote tiene alquileres activos heredados o la partida ya es de otro lote del mismo partido. No se escribe nada de la edición.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ConflictResponse' }
@@ -2504,8 +2513,8 @@ paths:
       summary: Exportar reporte de inventario a Excel
       description: >-
         Mismos filtros, validaciones y filas que `GET /reportes/inventario`. Hojas: "Inventario" (ID de
-        lote, Fracción, N.º de lote, Estado, Subestado constructivo, Precio (USD)), "Totales" (ofrecibles,
-        por estado, por fracción y por subestado) y "Parámetros". Archivo
+        lote, Fracción, N.º de lote, N.º de partida, Estado, Subestado constructivo, Precio (USD)), "Totales"
+        (ofrecibles, por estado, por fracción y por subestado) y "Parámetros". Archivo
         `reporte-inventario_corte-YYYY-MM-DD.xlsx` (ejemplo `inventario` del header
         `Content-Disposition`).
       x-roles: [ADMINISTRADOR, GESTOR]
@@ -3205,13 +3214,24 @@ components:
         razonSocial: { type: string, nullable: true }
         identificadorTipo: { type: string, nullable: true }
         identificadorValor: { type: string, nullable: true }
+    PartidaEntrada:
+      type: string
+      nullable: true
+      maxLength: 30
+      pattern: '^[0-9/-]*$'
+      example: 062-012345-6
+      description: >-
+        Partida inmobiliaria de ARBA (#429). Opcional: solo dígitos, guiones y barras. Vacía o null = sin
+        partida (en la actualización, la borra). No se repite dentro de un mismo `numPartido` (409); se
+        compara el texto tal como se guarda.
     LoteCrear:
       type: object
       required: [numero, fraccionId, subestado, tipo, propietarioId]
       properties:
         numero: { $ref: '#/components/schemas/NumeroEntrada' }
         fraccionId: { $ref: '#/components/schemas/IdEntrada' }
-        numPartido: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], description: Default 62 }
+        numPartido: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], description: Número de partido (no la partida). Default 62 }
+        partida: { $ref: '#/components/schemas/PartidaEntrada' }
         superficie: { $ref: '#/components/schemas/NumeroEntrada' }
         estado:
           type: string
@@ -3240,6 +3260,7 @@ components:
         numero: { $ref: '#/components/schemas/NumeroEntrada' }
         fraccionId: { $ref: '#/components/schemas/IdEntrada' }
         numPartido: { $ref: '#/components/schemas/NumeroEntrada' }
+        partida: { $ref: '#/components/schemas/PartidaEntrada' }
         superficie: { $ref: '#/components/schemas/NumeroEntrada' }
         estado: { $ref: '#/components/schemas/EstadoLoteEntrada' }
         subestado: { $ref: '#/components/schemas/SubestadoLoteEntrada' }
@@ -3299,7 +3320,8 @@ components:
         frente: { allOf: [{ $ref: '#/components/schemas/Decimal' }], nullable: true }
         superficie: { allOf: [{ $ref: '#/components/schemas/Decimal' }], nullable: true }
         precio: { allOf: [{ $ref: '#/components/schemas/Decimal' }], nullable: true }
-        numPartido: { type: integer }
+        numPartido: { type: integer, description: Número de partido (no la partida) }
+        partida: { type: string, nullable: true, description: Partida inmobiliaria de ARBA (#429); null si no se cargó }
         alquiler: { type: boolean, nullable: true }
         deuda: { type: boolean, nullable: true }
         nombreEspacioComun: { type: string, nullable: true }
@@ -4410,10 +4432,11 @@ components:
         cantidad: { type: integer }
     InventarioFila:
       type: object
-      required: [loteId, numero, fraccionId, fraccion, estado, subestado, precio, enlace]
+      required: [loteId, numero, partida, fraccionId, fraccion, estado, subestado, precio, enlace]
       properties:
         loteId: { type: integer }
         numero: { type: integer, nullable: true, description: Lote.numero (opcional en el schema). }
+        partida: { type: string, nullable: true, description: Partida inmobiliaria del lote (#429); null si no se cargó. }
         fraccionId: { type: integer }
         fraccion: { type: integer, description: Número visible de la fracción (Fraccion.numero). }
         estado: { $ref: '#/components/schemas/EstadoLote' }

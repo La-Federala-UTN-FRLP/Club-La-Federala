@@ -16,6 +16,7 @@ export interface LoteFixture {
     tipo: TipoLote;
     fraccionId: number;
     numero: number | null;
+    partida: string | null;
     estado: EstadoLote;
     subestado: SubestadoLote;
     precio: string | null;
@@ -34,6 +35,7 @@ const ORDER_BY_FILAS = [{ fraccion: { numero: 'asc' } }, { numero: { sort: 'asc'
 const SELECT_FILAS = {
     id: true,
     numero: true,
+    partida: true,
     estado: true,
     subestado: true,
     precio: true,
@@ -103,6 +105,7 @@ export function crearPrismaInventarioFake() {
                 .map((l) => ({
                     id: l.id,
                     numero: l.numero,
+                    partida: l.partida,
                     estado: l.estado,
                     subestado: l.subestado,
                     precio: l.precio === null ? null : new Prisma.Decimal(l.precio),
@@ -130,15 +133,15 @@ export type PrismaInventarioFake = ReturnType<typeof crearPrismaInventarioFake>;
 export const FRACCION_A: FraccionFixture = { id: 10, numero: 2 };
 export const FRACCION_B: FraccionFixture = { id: 20, numero: 1 };
 
-const venta = (id: number, f: FraccionFixture, numero: number | null, estado: EstadoLote, subestado: SubestadoLote, precio: string | null): LoteFixture =>
-    ({ id, tipo: 'LOTE_VENTA', fraccionId: f.id, numero, estado, subestado, precio });
+const venta = (id: number, f: FraccionFixture, numero: number | null, estado: EstadoLote, subestado: SubestadoLote, precio: string | null, partida: string | null = null): LoteFixture =>
+    ({ id, tipo: 'LOTE_VENTA', fraccionId: f.id, numero, partida, estado, subestado, precio });
 
 /**
  * Lotes en todos los estados del enum, 2 fracciones y los 3 subestados.
  * Fuera del universo: 2 ESPACIO_COMUN (201, 202) y un lote en estado ELIMINADO (110).
  */
 export const LOTES_INVENTARIO: LoteFixture[] = [
-    venta(101, FRACCION_A, 5, 'DISPONIBLE', 'CONSTRUIDO', '85000'),
+    venta(101, FRACCION_A, 5, 'DISPONIBLE', 'CONSTRUIDO', '85000', '062-000101-4'),
     venta(102, FRACCION_A, 3, 'EN_PROMOCION', 'NO_CONSTRUIDO', '72000.5'),
     venta(103, FRACCION_A, 7, 'RESERVADO', 'CONSTRUIDO', '90000.00'),
     venta(104, FRACCION_A, 1, 'VENDIDO', 'EN_CONSTRUCCION', null),
@@ -150,8 +153,8 @@ export const LOTES_INVENTARIO: LoteFixture[] = [
     venta(109, FRACCION_B, 3, 'OPERATIVO', 'EN_CONSTRUCCION', null),
     venta(110, FRACCION_B, 6, 'ELIMINADO', 'CONSTRUIDO', '1'),
     venta(111, FRACCION_B, 5, 'EN_PROMOCION', 'CONSTRUIDO', '55000'),
-    { id: 201, tipo: 'ESPACIO_COMUN', fraccionId: FRACCION_A.id, numero: null, estado: 'DISPONIBLE', subestado: 'CONSTRUIDO', precio: null },
-    { id: 202, tipo: 'ESPACIO_COMUN', fraccionId: FRACCION_B.id, numero: null, estado: 'NO_DISPONIBLE', subestado: 'NO_CONSTRUIDO', precio: null },
+    { id: 201, tipo: 'ESPACIO_COMUN', fraccionId: FRACCION_A.id, numero: null, partida: null, estado: 'DISPONIBLE', subestado: 'CONSTRUIDO', precio: null },
+    { id: 202, tipo: 'ESPACIO_COMUN', fraccionId: FRACCION_B.id, numero: null, partida: null, estado: 'NO_DISPONIBLE', subestado: 'NO_CONSTRUIDO', precio: null },
 ];
 
 export const DATOS_INVENTARIO = { fracciones: [FRACCION_A, FRACCION_B], lotes: LOTES_INVENTARIO };

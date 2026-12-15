@@ -317,7 +317,8 @@ model Lote {
   subestado   SubestadoLote @default(NO_CONSTRUIDO)
   fondo       Decimal?      @db.Decimal(8, 2)
   frente      Decimal?      @db.Decimal(8, 2)
-  numPartido  Int           @default(62)
+  numPartido  Int           @default(62) // Número de PARTIDO (PDO), no la partida
+  partida     String? // Partida inmobiliaria de ARBA (#429): texto, conserva ceros a la izquierda y guiones
   superficie  Decimal?      @db.Decimal(10, 2)
 
   alquiler           Boolean?
@@ -354,6 +355,9 @@ model Lote {
   updateAt  DateTime?
   Venta     Venta[]
   archivos  Archivos[]
+
+  // La partida se numera dentro de cada partido (#429): el par no se repite. Sin partida (NULL) no choca.
+  @@unique([numPartido, partida])
 }
 
 model Ubicacion {
