@@ -116,6 +116,14 @@ resource "google_cloud_run_v2_service" "api" {
   labels              = merge(local.labels, { component = "api" })
   deletion_protection = true
 
+  # Tope combinado de las revisiones que reciben tráfico. El de la plantilla (2) limita cada
+  # revisión; sin este, una división de tráfico podría sumar más instancias. Con 5 conexiones
+  # de Prisma por instancia, el peor caso del deploy es 2 (tráfico) + 2 (candidata sin tráfico)
+  # instancias = 20 conexiones, más 5 del Job de vencimientos: dentro del límite 30 de federala_app.
+  scaling {
+    max_instance_count = 2
+  }
+
   template {
     service_account                  = google_service_account.workload["federala-prod-web"].email
     execution_environment            = "EXECUTION_ENVIRONMENT_GEN2"

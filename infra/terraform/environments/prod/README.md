@@ -211,9 +211,46 @@ Terraform crea cada recurso con el digest escrito en `locals.tf` y después igno
 2. Escribir solo `migrate_image`, aplicar y ejecutar el Job. Recién ahí corre Prisma.
 3. `verify-post` con el Job administrativo temporal, que sigue fuera de Terraform.
 4. Escribir `api_image` y `frontend_origin`, y aplicar. Eso crea la API, el Job de vencimientos y el Scheduler pausado.
-5. El CD futuro actualiza imágenes. Este stack no se modifica para cada deploy. Los workflows todavía no forman parte de esta entrega.
+5. El CD actualiza las imágenes ([`production-cd.yml`](#cd-de-producción-production-cdyml)). Este stack no se modifica para cada deploy.
 
 Sin `frontend_origin` la API no se crea: en `production` el proceso exige `FRONTEND_URL` y el origen del frontend productivo todavía no está definido.
+
+### CD de producción (`production-cd.yml`)
+
+Tres operaciones manuales (`workflow_dispatch` desde `main`). Cada job que se autentica con GCP declara `environment: production` y usa WIF con `federala-prod-deployer`. Hay una sola ejecución productiva a la vez. El workflow nunca crea servicios ni Jobs: si no existen, falla.
+
+| Operación | Entrada | Qué hace |
+|---|---|---|
+| `publish` | — | Corre backend-ci, docker-ci y Trivy sobre el SHA de `main`, y publica `api` y `migrate` con tag = SHA completo (`<sha>-<run_id>` si el tag ya existe, porque los tags son inmutables). El resumen de la ejecución informa los digests |
+| `migrate` | `image` = `…/federala-backend/migrate@sha256:…` | Actualiza solo la imagen de `federala-prod-migrate`, lo ejecuta y falla si la ejecución no termina bien |
+| `deploy` | `image` = `…/federala-backend/api@sha256:…` y `migrations_verified` marcado | Comprueba la correspondencia con las migraciones. Despliega una revisión sin tráfico, comprueba `/health`, la promueve al 100 %, vuelve a comprobar `/health` y actualiza la imagen de `federala-prod-expirations`. El resumen informa la revisión anterior, para el rollback |
+
+El workflow rechaza un digest de otro repositorio o del tipo de imagen equivocado. El orden es `publish` → `migrate` (con el digest `migrate`) → `verify-post` → `deploy` (con el digest `api` del mismo commit).
+
+**Correspondencia API/migraciones.** `deploy` lee los tags que `publish` les puso a las imágenes (`<sha>` o `<sha>-<run_id>`). Exige tres cosas:
+
+- que la imagen `api` y la imagen vigente de `federala-prod-migrate` sean del mismo commit;
+- que la última ejecución del Job haya usado esa imagen;
+- que esa ejecución haya terminado bien.
+
+Si no se cumplen, falla antes de tocar el servicio (`.github/scripts/cd/check-release-match.sh`). Las tres operaciones siguen siendo independientes: se puede volver a ejecutar `migrate` o `deploy` por separado.
+
+**Despliegue parcial y recuperación.** Las migraciones nunca se revierten automáticamente.
+
+| Falla | Estado | Qué hacer |
+|---|---|---|
+| Antes de promover (correspondencia, candidata o health de la candidata) | El tráfico sigue al 100 % en la revisión anterior. La candidata queda sin tráfico | Revisar el error y volver a ejecutar `deploy` |
+| Health después de promover | El workflow devuelve automáticamente el tráfico a la revisión anterior. El Job de vencimientos no se tocó | Revisar los logs de la revisión nueva antes de reintentar |
+| Actualización del Job de vencimientos | La API nueva sirve el 100 %. El Job conserva la imagen anterior | Volver a ejecutar `deploy` con el mismo digest, o desde Cloud Shell: `gcloud run jobs update federala-prod-expirations --region=southamerica-east1 --image=<digest api>` |
+| Rollback manual de la API | — | `gcloud run services update-traffic federala-prod-api --region=southamerica-east1 --to-revisions=<revisión anterior del resumen>=100` |
+
+Volver a una API anterior sobre un esquema ya migrado solo es seguro si las migraciones fueron compatibles hacia atrás.
+
+**Instancias.** La API tiene `max_instance_count = 2` en la plantilla (por revisión) y además a nivel de servicio, como tope combinado de las revisiones con tráfico. En un deploy, el peor caso es 2 instancias de tráfico más 2 de la candidata, que da 20 conexiones de Prisma, más 5 del Job de vencimientos: queda dentro del límite de 30 de `federala_app`.
+
+**IA.** El backend no tiene un flag para deshabilitar el resumen generativo. La configuración (`VERTEX_PROJECT`, `VERTEX_LOCATION`, `AI_SUMMARY_MODEL`) se valida solo cuando se pide un resumen. Como este stack no define `VERTEX_PROJECT` ni habilita Vertex AI, `POST /api/reportes/resumen` responde `502 AI_UNAVAILABLE` y registra un error de configuración. Los reportes tradicionales no dependen de esa configuración.
+
+**Antes de la primera ejecución:** crear en GitHub el environment `production`, restringido a `main`, con revisores obligatorios y *Prevent self-review*. La condición de WIF rechaza cualquier token sin ese environment.
 
 ## Dependencias entre recursos
 
