@@ -1,0 +1,14 @@
+{
+  "hosting": {
+    "site": "cclf-produccion",
+    "public": "frontend/dist",
+    "ignore": ["firebase.json", "firebase.production.json", "**/.*", "**/node_modules/**"],
+    "rewrites": [
+      {
+        "source": "/api{,/**}",
+        "run": { "serviceId": "federala-prod-api", "region": "southamerica-east1" }
+      },
+      { "source": "**", "destination": "/index.html" }
+    ]
+  }
+}

@@ -49,6 +49,20 @@ check_session_contract() {
   [ "$(api_status)" = 204 ] || fail "logout desde $origin respondió $(api_status) (se esperaba 204): revisar FRONTEND_URL del servicio"
 }
 
+# Conectividad con PostgreSQL sin credenciales reales: check_database_reachable <url-base> [opciones de curl].
+# Una cookie __session con formato válido (32 bytes aleatorios en base64url, 43 caracteres) obliga a
+# authenticate a buscarla en la tabla Sesion (sesion.service.ts, validarSesion: findUnique). No existe, así
+# que la respuesta esperada es 401 UNAUTHORIZED; si la consulta falla, el error va al handler (500).
+# Es una lectura: no crea registros, no inicia sesión y la credencial no se imprime.
+check_database_reachable() {
+  local base=$1 credencial; shift
+  credencial=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+  [[ "$credencial" =~ ^[A-Za-z0-9_-]{43}$ ]] || fail "no se pudo generar la credencial de prueba"
+  api_call "$base/api/lotes" -H "Cookie: __session=$credencial" "$@"
+  [ "$(api_status)" = 401 ] && api_code UNAUTHORIZED \
+    || fail "$base/api/lotes con una sesión inexistente respondió $(api_status) (se esperaba 401 UNAUTHORIZED): PostgreSQL no respondió o la validación de sesión falló"
+}
+
 # Espera a que un comando tenga éxito: retry <intentos> <segundos> comando...
 # CD_RETRY_WAIT reemplaza la espera (solo para los tests locales).
 retry() {

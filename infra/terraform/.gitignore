@@ -1,0 +1,29 @@
+# Directorio de trabajo de Terraform (providers descargados y backend inicializado).
+# .terraform.lock.hcl NO se ignora: fija las versiones y hashes de los providers.
+.terraform/
+
+# Estado local y sus respaldos: describen la infraestructura real.
+*.tfstate
+*.tfstate.*
+
+# Planes guardados: pueden contener valores sensibles.
+*.tfplan
+*.tfplan.json
+tfplan
+
+# Variables locales. La plantilla terraform.tfvars.example sí se versiona.
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Overrides locales.
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Configuración local de la CLI y logs de fallas.
+.terraformrc
+terraform.rc
+crash.log
+crash.*.log

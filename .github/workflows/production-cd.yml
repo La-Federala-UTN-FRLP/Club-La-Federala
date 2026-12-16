@@ -1,0 +1,442 @@
+# CD de producción: cuatro operaciones manuales e independientes sobre recursos que crea Terraform.
+#   hosting  compila el frontend sin credenciales y lo publica en Firebase Hosting (sitio cclf-produccion,
+#            firebase.production.json). /api se reenvía a federala-prod-api en el mismo origen.
+#   publish  valida el SHA de main (backend-ci, docker-ci, Trivy) y publica api y migrate por digest.
+#   migrate  actualiza la imagen de federala-prod-migrate (digest publicado) y lo ejecuta.
+#   deploy   despliega una imagen api publicada en federala-prod-api (sin tráfico → smoke → 100 %)
+#            y en federala-prod-expirations. Exige confirmar que las migraciones se aplicaron.
+# Nunca crea servicios ni Jobs: si no existen, falla. Variables, secretos, red, escalado e identidades
+# los administra Terraform (infra/terraform/environments/prod). Documentación en su README.
+#
+# El nombre del archivo, la rama, el evento y el environment production son parte de la condición de
+# confianza de WIF (infra/terraform/environments/prod/wif.tf): cambiarlos rompe la federación.
+name: Production CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "publish: compila y publica imágenes. migrate: ejecuta migraciones. deploy: despliega la API. hosting: compila y publica el frontend."
+        type: choice
+        options: [publish, migrate, deploy, hosting]
+        required: true
+      image:
+        description: "migrate/deploy: imagen publicada por digest (…/federala-backend/<migrate|api>@sha256:…). Vacío en publish."
+        type: string
+        required: false
+        default: ""
+      migrations_verified:
+        description: "deploy: confirmo que las migraciones de esta versión se ejecutaron y se verificaron."
+        type: boolean
+        default: false
+
+run-name: Production CD (${{ inputs.operation }}) ${{ github.sha }}
+
+permissions:
+  contents: read
+
+# Una sola operación productiva a la vez; una en curso nunca se cancela.
+concurrency:
+  group: production-cd
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: cclf-produccion
+  REGION: southamerica-east1
+  WIF_PROVIDER: projects/915515912600/locations/global/workloadIdentityPools/github-actions/providers/federala-production
+  DEPLOYER_SA: federala-prod-deployer@cclf-produccion.iam.gserviceaccount.com
+  WEB_SA: federala-prod-web@cclf-produccion.iam.gserviceaccount.com
+  AR_REPO: southamerica-east1-docker.pkg.dev/cclf-produccion/federala-backend
+  SERVICE: federala-prod-api
+  MIGRATE_JOB: federala-prod-migrate
+  EXPIRATIONS_JOB: federala-prod-expirations
+  GCLOUD_VERSION: 582.0.0
+  TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+  HOSTING_SITE: cclf-produccion
+  HOSTING_URL: https://cclf-produccion.web.app
+  FIREBASE_CONFIG: firebase.production.json
+  FIREBASE_TOOLS_VERSION: 15.37.0
+
+jobs:
+  guard:
+    name: Origen y parámetros
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Main, este repositorio, este workflow y parámetros válidos
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPO_ID: ${{ github.repository_id }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          SHA: ${{ github.sha }}
+          OPERATION: ${{ inputs.operation }}
+          IMAGE: ${{ inputs.image }}
+          MIGRATIONS_VERIFIED: ${{ inputs.migrations_verified }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          repo_re=${AR_REPO//./\\.}
+          [ "$EVENT" = workflow_dispatch ] || fail "evento no permitido: $EVENT"
+          [ "$REF" = refs/heads/main ] || fail "solo se ejecuta desde main (ref: $REF)"
+          [ "$REPO_ID" = 967754173 ] || fail "repositorio no permitido"
+          [ "$WORKFLOW_REF" = "La-Federala-UTN-FRLP/Club-La-Federala/.github/workflows/production-cd.yml@refs/heads/main" ] \
+            || fail "workflow no permitido: $WORKFLOW_REF"
+          [ "$(git rev-parse HEAD)" = "$SHA" ] || fail "el checkout no es el commit del evento"
+          case "$OPERATION" in
+            publish)
+              [ -z "$IMAGE" ] || fail "publish no recibe imagen" ;;
+            hosting)
+              [ -z "$IMAGE" ] || fail "hosting no recibe imagen" ;;
+            migrate)
+              [[ "$IMAGE" =~ ^${repo_re}/migrate@sha256:[0-9a-f]{64}$ ]] \
+                || fail "migrate exige una imagen migrate del repositorio productivo fijada por digest" ;;
+            deploy)
+              [[ "$IMAGE" =~ ^${repo_re}/api@sha256:[0-9a-f]{64}$ ]] \
+                || fail "deploy exige una imagen api del repositorio productivo fijada por digest"
+              [ "$MIGRATIONS_VERIFIED" = true ] \
+                || fail "deploy exige confirmar que las migraciones se ejecutaron y se verificaron" ;;
+            *) fail "operación no permitida: $OPERATION" ;;
+          esac
+          {
+            echo "### Production CD"
+            echo "- Operación **$OPERATION** sobre \`$SHA\`"
+            [ -z "$IMAGE" ] || echo "- Imagen \`$IMAGE\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # --- publish: mismo patrón de compilación y escaneo que staging, sin credenciales cloud ---
+  backend-ci:
+    needs: guard
+    if: inputs.operation == 'publish'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/backend-ci.yml
+
+  docker-ci:
+    needs: guard
+    if: inputs.operation == 'publish'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/docker-ci.yml
+    with:
+      export-images: true
+
+  scan:
+    name: Escaneo de imágenes (Trivy)
+    needs: docker-ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cd-images
+          path: ${{ runner.temp }}/cd-images
+      - name: Archivos = imágenes validadas por Docker CI
+        env:
+          EXPECTED: ${{ needs.docker-ci.outputs.archives-sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/cd-images"
+          sha256sum --strict -c SHA256SUMS
+          actual=$(awk '{printf "%s:%s ", $2, $1}' SHA256SUMS)
+          [ "$actual" = "$EXPECTED" ] || { echo "::error::los archivos no son los que exportó Docker CI"; exit 1; }
+      - name: Trivy
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy"
+          for image in runtime migrate; do
+            docker run --rm -v "$RUNNER_TEMP/cd-images:/in:ro" -v "$RUNNER_TEMP/trivy:/out" "$TRIVY_IMAGE" \
+              --cache-dir /out/cache image --input "/in/$image.tar" --scanners vuln --format json --output "/out/$image.json" --quiet
+          done
+      - name: Política de bloqueo
+        run: |
+          status=0
+          for image in runtime migrate; do
+            node .github/scripts/trivy-policy.mjs --report "$RUNNER_TEMP/trivy/$image.json" --image "$image" \
+              --exceptions .github/trivy/exceptions.json || status=1
+          done
+          exit "$status"
+
+  publish:
+    name: Publicar api y migrate
+    needs: [backend-ci, docker-ci, scan]
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: cd-images
+          path: ${{ runner.temp }}/cd-images
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: ${{ env.GCLOUD_VERSION }}
+      - run: gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+      # Tag = SHA completo; si ya existe (tags inmutables), <sha>-<run_id>. El resumen informa los digests.
+      - env:
+          IMAGES_DIR: ${{ runner.temp }}/cd-images
+          EXPECTED_RUNTIME_ID: ${{ needs.docker-ci.outputs.runtime-id }}
+          EXPECTED_MIGRATE_ID: ${{ needs.docker-ci.outputs.migrate-id }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: bash .github/scripts/cd/publish-images.sh
+
+  # --- migrate: solo el Job de migraciones ---
+  migrate:
+    name: Migraciones (federala-prod-migrate)
+    needs: guard
+    if: inputs.operation == 'migrate'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: ${{ env.GCLOUD_VERSION }}
+      - name: La imagen existe en el registro productivo
+        env:
+          MIGRATE_IMAGE: ${{ inputs.image }}
+        run: gcloud artifacts docker images describe "$MIGRATE_IMAGE" --format='value(image_summary.digest)'
+      # Falla si el Job no existe (no lo crea), si hay una ejecución en curso o si la ejecución no termina bien.
+      - env:
+          MIGRATE_IMAGE: ${{ inputs.image }}
+        run: bash .github/scripts/cd/run-migrations.sh
+
+  # --- deploy: API y Job de vencimientos con la misma imagen api ---
+  deploy:
+    name: API y vencimientos
+    needs: guard
+    if: inputs.operation == 'deploy'
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: ${{ env.GCLOUD_VERSION }}
+      # gcloud run deploy crearía el servicio si no existiera: se exige que exista antes de desplegar.
+      - id: pre
+        name: Imagen, servicio y Job existentes
+        env:
+          API_IMAGE: ${{ inputs.image }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          gcloud artifacts docker images describe "$API_IMAGE" --format='value(image_summary.digest)' > /dev/null \
+            || fail "la imagen no existe en el registro productivo"
+          svc=$(gcloud run services describe "$SERVICE" --region="$REGION" --format=json) \
+            || fail "$SERVICE no existe: lo crea Terraform"
+          gcloud run jobs describe "$EXPIRATIONS_JOB" --region="$REGION" --format='value(metadata.name)' > /dev/null \
+            || fail "$EXPIRATIONS_JOB no existe: lo crea Terraform"
+          prev=$(jq -r '[.status.traffic[] | select((.percent // 0) > 0)] | if length == 1 and .[0].percent == 100 then .[0].revisionName else "" end' <<<"$svc")
+          [ -n "$prev" ] || fail "el tráfico de $SERVICE no está al 100 % en una sola revisión"
+          url=$(jq -r '.status.url' <<<"$svc")
+          echo "prev-revision=$prev" >> "$GITHUB_OUTPUT"
+          echo "service-url=$url" >> "$GITHUB_OUTPUT"
+          echo "- Revisión anterior (rollback): \`$prev\`" >> "$GITHUB_STEP_SUMMARY"
+      # api y la imagen vigente de federala-prod-migrate son del mismo commit, y su última ejecución terminó bien.
+      - name: Correspondencia con las migraciones
+        env:
+          API_IMAGE: ${{ inputs.image }}
+        run: bash .github/scripts/cd/check-release-match.sh
+      - id: candidate
+        env:
+          API_IMAGE: ${{ inputs.image }}
+          PREV_REVISION: ${{ steps.pre.outputs.prev-revision }}
+        run: bash .github/scripts/cd/deploy-api-candidate.sh
+      # ID token del deployer para la audiencia del servicio (workloadIdentityUser incluye getOpenIdToken).
+      - id: idtoken
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+          token_format: id_token
+          id_token_audience: ${{ steps.pre.outputs.service-url }}
+          id_token_include_email: true
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Health de la revisión candidata (sin tráfico)
+        env:
+          ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
+          CANDIDATE_URL: ${{ steps.candidate.outputs.candidate-url }}
+        run: bash .github/scripts/cd/smoke-backend.sh "$CANDIDATE_URL"
+      - id: promote
+        name: Promover al 100 %
+        env:
+          NEW_REVISION: ${{ steps.candidate.outputs.new-revision }}
+          PREV_REVISION: ${{ steps.pre.outputs.prev-revision }}
+          API_IMAGE: ${{ inputs.image }}
+        run: bash .github/scripts/cd/promote-api.sh
+      - id: health
+        name: Health del servicio
+        env:
+          ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
+          SERVICE_URL: ${{ steps.pre.outputs.service-url }}
+        run: bash .github/scripts/cd/smoke-backend.sh "$SERVICE_URL"
+      # Solo el tráfico vuelve a la revisión anterior. Las migraciones nunca se revierten solas.
+      - name: Rollback del tráfico si falla el health posterior a la promoción
+        if: failure() && steps.promote.outcome == 'success' && steps.health.outcome == 'failure'
+        env:
+          PREV_REVISION: ${{ steps.pre.outputs.prev-revision }}
+        run: |
+          gcloud run services update-traffic "$SERVICE" --region="$REGION" --to-revisions="$PREV_REVISION=100" --quiet
+          echo "- **Rollback:** tráfico devuelto a \`$PREV_REVISION\`. Revisar logs antes de reintentar." >> "$GITHUB_STEP_SUMMARY"
+      - name: Job de vencimientos (misma imagen)
+        env:
+          API_IMAGE: ${{ inputs.image }}
+        run: bash .github/scripts/cd/update-expirations.sh
+
+  # --- hosting: build sin credenciales y publicación separada ---
+  frontend-ci:
+    needs: guard
+    if: inputs.operation == 'hosting'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/frontend-ci.yml
+
+  build-hosting:
+    name: Build de Hosting (sin credenciales)
+    needs: frontend-ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - env:
+          OUT_DIR: ${{ runner.temp }}/hosting
+        run: bash .github/scripts/cd/build-hosting.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hosting-dist
+          path: ${{ runner.temp }}/hosting
+          if-no-files-found: error
+          retention-days: 1
+
+  hosting:
+    name: Publicar Firebase Hosting
+    needs: build-hosting
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hosting-dist
+          path: ${{ runner.temp }}/hosting
+      # Checksums del artefacto antes de obtener credenciales de Hosting (deploy-hosting.sh los vuelve a
+      # verificar justo antes de publicar).
+      - name: Verificar SHA256SUMS del build
+        working-directory: ${{ runner.temp }}/hosting
+        run: sha256sum --strict -c --quiet SHA256SUMS
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          version: ${{ env.GCLOUD_VERSION }}
+      # Versión vigente, para comprobar que se publicó una nueva y para el rollback. "ninguna" en el primer deploy.
+      # El rewrite /api exige que federala-prod-api exista: sin ella, falla aquí y no se publica nada.
+      - id: prev
+        run: |
+          set -euo pipefail
+          url=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format 'value(status.url)') \
+            && [ -n "$url" ] || { echo "::error::no existe $SERVICE en $REGION: el rewrite /api no tendría destino"; exit 1; }
+          echo "service-url=$url" >> "$GITHUB_OUTPUT"
+          token=$(gcloud auth print-access-token)
+          prev=$(curl -fsS -H "Authorization: Bearer $token" -H "x-goog-user-project: $PROJECT_ID" \
+            "https://firebasehosting.googleapis.com/v1beta1/sites/$HOSTING_SITE/channels/live/releases?pageSize=1" \
+            | jq -r '.releases[0].version.name // "ninguna"')
+          echo "version=$prev" >> "$GITHUB_OUTPUT"
+          echo "- Hosting anterior (rollback): \`${prev##*/}\`" >> "$GITHUB_STEP_SUMMARY"
+      # Antes de publicar, el mismo smoke del deploy contra la URL run.app de la API, con Origin = sitio de
+      # Hosting: /health, contrato de sesión (401, CSRF, FRONTEND_URL) y PostgreSQL. Si falla, no se publica.
+      - id: idtoken
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+          token_format: id_token
+          id_token_audience: ${{ steps.prev.outputs.service-url }}
+          id_token_include_email: true
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Contrato de la API antes de publicar
+        env:
+          ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
+          SERVICE_URL: ${{ steps.prev.outputs.service-url }}
+        run: bash .github/scripts/cd/smoke-backend.sh "$SERVICE_URL"
+      # Publica y verifica a través de Firebase (verify-hosting.sh). hosting-version solo existe si se publicó.
+      - id: publish
+        env:
+          DIST_DIR: ${{ runner.temp }}/hosting
+          PREV_HOSTING_VERSION: ${{ steps.prev.outputs.version }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: bash .github/scripts/cd/deploy-hosting.sh
+      # La verificación por Firebase falló con el sitio ya publicado: no hay reversión automática.
+      - name: Recuperación de Hosting si falla después de publicar
+        if: failure() && steps.publish.outputs.hosting-version != ''
+        env:
+          PREV_HOSTING_VERSION: ${{ steps.prev.outputs.version }}
+          NEW_HOSTING_VERSION: ${{ steps.publish.outputs.hosting-version }}
+        run: |
+          {
+            echo "- **Hosting publicado y no verificado:** \`${NEW_HOSTING_VERSION##*/}\` está en vivo."
+            echo "- **Recuperación:** consola de Firebase → Hosting → \`cclf-produccion\` → historial de versiones → revertir a \`${PREV_HOSTING_VERSION##*/}\` (si es \`ninguna\`, no hay versión anterior). Ver infra/terraform/environments/prod/README.md, \"Rollback\"."
+          } >> "$GITHUB_STEP_SUMMARY"

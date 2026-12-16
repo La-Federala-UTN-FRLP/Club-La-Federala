@@ -6,8 +6,10 @@
 #   - /health → 200 {"status":"ok"} con X-Request-Id (UUID) y Cache-Control no-store;
 #   - ruta protegida sin sesión → 401 {code: UNAUTHORIZED} sin caché;
 #   - escritura sin la cabecera CSRF → 403 CSRF_REJECTED; con ella y el origen del frontend → aceptada.
-#     Lo segundo confirma que FRONTEND_URL del servicio es el sitio publicado.
-# Nada de esto prueba la conexión a PostgreSQL ni un login real.
+#     Lo segundo confirma que FRONTEND_URL del servicio es el sitio publicado;
+#   - ruta protegida con una sesión inexistente de formato válido → 401 UNAUTHORIZED. Esa sesión se
+#     busca en PostgreSQL: un 500 o cualquier otro resultado indica que la base no responde (#416).
+# No prueba un login real ni escribe en la base.
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 require_env ID_TOKEN HOSTING_URL
@@ -27,4 +29,6 @@ log "/health OK (X-Request-Id $(api_header x-request-id))"
 
 check_session_contract "$base" "$HOSTING_URL" "${iam[@]}"
 log "contrato de sesión: 401 sin sesión, 403 sin cabecera CSRF, logout aceptado desde $HOSTING_URL"
-summary "- Smoke \`$base\`: /health 200 con X-Request-Id; /api/lotes sin sesión 401; CSRF activo y origen \`$HOSTING_URL\` autorizado"
+check_database_reachable "$base" "${iam[@]}"
+log "PostgreSQL: una sesión inexistente se consultó y se rechazó con 401"
+summary "- Smoke \`$base\`: /health 200 con X-Request-Id; /api/lotes sin sesión 401; CSRF activo y origen \`$HOSTING_URL\` autorizado; PostgreSQL consultado (sesión inexistente → 401)"

@@ -1,0 +1,4 @@
+# Estos archivos se empaquetan con git archive y se ejecutan en Linux: siempre LF,
+# aunque la copia de trabajo tenga core.autocrlf=true.
+*.sh  text eol=lf
+*.sql text eol=lf
