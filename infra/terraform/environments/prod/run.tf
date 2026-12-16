@@ -109,8 +109,8 @@ resource "google_cloud_run_v2_service" "api" {
   location = var.region
   ingress  = "INGRESS_TRAFFIC_ALL"
 
-  # Igual que staging: Cloud Run no autentica la petición. JWT y RBAC los
-  # resuelve la aplicación. No se otorga roles/run.invoker a allUsers.
+  # Igual que staging: Cloud Run no autentica la petición. La sesión (cookie __session)
+  # y RBAC los resuelve la aplicación. No se otorga roles/run.invoker a allUsers.
   invoker_iam_disabled = true
 
   labels              = merge(local.labels, { component = "api" })
@@ -180,15 +180,6 @@ resource "google_cloud_run_v2_service" "api" {
         value_source {
           secret_key_ref {
             secret  = google_secret_manager_secret.app["database-url-app"].secret_id
-            version = "1"
-          }
-        }
-      }
-      env {
-        name = "JWT_SECRET"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.app["jwt-secret"].secret_id
             version = "1"
           }
         }

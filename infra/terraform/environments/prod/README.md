@@ -40,7 +40,7 @@ Los dos stacks tienen estados y bloqueos separados en el mismo bucket. Los prefi
 | `iam.tf` | Rol personalizado y su vínculo | `federalaUrlSigner` | 2 |
 | `database.tf` | Instancia y base de datos | `federala-prod-db`, `federala_production` | 2 |
 | `storage.tf` | Bucket y su vínculo IAM | `federala-prod-files-915515912600` | 2 |
-| `secrets.tf` | Contenedores y vínculos IAM | `database-url-app`, `database-url-migrate`, `jwt-secret` | 3 + 4 |
+| `secrets.tf` | Contenedores y vínculos IAM | `database-url-app`, `database-url-migrate`, `jwt-secret` | 3 + 3 (`jwt-secret` sin vínculos) |
 | `registry.tf` | Repositorio y su vínculo IAM | `federala-backend` | 2 |
 | `wif.tf` | Pool, provider y vínculo | `github-actions`, `federala-production` | 3 |
 | `run.tf` | `serviceAccountUser` del deployer y `serviceAccountTokenCreator` del agente de Scheduler | Cuentas web, migrate, expirations y scheduler | 4, en el próximo `apply` |
@@ -133,11 +133,12 @@ La inicialización de roles terminó correctamente: `federala_app` y `federala_m
 |---|---|---|---|
 | `database-url-app` | URL de `federala_app`, con `sslmode=require` y `connection_limit=5` | `DATABASE_URL` | `federala-prod-web`, `federala-prod-expirations` |
 | `database-url-migrate` | URL de `federala_migrate`, con `sslmode=require` | `DATABASE_URL` **y** `DIRECT_URL` | `federala-prod-migrate` |
-| `jwt-secret` | Clave HS256 de 32 caracteres o más | `JWT_SECRET` | `federala-prod-web` |
+| `jwt-secret` | Clave HS256 de la autenticación anterior | Ninguna | Nadie (sin consumidores) |
 
 - Replicación `user_managed` en `southamerica-east1`. No puede cambiarse después de crear el secreto.
 - `deletion_protection = true`: Terraform rechaza borrarlos.
 - **Versión 1 ya cargada** en `database-url-app`, `database-url-migrate` y `jwt-secret`. Cloud Run fija esa versión, no `latest`.
+- **`jwt-secret` queda temporalmente sin consumidores.** El backend actual autentica con sesiones opacas en PostgreSQL (cookie `__session`) y no lee `JWT_SECRET`. Se quitaron la variable de la API y el acceso de `federala-prod-web`; el contenedor y su versión 1 se conservan. Su baja (deshabilitar la versión y después quitar el contenedor de `locals.tf`, que tiene `deletion_protection`) queda para cuando no se considere volver a la autenticación anterior. El próximo `apply` con la API creada quita el vínculo IAM y la variable; antes de crearla, solo el vínculo.
 - **`DIRECT_URL`:** el Job de migraciones toma `DATABASE_URL` y `DIRECT_URL` de `database-url-migrate:1`. Cloud Run admite el mismo secreto en las dos variables. No hay un cuarto secreto.
 - El deployer **no** tiene acceso a los secretos: Cloud Run los resuelve con la identidad de cada servicio o Job.
 
@@ -180,7 +181,7 @@ Diferencia con staging: allí solo `publish` declara el environment. En producci
 |---|---|---|---|
 | `federala-prod-web` | Bucket `federala-prod-files-915515912600` | `roles/storage.objectUser` | Subir, leer y borrar documentos |
 | `federala-prod-web` | Cuenta `federala-prod-web` (sí misma) | `federalaUrlSigner` (solo `signBlob`) | Firmar URLs V4 sin clave |
-| `federala-prod-web` | `database-url-app`, `jwt-secret` | `roles/secretmanager.secretAccessor` | `DATABASE_URL` y `JWT_SECRET` de la API |
+| `federala-prod-web` | `database-url-app` | `roles/secretmanager.secretAccessor` | `DATABASE_URL` de la API |
 | `federala-prod-expirations` | `database-url-app` | `roles/secretmanager.secretAccessor` | `DATABASE_URL` del Job de vencimientos |
 | `federala-prod-migrate` | `database-url-migrate` | `roles/secretmanager.secretAccessor` | `DATABASE_URL` y `DIRECT_URL` de las migraciones |
 | `federala-prod-deployer` | Repositorio `federala-backend` | `roles/artifactregistry.writer` | Publicar `api` y `migrate`, listar tags |
@@ -201,7 +202,7 @@ Los tres digests viven en `locals.tf` (`migrate_image`, `api_image`, `frontend_o
 | Recurso | Cuando se crea | Configuración |
 |---|---|---|
 | `federala-prod-migrate` | `migrate_image` es un digest `migrate@sha256` | 1 vCPU, 1 GiB, 1 tarea, 0 reintentos, 900 s, Direct VPC egress `private-ranges-only`, identidad `federala-prod-migrate`. Sin comando: usa el CMD de la imagen (`prisma migrate deploy`). `DATABASE_URL` y `DIRECT_URL` desde `database-url-migrate:1` |
-| `federala-prod-api` | `api_image` es un digest `api@sha256` y `frontend_origin` es un origen `https` sin ruta | Gen2, 1 vCPU, 1 GiB, mínimo 0, máximo 2, concurrencia 10, timeout 60 s, startup CPU boost, CPU solo durante el request, identidad `federala-prod-web`, mismo egress. Ingress público. Invoker IAM deshabilitado, como staging: la aplicación autentica con JWT. `DATABASE_URL` desde `database-url-app:1`, `JWT_SECRET` desde `jwt-secret:1`, `STORAGE_PROVIDER=gcs`, `GCS_BUCKET` del bucket de documentos, `NODE_ENV=production`, `GOOGLE_CLOUD_PROJECT` |
+| `federala-prod-api` | `api_image` es un digest `api@sha256` y `frontend_origin` es un origen `https` sin ruta | Gen2, 1 vCPU, 1 GiB, mínimo 0, máximo 2, concurrencia 10, timeout 60 s, startup CPU boost, CPU solo durante el request, identidad `federala-prod-web`, mismo egress. Ingress público. Invoker IAM deshabilitado, como staging: la aplicación autentica con la sesión (`__session`) guardada en PostgreSQL. `DATABASE_URL` desde `database-url-app:1`, `STORAGE_PROVIDER=gcs`, `GCS_BUCKET` del bucket de documentos, `NODE_ENV=production`, `GOOGLE_CLOUD_PROJECT` |
 | `federala-prod-expirations` | Junto con la API | 1 vCPU, 512 MiB, 1 tarea, 0 reintentos, 600 s, mismo egress, identidad `federala-prod-expirations`, la misma imagen `api`, comando `node dist/jobs/runExpirations.js`, `DATABASE_URL` desde `database-url-app:1` |
 | `federala-prod-expirations-daily` | Junto con la API | `0 9 * * *`, `America/Argentina/Buenos_Aires`, **pausado**. `retry_count = 0`. Activarlo es cambiar `paused` a `false` en `run.tf` y aplicar |
 
@@ -225,7 +226,15 @@ Tres operaciones manuales (`workflow_dispatch` desde `main`). Cada job que se au
 |---|---|---|
 | `publish` | — | Corre backend-ci, docker-ci y Trivy sobre el SHA de `main`, y publica `api` y `migrate` con tag = SHA completo (`<sha>-<run_id>` si el tag ya existe, porque los tags son inmutables). El resumen de la ejecución informa los digests |
 | `migrate` | `image` = `…/federala-backend/migrate@sha256:…` | Actualiza solo la imagen de `federala-prod-migrate`, lo ejecuta y falla si la ejecución no termina bien |
-| `deploy` | `image` = `…/federala-backend/api@sha256:…` y `migrations_verified` marcado | Comprueba la correspondencia con las migraciones. Despliega una revisión sin tráfico, comprueba `/health`, la promueve al 100 %, vuelve a comprobar `/health` y actualiza la imagen de `federala-prod-expirations`. El resumen informa la revisión anterior, para el rollback |
+| `deploy` | `image` = `…/federala-backend/api@sha256:…` y `migrations_verified` marcado | Comprueba la correspondencia con las migraciones. Despliega una revisión sin tráfico, ejecuta el smoke, la promueve al 100 %, vuelve a ejecutar el smoke y actualiza la imagen de `federala-prod-expirations`. El resumen informa la revisión anterior, para el rollback |
+
+**Smoke (`smoke-backend.sh`, compartido con staging).** Sin credenciales de la aplicación:
+
+- `/health` 200 con `X-Request-Id` y `no-store`;
+- contrato de sesión: `/api/lotes` sin cookie → 401; escritura sin cabecera CSRF → 403; logout con `Origin` del sitio → 204 (confirma `FRONTEND_URL`);
+- **PostgreSQL (#416):** `/api/lotes` con una cookie `__session` aleatoria de formato válido (32 bytes en base64url, 43 caracteres). `authenticate` la busca en la tabla `Sesion` (`validarSesion`, `findUnique`); como no existe, se exige 401 `UNAUTHORIZED`. Si la base no responde, el error va al handler (500) y el smoke falla, igual que ante un corte de conexión. Es una lectura: no crea registros y la credencial no se imprime.
+
+No prueba un login real.
 
 El workflow rechaza un digest de otro repositorio o del tipo de imagen equivocado. El orden es `publish` → `migrate` (con el digest `migrate`) → `verify-post` → `deploy` (con el digest `api` del mismo commit).
 
@@ -241,8 +250,8 @@ Si no se cumplen, falla antes de tocar el servicio (`.github/scripts/cd/check-re
 
 | Falla | Estado | Qué hacer |
 |---|---|---|
-| Antes de promover (correspondencia, candidata o health de la candidata) | El tráfico sigue al 100 % en la revisión anterior. La candidata queda sin tráfico | Revisar el error y volver a ejecutar `deploy` |
-| Health después de promover | El workflow devuelve automáticamente el tráfico a la revisión anterior. El Job de vencimientos no se tocó | Revisar los logs de la revisión nueva antes de reintentar |
+| Antes de promover (correspondencia, candidata o smoke de la candidata) | El tráfico sigue al 100 % en la revisión anterior. La candidata queda sin tráfico | Revisar el error y volver a ejecutar `deploy` |
+| Smoke después de promover | El workflow devuelve automáticamente el tráfico a la revisión anterior. El Job de vencimientos no se tocó | Revisar los logs de la revisión nueva antes de reintentar |
 | Actualización del Job de vencimientos | La API nueva sirve el 100 %. El Job conserva la imagen anterior | Volver a ejecutar `deploy` con el mismo digest, o desde Cloud Shell: `gcloud run jobs update federala-prod-expirations --region=southamerica-east1 --image=<digest api>` |
 | Rollback manual de la API | — | `gcloud run services update-traffic federala-prod-api --region=southamerica-east1 --to-revisions=<revisión anterior del resumen>=100` |
 
@@ -302,7 +311,7 @@ No recibe inputs además de `operation`.
 |---|---|---|
 | `frontend-ci` | Ninguna | El mismo workflow que corre en los PR |
 | `build-hosting` | Ninguna | `.github/scripts/cd/build-hosting.sh`: `npm ci` y `npm run build:hosting` con los mocks en `false`. Rechaza un bundle que contenga `run.app` o `localhost:3000` y genera `SHA256SUMS`. Es el mismo procedimiento que el `build-web` de staging. Artefacto con retención de 1 día |
-| `hosting` | `environment: production`, WIF | 1. Verifica `SHA256SUMS` del artefacto. 2. Comprueba que `federala-prod-api` exista: sin ella el rewrite no tendría destino y no se publica nada. 3. Lee la versión publicada (para el rollback). 4. `deploy-hosting.sh` con `FIREBASE_CONFIG=firebase.production.json`: vuelve a verificar los checksums y el rewrite, ejecuta `firebase deploy --only hosting --project cclf-produccion --config firebase.production.json`, comprueba que haya una versión nueva y ejecuta `verify-hosting.sh` |
+| `hosting` | `environment: production`, WIF | 1. Verifica `SHA256SUMS` del artefacto. 2. Comprueba que `federala-prod-api` exista y obtiene su URL: sin ella el rewrite no tendría destino y no se publica nada. 3. Lee la versión publicada (para el rollback). 4. **Antes de publicar**, `smoke-backend.sh` contra la URL `run.app` de la API, con `Origin` = `https://cclf-produccion.web.app`: `/health`, contrato de sesión y PostgreSQL. Si falla, no se publica. 5. `deploy-hosting.sh` con `FIREBASE_CONFIG=firebase.production.json`: vuelve a verificar los checksums y el rewrite, ejecuta `firebase deploy --only hosting --project cclf-produccion --config firebase.production.json`, comprueba que haya una versión nueva y ejecuta `verify-hosting.sh` |
 
 `verify-hosting.sh` comprueba sobre `https://cclf-produccion.web.app`:
 
@@ -313,6 +322,8 @@ No recibe inputs además de `operation`.
 - que el logout con `Origin` y cabecera CSRF responda 204. Si falla, revisar `FRONTEND_URL` del servicio.
 
 No prueba un login real ni el paso de la cookie: eso se comprueba a mano después del despliegue.
+
+La comprobación previa valida la API; la posterior, el camino a través de Firebase (rewrite y cabeceras). Solo la segunda puede fallar con el sitio ya publicado: ver [Rollback](#rollback).
 
 - **Protecciones:** mantiene las del resto del workflow (guard de origen, concurrencia `production-cd` y environment). El guard rechaza una imagen en `hosting`.
 - **Staging:** `deploy-hosting.sh` y `verify-hosting.sh` son compartidos. Staging no define `FIREBASE_CONFIG` y usa `firebase.json`. Los tests de `cd-scripts.test.sh` cubren ese caso por defecto; la variante de producción no tiene test propio.
@@ -327,6 +338,11 @@ No prueba un login real ni el paso de la cookie: eso se comprueba a mano despué
 Hosting y la API se revierten por separado.
 
 - **Hosting:** el resumen del job informa la versión anterior. Se restaura desde la consola de Firebase (Hosting → historial de versiones → Revertir) o ejecutando `hosting` sobre un commit anterior de `main`. Cada versión de Hosting incluye su configuración, así que revertir restaura también sus rewrites.
+- **Si `verify-hosting.sh` falla después de publicar:** la versión nueva ya está en vivo y no hay reversión automática. El step "Recuperación de Hosting" deja en el resumen la versión publicada y la anterior. Pasos:
+  1. Revertir en la consola a la versión anterior del resumen (si es `ninguna`, no hay a cuál volver: corregir y publicar de nuevo).
+  2. Comprobar a mano `https://cclf-produccion.web.app/` y `/api/lotes` (401).
+  3. Revisar el error de `verify-hosting.sh`: un index o asset distinto apunta a la caché o a una publicación concurrente; un fallo de `/api` apunta al rewrite o a la API.
+  4. Corregir y volver a ejecutar `hosting`.
 - **API:** con `deploy` (reversión automática de tráfico si falla el smoke) o devolviendo el tráfico a la revisión anterior.
 - **Compatibilidad:** frontend y API comparten el contrato de sesión (`__session`, CSRF). Antes de revertir uno solo, comprobar que la versión que queda del otro sea compatible.
 - La primera publicación no tiene versión anterior (`ninguna`).
@@ -343,7 +359,7 @@ Hosting y la API se revierten por separado.
 
 - `federala-prod-api` debe existir antes de `hosting`.
 - El environment `production` de GitHub.
-- El backend de `main` ya no usa `JWT_SECRET` (sesiones por cookie). `run.tf` todavía lo inyecta desde `jwt-secret`. No impide arrancar, pero conviene revisarlo en una tarea de Terraform.
+- Primer administrador (#403): ver [Pendientes antes del Go-Live](#pendientes-antes-del-go-live).
 
 ## Cloud Monitoring (T11)
 
@@ -506,12 +522,16 @@ Cloud Run con mínimo 0 no reserva instancias. El Scheduler pausado no dispara e
 - Definir el origen del frontend productivo y agregar CORS al bucket.
 - Crear `production-cd.yml` y el environment `production` compatibles con la condición de WIF (T12).
 - Firebase Hosting (T12).
-- Activar el Scheduler (`paused = false`) solo cuando se autorice.
 - Política de retención de imágenes, compatible con el rollback y los tags inmutables.
 - Probar una restauración de backup y un PITR en una instancia temporal.
-- Procedimiento del primer administrador de la aplicación.
+- **Primer administrador (#403).** Sin él nadie puede iniciar sesión. El comando productivo todavía no existe en el backend; es un bloqueante del Go-Live.
 - Aceptación formal del riesgo de `db-g1-small` sin SLA.
-- `LOGIN_CLIENT_IP_MODE` queda en el default del código (`legacy`), el mismo de staging. La limitación conocida de la cuota de login por instancia sigue abierta.
+- **IA.** Desactivar el resumen generativo requiere un flag explícito en el backend, que hoy no existe. Mientras tanto queda inutilizable por falta de configuración (`502 AI_UNAVAILABLE`); ver la nota de IA del CD.
+- **Rate limiting del login.** `LOGIN_CLIENT_IP_MODE` queda en `legacy`, el default del código y el de staging. Limitaciones actuales:
+  - el límite por origen no actúa en Cloud Run: detrás de Firebase Hosting no hay una IP de cliente validada;
+  - siguen activos el límite por cuenta (10 fallos en 15 minutos) y el general (60 fallos por minuto);
+  - los contadores están en la memoria de cada instancia: se pierden al reiniciar y no se suman entre instancias ni revisiones.
+- **Scheduler.** Sigue pausado; activarlo (`paused = false`) requiere autorización. Mientras lo esté, no vencen reservas, promociones ni prioridades, y no se limpian las sesiones viejas (la validez de las sesiones no depende de esa limpieza).
 
 ## Riesgos y limitaciones
 

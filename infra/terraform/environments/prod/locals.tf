@@ -27,10 +27,12 @@ locals {
 
   # Secretos de la aplicación y las identidades que pueden leerlos. Solo se
   # crean los contenedores: los valores se cargan fuera de Terraform.
+  # jwt-secret queda sin consumidores: el backend usa sesiones en PostgreSQL y ya no lee
+  # JWT_SECRET. Se conserva el contenedor (y su versión) hasta decidir su baja.
   secret_accessors = {
     "database-url-app"     = ["federala-prod-web", "federala-prod-expirations"]
     "database-url-migrate" = ["federala-prod-migrate"]
-    "jwt-secret"           = ["federala-prod-web"]
+    "jwt-secret"           = []
   }
 
   # Un vínculo IAM por par secreto/identidad, con clave estable "secreto/cuenta".

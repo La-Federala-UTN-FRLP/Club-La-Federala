@@ -74,8 +74,14 @@ case "$url" in
   */health) [ "${FAKE_HEALTH_CODE:-200}" = 200 ] && echo '{"status":"ok"}' > "$out" || echo '{}' > "$out"
             { echo "HTTP/2 ${FAKE_HEALTH_CODE:-200}"; [ "${FAKE_NO_REQID:-0}" = 1 ] || echo "x-request-id: $uuid"; echo "cache-control: no-store"; } > "$hdr"
             printf '%s' "${FAKE_HEALTH_CODE:-200}" ;;
-  */api/lotes) echo '{"success":false,"code":"UNAUTHORIZED","message":"No hay una sesión válida. Iniciá sesión nuevamente."}' > "$out"
-               printf 'HTTP/2 %s\r\nx-request-id: %s\r\ncache-control: %s\r\n' "${FAKE_PROTECTED_CODE:-401}" "$uuid" "${FAKE_API_CACHE:-no-store}" > "$hdr"; printf '%s' "${FAKE_PROTECTED_CODE:-401}" ;;
+  */api/lotes) code=${FAKE_PROTECTED_CODE:-401}; body='{"success":false,"code":"UNAUTHORIZED","message":"No hay una sesión válida. Iniciá sesión nuevamente."}'
+               # Con cookie __session, el backend consulta PostgreSQL: FAKE_DB_CODE simula la base caída (500) o un corte (000).
+               if cookie=$(sed -n 's/^Cookie: __session=//p' <<<"$sent") && [ -n "$cookie" ]; then
+                 printf '%s' "$cookie" > "$FAKE_STATE/session-cookie"
+                 code=${FAKE_DB_CODE:-$code}; [ "$code" = 401 ] || body='{"success":false,"code":"INTERNAL_ERROR"}'
+               fi
+               echo "$body" > "$out"
+               printf 'HTTP/2 %s\r\nx-request-id: %s\r\ncache-control: %s\r\n' "$code" "$uuid" "${FAKE_API_CACHE:-no-store}" > "$hdr"; printf '%s' "$code" ;;
   */api/auth/logout)
     # Como csrfProtection: cabecera propia y Origin igual a FRONTEND_URL.
     if [ "${FAKE_NO_CSRF:-0}" = 1 ] || { grep -qx 'X-CSRF-Protection: 1' <<<"$sent" && grep -qxF "Origin: ${FAKE_FRONTEND_URL:-https://site.web.app}" <<<"$sent"; }; then : > "$out"; printf 204
@@ -102,7 +108,7 @@ API_REF="$AR_REPO/api@sha256:$D64"; MIG_REF="$AR_REPO/migrate@sha256:$D64"
 reset_state() {
   export FAKE_STATE="$WORK/state-$RANDOM$RANDOM"; mkdir -p "$FAKE_STATE"; : > "$FAKE_STATE/calls"
   export GITHUB_STEP_SUMMARY="$FAKE_STATE/summary" GITHUB_OUTPUT="$FAKE_STATE/output"
-  unset FAKE_ACCOUNT FAKE_SPLIT FAKE_DEPLOY_SHIFTS_TRAFFIC FAKE_REV_READY FAKE_REV_SA FAKE_UPDATE_SA FAKE_EXEC_OK FAKE_EXEC_FAILED FAKE_EXEC_RC FAKE_EXISTING_TAGS FAKE_HEALTH_CODE FAKE_NO_REQID FAKE_PROTECTED_CODE FAKE_API_CACHE FAKE_NO_CSRF FAKE_FRONTEND_URL FAKE_NPX_RC FAKE_HOSTING_UNCHANGED FAKE_TAGS_JSON FAKE_TAG_STUCK
+  unset FAKE_ACCOUNT FAKE_SPLIT FAKE_DEPLOY_SHIFTS_TRAFFIC FAKE_REV_READY FAKE_REV_SA FAKE_UPDATE_SA FAKE_EXEC_OK FAKE_EXEC_FAILED FAKE_EXEC_RC FAKE_EXISTING_TAGS FAKE_HEALTH_CODE FAKE_NO_REQID FAKE_PROTECTED_CODE FAKE_API_CACHE FAKE_NO_CSRF FAKE_FRONTEND_URL FAKE_DB_CODE FAKE_NPX_RC FAKE_HOSTING_UNCHANGED FAKE_TAGS_JSON FAKE_TAG_STUCK
   echo '{"metadata":{"annotations":{"run.googleapis.com/urls":"[\"https://svc-123456.r.run.app\",\"https://svc-abc123-rj.a.run.app\"]"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"latestCreatedRevisionName":"svc-old","latestReadyRevisionName":"svc-old","traffic":[{"revisionName":"svc-old","percent":100}],"url":"https://svc-abc123-rj.a.run.app"},"spec":{"template":{"spec":{"serviceAccountName":"web@p.iam","containers":[{"image":"old"}]}}}}' > "$FAKE_STATE/service.json"
   for j in mj ej; do
     cmd='[]'; args='[]'; [ "$j" = ej ] && cmd='["node"]' && args='["dist/jobs/runExpirations.js"]'
@@ -184,7 +190,13 @@ reset_state; export FAKE_REV_SA=otra@p.iam
 check "api: cambio de service account detectado" '!0:cambió de service account' env API_IMAGE="$API_REF" PREV_REVISION=svc-old WEB_SA=web@p.iam bash "$CD/deploy-api-candidate.sh"
 
 reset_state; U=https://candidate---svc-abc123-rj.a.run.app
-check "smoke: 200 + X-Request-Id + 401 protegido + CSRF" 0 env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
+check "smoke: 200 + X-Request-Id + 401 protegido + CSRF + PostgreSQL" 0 env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
+assert "smoke: sesión de prueba con formato base64url de 43 caracteres" grep -qxE '[A-Za-z0-9_-]{43}' "$FAKE_STATE/session-cookie"
+assert "smoke: la sesión de prueba no aparece en la salida" not_grep "$(cat "$FAKE_STATE/session-cookie")" "$FAKE_STATE/out"
+reset_state; export FAKE_DB_CODE=500
+check "smoke: PostgreSQL caído (500) falla" '!0:se esperaba 401 UNAUTHORIZED' env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
+reset_state; export FAKE_DB_CODE=000
+check "smoke: corte de conexión en la consulta de sesión falla" '!0:respondió 000' env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
 reset_state; export FAKE_HEALTH_CODE=503
 check "smoke: /health 503 falla" '!0:/health respondió 503' env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
 reset_state; export FAKE_NO_REQID=1

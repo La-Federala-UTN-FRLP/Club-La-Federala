@@ -394,17 +394,49 @@ jobs:
       - id: prev
         run: |
           set -euo pipefail
-          gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format 'value(metadata.name)' >/dev/null \
-            || { echo "::error::no existe $SERVICE en $REGION: el rewrite /api no tendría destino"; exit 1; }
+          url=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format 'value(status.url)') \
+            && [ -n "$url" ] || { echo "::error::no existe $SERVICE en $REGION: el rewrite /api no tendría destino"; exit 1; }
+          echo "service-url=$url" >> "$GITHUB_OUTPUT"
           token=$(gcloud auth print-access-token)
           prev=$(curl -fsS -H "Authorization: Bearer $token" -H "x-goog-user-project: $PROJECT_ID" \
             "https://firebasehosting.googleapis.com/v1beta1/sites/$HOSTING_SITE/channels/live/releases?pageSize=1" \
             | jq -r '.releases[0].version.name // "ninguna"')
           echo "version=$prev" >> "$GITHUB_OUTPUT"
           echo "- Hosting anterior (rollback): \`${prev##*/}\`" >> "$GITHUB_STEP_SUMMARY"
-      - env:
+      # Antes de publicar, el mismo smoke del deploy contra la URL run.app de la API, con Origin = sitio de
+      # Hosting: /health, contrato de sesión (401, CSRF, FRONTEND_URL) y PostgreSQL. Si falla, no se publica.
+      - id: idtoken
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER_SA }}
+          token_format: id_token
+          id_token_audience: ${{ steps.prev.outputs.service-url }}
+          id_token_include_email: true
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Contrato de la API antes de publicar
+        env:
+          ID_TOKEN: ${{ steps.idtoken.outputs.id_token }}
+          SERVICE_URL: ${{ steps.prev.outputs.service-url }}
+        run: bash .github/scripts/cd/smoke-backend.sh "$SERVICE_URL"
+      # Publica y verifica a través de Firebase (verify-hosting.sh). hosting-version solo existe si se publicó.
+      - id: publish
+        env:
           DIST_DIR: ${{ runner.temp }}/hosting
           PREV_HOSTING_VERSION: ${{ steps.prev.outputs.version }}
           COMMIT_SHA: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
         run: bash .github/scripts/cd/deploy-hosting.sh
+      # La verificación por Firebase falló con el sitio ya publicado: no hay reversión automática.
+      - name: Recuperación de Hosting si falla después de publicar
+        if: failure() && steps.publish.outputs.hosting-version != ''
+        env:
+          PREV_HOSTING_VERSION: ${{ steps.prev.outputs.version }}
+          NEW_HOSTING_VERSION: ${{ steps.publish.outputs.hosting-version }}
+        run: |
+          {
+            echo "- **Hosting publicado y no verificado:** \`${NEW_HOSTING_VERSION##*/}\` está en vivo."
+            echo "- **Recuperación:** consola de Firebase → Hosting → \`cclf-produccion\` → historial de versiones → revertir a \`${PREV_HOSTING_VERSION##*/}\` (si es \`ninguna\`, no hay versión anterior). Ver infra/terraform/environments/prod/README.md, \"Rollback\"."
+          } >> "$GITHUB_STEP_SUMMARY"
