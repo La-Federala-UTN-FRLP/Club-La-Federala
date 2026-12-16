@@ -1,7 +1,7 @@
 import request from 'supertest';
 import app, { apiRouters } from '../../../src/app';
-import { authenticate } from '../../../src/middlewares/auth.middleware';
-import { useTestWebEnv } from '../../support/http';
+import { authenticate, authenticateSinActividad } from '../../../src/middlewares/auth.middleware';
+import { CSRF, useTestWebEnv } from '../../support/http';
 
 useTestWebEnv();
 
@@ -14,22 +14,28 @@ const routes = apiRouters.flatMap(([prefix, router]) =>
         })),
     ),
 );
-const protectedRoutes = routes.filter(({ path }) => path !== '/api/auth/login');
+const PUBLICAS = ['post /api/auth/login', 'post /api/auth/logout'];
+const IDENTIDAD = 'get /api/auth/me';
+const nombre = ({ method, path }: { method: string; path: string }) => `${method} ${path}`;
+const protectedRoutes = routes.filter((ruta) => !PUBLICAS.includes(nombre(ruta)));
 
 describe('mounted API authentication boundaries', () => {
-    test('inventory covers all 86 API operations and only login is public', () => {
-        expect(routes).toHaveLength(86);
-        expect(routes.filter(({ handlers }) => !handlers.includes(authenticate)).map(({ method, path }) => `${method} ${path}`))
-            .toEqual(['post /api/auth/login']);
+    test('inventory covers all 89 API operations; only login and logout are public', () => {
+        expect(routes).toHaveLength(89);
+        expect(routes.filter(({ handlers }) => !handlers.includes(authenticate)).map(nombre).sort())
+            .toEqual([IDENTIDAD, ...PUBLICAS].sort());
     });
-    test.each(protectedRoutes)('$method $path authenticates before authorization, input and controller', ({ handlers }) => {
+    test('GET /auth/me authenticates any role without counting as activity', () => {
+        expect(routes.find((ruta) => nombre(ruta) === IDENTIDAD)?.handlers[0]).toBe(authenticateSinActividad);
+    });
+    test.each(protectedRoutes.filter((ruta) => nombre(ruta) !== IDENTIDAD))('$method $path authenticates before authorization, input and controller', ({ handlers }) => {
         expect(handlers[0]).toBe(authenticate);
         expect(handlers[1].allowedRoles?.length).toBeGreaterThan(0);
     });
 
     test.each(protectedRoutes)('$method $path rejects anonymous requests', async ({ method, path }) => {
         const url = path.replace(/:[A-Za-z0-9_]+/g, '1');
-        const res = await (request(app) as any)[method](url);
+        const res = await (request(app) as any)[method](url).set(CSRF);
         expect(res.status).toBe(401);
         expect(res.body.code).toBe('UNAUTHORIZED');
     });
@@ -48,7 +54,7 @@ describe('mounted API authentication boundaries', () => {
     test('allowed CORS preflight exposes no resource; disallowed origin gets no CORS grant', async () => {
         const allowed = await request(app).options('/api/files/1/url')
             .set('Origin', 'http://localhost:5173').set('Access-Control-Request-Method', 'POST')
-            .set('Access-Control-Request-Headers', 'Authorization');
+            .set('Access-Control-Request-Headers', 'X-CSRF-Protection');
         expect(allowed.status).toBe(204);
         expect(allowed.text).toBe('');
         expect(allowed.headers['access-control-allow-origin']).toBe('http://localhost:5173');

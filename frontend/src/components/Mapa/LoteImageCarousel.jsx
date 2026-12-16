@@ -2,6 +2,7 @@
 // Carrusel de imágenes para el SidePanel del mapa
 
 import { useState, useEffect } from "react";
+import ImagenDocumental from "../Cards/Documentos/ImagenDocumental";
 
 const FALLBACK_IMAGE = "/placeholder.svg?width=720&height=360&text=Sin+imagen+disponible";
 
@@ -57,6 +58,11 @@ export default function LoteImageCarousel({ images = [] }) {
   const hasMultiple = safeImages.length > 1;
   const currentImage = safeImages[currentIndex] || safeImages[0] || FALLBACK_IMAGE;
 
+  const imageProps = {
+    alt: `Imagen ${currentIndex + 1} de ${safeImages.length}`,
+    style: { width: "100%", height: "100%", objectFit: "cover", display: "block" },
+  };
+
   const goPrevious = () => {
     setCurrentIndex((prev) => (prev === 0 ? safeImages.length - 1 : prev - 1));
   };
@@ -78,19 +84,17 @@ export default function LoteImageCarousel({ images = [] }) {
         boxShadow: "0 1px 3px rgba(0,0,0,0.1)",
       }}
     >
-      <img
-        src={currentImage}
-        alt={`Imagen ${currentIndex + 1} de ${safeImages.length}`}
-        style={{
-          width: "100%",
-          height: "100%",
-          objectFit: "cover",
-          display: "block",
-        }}
-        onError={(e) => {
-          e.target.src = FALLBACK_IMAGE;
-        }}
-      />
+      {currentImage?.id ? (
+        <ImagenDocumental key={currentImage.id} fileId={currentImage.id} fallback={FALLBACK_IMAGE} {...imageProps} />
+      ) : (
+        <img
+          {...imageProps}
+          src={typeof currentImage === "string" ? currentImage : FALLBACK_IMAGE}
+          onError={({ currentTarget }) => {
+            if (currentTarget.getAttribute("src") !== FALLBACK_IMAGE) currentTarget.src = FALLBACK_IMAGE;
+          }}
+        />
+      )}
 
       {hasMultiple && (
         <>

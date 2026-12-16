@@ -22,6 +22,7 @@ jest.mock('../../../src/config/prisma', () => ({
         reserva: { findMany: jest.fn() },
         prioridad: { findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
         lote: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+        sesion: { deleteMany: jest.fn(async () => ({ count: 0 })) },
         $queryRaw: jest.fn(),
         $transaction: jest.fn(),
         $disconnect: jest.fn(async () => undefined),

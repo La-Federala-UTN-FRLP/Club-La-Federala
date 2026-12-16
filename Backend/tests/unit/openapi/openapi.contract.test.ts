@@ -11,8 +11,9 @@ import fs from 'fs';
 import path from 'path';
 import YAML from 'yaml';
 import app, { apiRouters } from '../../../src/app';
-import { authenticate } from '../../../src/middlewares/auth.middleware';
-import { updateLoteSchema } from '../../../src/validations/lote.validation';
+import { authenticate, authenticateSinActividad } from '../../../src/middlewares/auth.middleware';
+import { SESSION_COOKIE } from '../../../src/utils/sessionCookie';
+import { createLoteSchema, PARTIDA_MAX, queryLoteSchema, updateLoteSchema } from '../../../src/validations/lote.validation';
 
 const SPEC_PATH = path.resolve(__dirname, '../../../documents/documentacionApi.yaml');
 const spec = YAML.parse(fs.readFileSync(SPEC_PATH, 'utf8'));
@@ -30,7 +31,7 @@ function realRoutes(): RealRoute[] {
     const out: RealRoute[] = [];
     const add = (prefix: string, layer: any) => {
         const handlers = layer.route.stack;
-        const auth = handlers.some((h: any) => h.handle === authenticate);
+        const auth = handlers.some((h: any) => h.handle === authenticate || h.handle === authenticateSinActividad);
         const roles = handlers.map((h: any) => h.handle.allowedRoles).find(Boolean) ?? null;
         for (const m of Object.keys(layer.route.methods)) {
             out.push({ key: `${m.toUpperCase()} ${toOpenApiPath(prefix + layer.route.path)}`, auth, roles: roles ? [...roles] : null });
@@ -65,9 +66,9 @@ describe('OpenAPI — estructura', () => {
         expect(spec.servers.length).toBeGreaterThan(0);
     });
 
-    test('esquema de seguridad Bearer JWT (sin cookies)', () => {
+    test('esquema de seguridad: solo la cookie de sesión', () => {
         expect(spec.components.securitySchemes).toEqual({
-            bearerAuth: expect.objectContaining({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }),
+            sesion: expect.objectContaining({ type: 'apiKey', in: 'cookie', name: SESSION_COOKIE }),
         });
         expect(spec).not.toHaveProperty('security'); // la seguridad se declara por operación
     });
@@ -112,7 +113,7 @@ describe('OpenAPI — estructura', () => {
 
     test('sin placeholders ni contratos retirados', () => {
         const text = fs.readFileSync(SPEC_PATH, 'utf8');
-        for (const prohibido of [/\bTODO\b/, /\bTBD\b/, /same as above/i, /\/auth\/refresh/, /\/auth\/me\b/, /refresh[_ ]?token/i, /DeleteVentaResponse/, /registrar-boleto/, /registrar-escritura/]) {
+        for (const prohibido of [/\bTODO\b/, /\bTBD\b/, /same as above/i, /\/auth\/refresh/, /refresh[_ ]?token/i, /\bJWT\b/, /Bearer/, /DeleteVentaResponse/, /registrar-boleto/, /registrar-escritura/]) {
             expect(text).not.toMatch(prohibido);
         }
     });
@@ -129,16 +130,16 @@ describe('OpenAPI — inventario vs rutas reales', () => {
         expect(documented).toEqual(real);
     });
 
-    test('el freeze cubre 86 operaciones /api más GET /health', () => {
-        expect(REAL.filter((r) => r.key.includes(' /api/'))).toHaveLength(86);
+    test('el freeze cubre 89 operaciones /api más GET /health', () => {
+        expect(REAL.filter((r) => r.key.includes(' /api/'))).toHaveLength(89);
         expect(REAL.map((r) => r.key)).toContain('GET /health');
     });
 
     test('rutas retiradas no existen ni están documentadas', () => {
         for (const key of [
-            'DELETE /api/ventas/{id}', 'DELETE /api/reservas/{id}', 'DELETE /api/inmobiliarias/{id}',
+            'DELETE /api/ventas/{id}', 'DELETE /api/reservas/{id}', 'DELETE /api/inmobiliarias/{id}', 'DELETE /api/usuarios/{id}',
             'POST /api/ubicaciones', 'PUT /api/ubicaciones/{id}', 'DELETE /api/ubicaciones/{id}',
-            'POST /api/auth/refresh', 'GET /api/auth/me',
+            'POST /api/auth/refresh',
         ]) {
             expect(REAL.map((r) => r.key)).not.toContain(key);
             expect(opByKey.has(key)).toBe(false);
@@ -152,10 +153,10 @@ describe('OpenAPI — seguridad y roles por operación', () => {
         expect(op).toBeDefined();
 
         if (route.auth) {
-            expect(op.security).toEqual([{ bearerAuth: [] }]);
+            expect(op.security).toEqual([{ sesion: [] }]);
             expect(op.responses).toHaveProperty('401');
         } else {
-            // Pública: sin Bearer. (Puede documentar 401 propio, como el login con credenciales inválidas.)
+            // Pública: sin sesión. (Puede documentar 401 propio, como el login con credenciales inválidas.)
             expect(op.security).toEqual([]);
         }
 
@@ -168,8 +169,8 @@ describe('OpenAPI — seguridad y roles por operación', () => {
         }
     });
 
-    test('públicas: solo POST /api/auth/login y GET /health', () => {
-        expect(REAL.filter((r) => !r.auth).map((r) => r.key).sort()).toEqual(['GET /health', 'POST /api/auth/login']);
+    test('públicas: solo login, logout y GET /health', () => {
+        expect(REAL.filter((r) => !r.auth).map((r) => r.key).sort()).toEqual(['GET /health', 'POST /api/auth/login', 'POST /api/auth/logout']);
     });
 });
 
@@ -194,11 +195,45 @@ describe('OpenAPI — respuestas por tipo de operación', () => {
         expect(login.responses).toHaveProperty('401');
         expect(login.responses).toHaveProperty('429');
         expect(login.security).toEqual([]);
+        expect(login.responses['200'].headers).toHaveProperty('Set-Cookie');
+    });
+
+    test('toda operación que modifica datos documenta 403 (CSRF, además de los roles)', () => {
+        for (const { key, op } of OPS) {
+            if (!key.startsWith('GET ')) expect({ key, has403: '403' in op.responses }).toEqual({ key, has403: true });
+        }
     });
 
     test('el campo legacy `error` de auth está marcado deprecated', () => {
         const auth = spec.components.schemas.AuthErrorResponse.allOf[1].properties.error;
         expect(auth.deprecated).toBe(true);
+    });
+});
+
+describe('OpenAPI — partida del lote (#429)', () => {
+    const schemas = () => spec.components.schemas;
+    const ref = { $ref: '#/components/schemas/PartidaEntrada' };
+
+    test('opcional en crear y actualizar; nullable en la respuesta', () => {
+        expect(schemas().LoteCrear.properties.partida).toEqual(ref);
+        expect(schemas().LoteCrear.required).not.toContain('partida');
+        expect(schemas().LoteActualizar.properties.partida).toEqual(ref);
+        expect(schemas().Lote.properties.partida).toMatchObject({ type: 'string', nullable: true });
+    });
+
+    test('PartidaEntrada tiene el mismo largo y los mismos caracteres que la validación', () => {
+        const { maxLength, pattern, nullable, example } = schemas().PartidaEntrada;
+        expect({ maxLength, nullable }).toEqual({ maxLength: PARTIDA_MAX, nullable: true });
+        for (const valor of [example, '', '007/8-9', '12a', '1.2', '1 2']) {
+            expect({ valor, ok: new RegExp(pattern).test(valor) })
+                .toEqual({ valor, ok: updateLoteSchema.safeParse({ partida: valor }).success });
+        }
+        expect(createLoteSchema.shape).toHaveProperty('partida');
+    });
+
+    test('GET /lotes documenta cada filtro del schema de query, incluida la partida', () => {
+        const documentados = opByKey.get('GET /api/lotes').parameters.map((p: { name: string }) => p.name).sort();
+        expect(documentados).toEqual(Object.keys(queryLoteSchema.shape).sort());
     });
 });
 

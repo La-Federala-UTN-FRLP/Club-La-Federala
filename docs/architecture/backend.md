@@ -19,7 +19,7 @@ Que `ts-node-dev` aparezca en `docker-compose.yml` no contradice lo anterior: co
 
 ## Health
 
-`GET /health` es **liveness**: el proceso Node + Express responde HTTP. Devuelve `200` con `{"status":"ok"}` y `Cache-Control: no-store`. Es público (sin JWT). No consulta PostgreSQL, Prisma, Supabase ni otros servicios. No es readiness: una DB caída no hace “muerto” al proceso.
+`GET /health` es **liveness**: el proceso Node + Express responde HTTP. Devuelve `200` con `{"status":"ok"}` y `Cache-Control: no-store`. Es público (sin sesión). No consulta PostgreSQL, Prisma, Supabase ni otros servicios. No es readiness: una DB caída no hace “muerto” al proceso.
 
 ## Shutdown
 
@@ -27,7 +27,7 @@ Que `ts-node-dev` aparezca en `docker-compose.yml` no contradice lo anterior: co
 
 ## Job de expiración
 
-Proceso distinto al web. No sirve HTTP, no usa `PORT` y no importa Express. Contrato productivo: `npm run jobs:expirations:prod` → `node dist/jobs/runExpirations.js`. Ejecuta `expirePromotions`, `expireReservas` y `expirePrioridades` una vez, desconecta Prisma y termina con `exitCode` 0 (éxito) o 1 (fallo fatal, incluido error de disconnect). El scheduler concreto (quién dispara el proceso, y con qué cadencia) queda fuera de la aplicación; la cadencia observable actual era aproximadamente horaria (`0 * * * *`) y se preserva como expectativa de infra futura.
+Proceso distinto al web. No sirve HTTP, no usa `PORT` y no importa Express. Contrato productivo: `npm run jobs:expirations:prod` → `node dist/jobs/runExpirations.js`. Ejecuta `expirePromotions`, `expireReservas` y `expirePrioridades` una vez, borra las sesiones vencidas hace más de 30 días, desconecta Prisma y termina con `exitCode` 0 (éxito) o 1 (fallo fatal, incluido error de disconnect). El scheduler concreto (quién dispara el proceso, y con qué cadencia) queda fuera de la aplicación; la cadencia observable actual era aproximadamente horaria (`0 * * * *`) y se preserva como expectativa de infra futura.
 
 **Prioridades (D3).** `expirePrioridades` delega en `expirePrioridadesVencidas` (`prioridad.service.ts`), la misma operación que el endpoint manual `POST /api/prioridades/jobs/expire`: cada prioridad `ACTIVA` con `fechaFin` vencida pasa a `EXPIRADA` y el lote vuelve a su estado previo si sigue `CON_PRIORIDAD`.
 
@@ -41,72 +41,66 @@ Proceso distinto al web. No sirve HTTP, no usa `PORT` y no importa Express. Cont
 - `src/controllers`: adaptación HTTP y delegación.
 - `src/services`: reglas de negocio y acceso con Prisma.
 - `src/validations`: esquemas Zod para body, parámetros y query.
-- `src/middlewares`: JWT, roles, validación, rate limit de login, logs y errores.
+- `src/middlewares`: sesión, roles, protección CSRF, validación, límite de login por origen, logs y errores.
 - `src/domain`: reglas/tipos de estados.
-- `src/jobs`: expiración de promociones, reservas y prioridades.
+- `src/jobs`: expiración de promociones, reservas y prioridades, y limpieza de sesiones.
 - `prisma`: esquema, migraciones y seeds.
 
 ## Seguridad
 
 Las rutas privadas usan `authenticate` y `authorize`. Los roles son `ADMINISTRADOR`, `GESTOR`, `INMOBILIARIA` y `TECNICO`. Las validaciones ocurren antes del controlador y `handleError` centraliza errores (ver "Contrato de errores").
 
-Rutas públicas: solo `POST /api/auth/login` y `GET /health`. No existen `POST /api/auth/refresh` ni `GET /api/auth/me`.
+Rutas públicas: `POST /api/auth/login`, `POST /api/auth/logout` (cerrar una sesión inexistente no es un error) y `GET /health`.
 
-### Autenticación: JWT + identidad vigente desde la DB
+### Autenticación: sesión opaca + identidad vigente desde la DB
 
-El JWT es una **prueba de identidad firmada**; la **DB es la fuente vigente de autorización**. `authenticate` (`src/middlewares/auth.middleware.ts`):
+La cookie `__session` identifica una fila de `Sesion`; la **DB es la única fuente de autorización**. `authenticate` (`src/middlewares/auth.middleware.ts`):
 
-1. Lee `Authorization: Bearer <JWT>`. Sin header o sin el prefijo `Bearer ` → `401` (`Token no proporcionado`).
-2. Verifica firma y expiración con `JWT_SECRET`. Token expirado → `401` (`Token expirado`); firma inválida o token malformado → `401` (`Token inválido`).
-3. Obtiene el id de usuario del claim `sub` (o `id`, legacy): debe ser un entero positivo (number o string decimal canónico). Si no lo es → `401` (`Token inválido`).
-4. Relee la identidad con `findAuthIdentity` (`src/services/authIdentity.service.ts`): `id`, `email`, `role` y la inmobiliaria asociada (`User ← Inmobiliaria.userId`). Nunca lee la password.
-5. Usuario inexistente (por ejemplo, eliminado con un JWT todavía vigente) o usuario de una inmobiliaria dada de baja (`estadoOperativo = ELIMINADO`, D1) → `401` con el mismo mensaje que un token inválido. Un error de la DB no es un problema de credenciales: va al middleware de errores (`500` genérico).
-6. Arma `req.user` con el rol y el `inmobiliariaId` **de la DB**. Los claims `role`, `email` e `inmobiliariaId` del token no se usan para autorizar.
-7. `authorize(...roles)` compara contra `req.user.role`.
+1. Lee la cookie `__session`. `Authorization` se ignora: un JWT anterior no autentica.
+2. Busca la sesión por el SHA-256 de la credencial. Tiene que existir, no estar revocada, no haber llegado a su vencimiento absoluto (12 h) ni a 30 minutos de inactividad.
+3. En la misma consulta lee la cuenta: `id`, `email`, `role`, `estado` y la inmobiliaria asociada. Nunca lee la contraseña.
+4. Rechaza una cuenta que no está `ACTIVO`, o un usuario `INMOBILIARIA` sin inmobiliaria operativa.
+5. Renueva la actividad, como máximo una vez por minuto y solo si el request no es pasivo.
+6. Arma `req.user` con el rol y el `inmobiliariaId` de la DB, y `authorize(...roles)` compara contra ese rol.
 
-Consecuencias: un cambio de rol o de inmobiliaria rige desde el siguiente request autenticado, sin esperar a que venza el token, y un usuario eliminado deja de entrar. El costo es una lectura por PK en cada request autenticado. El modelo `User` no tiene un estado activo/inactivo: la única revocación es eliminar al usuario (o esperar el vencimiento del token, `JWT_EXPIRES_IN`, default `2h`).
+Todo rechazo responde el mismo `401`, sin indicar el motivo. Un error de la DB no es un problema de credenciales: va al middleware de errores (`500` genérico). El costo es una lectura por índice único en cada request autenticado, más una escritura por minuto y sesión activa.
 
-**Login timing.** Con un email inexistente, `POST /auth/login` igual ejecuta `bcrypt.compare` contra un hash dummy constante del mismo costo (`DUMMY_PASSWORD_HASH`, cost 10, en `auth.service.ts`). Elimina la diferencia trivial de trabajo criptográfico entre "usuario inexistente" y "password incorrecta"; ambos responden `401 Credenciales inválidas`. No pretende ser una garantía absoluta contra la enumeración de usuarios.
+Ciclo de vida de las sesiones, contrato para React, revocación, CSRF, Argon2id y transición: [identidad-y-acceso.md](identidad-y-acceso.md#implementado-en-d42a-backend).
 
 ### Inmobiliaria dada de baja (D1)
 
 Una inmobiliaria con `estadoOperativo = ELIMINADO` sigue persistida (historial y reactivación), pero:
 
-- Su usuario no puede loguearse: `401 Credenciales inválidas`, la misma respuesta que unas credenciales incorrectas, evaluada después de bcrypt. Un JWT emitido antes de la baja deja de servir en el siguiente request (`authenticate` → `401`).
+- Sus usuarios no pueden loguearse: `401 Credenciales inválidas`, la misma respuesta que unas credenciales incorrectas, evaluada después de verificar la contraseña. La baja cierra todas sus sesiones en la misma transacción.
 - No participa en operaciones nuevas: asociarla al crear o al cambiar `inmobiliariaId` (ventas, reservas, prioridades, personas) responde `409` (`assertInmobiliariaAsignable` / `assertInmobiliariaOperativa`, `src/utils/inmobiliaria.utils.ts`). Los registros históricos que ya la referencian no se tocan.
 - Los listados de inmobiliarias devuelven por defecto solo las `OPERATIVO`.
-- Al reactivarla, su usuario recupera el acceso.
+- La baja no cambia el estado de sus usuarios. Al reactivarla pueden volver a entrar los que están `ACTIVO`, con un login nuevo: las sesiones anteriores no se recuperan.
+- No se le pueden vincular usuarios (`409`).
 
 No hay `DELETE /api/inmobiliarias/:id`: la baja es lógica (`PATCH /api/inmobiliarias/:id/eliminar`) y reversible (`/reactivar`).
 
-### Modelo Bearer-only
+### Sesión en cookie y CSRF
 
 ```text
-login → token en localStorage (lf_token) → Authorization: Bearer → backend
+login → Set-Cookie __session (HttpOnly) → el navegador la envía sola → backend → PostgreSQL
 ```
 
-No hay cookies de autenticación, ni `Set-Cookie`, ni refresh cookie. El frontend no envía `credentials: "include"` y el CORS del backend no habilita credentials. El helper general (`frontend/src/lib/http/http.js`) y los fetch directos de multipart y signed URLs (`lib/api/archivos.js`) agregan el header `Authorization`.
+La credencial no pasa por JavaScript ni por el body. Como el navegador la adjunta solo, todo request que modifica estado debe traer un `Origin` autorizado y `X-CSRF-Protection: 1`; si no, responde `403 CSRF_REJECTED` (`src/middlewares/csrf.middleware.ts`). El control está montado sobre todo `/api`, antes del parser y de las rutas, así que cubre también login, logout y cualquier ruta futura.
 
-Como el navegador no adjunta credenciales de forma automática, el CSRF clásico basado en cookies no aplica a este modelo y no hay protección CSRF dedicada.
+El frontend tiene que compartir origen con la API: con el proxy de Vite en local y un rewrite de Firebase Hosting en la nube. Las transferencias directas desde almacenamiento usan la credencial de la URL firmada, sin cookie.
 
-No hay refresh de sesión ni endpoint de identidad (`/auth/me`): el login devuelve el token y los datos del usuario. Un `401` significa token ausente, vencido o inválido; el helper HTTP del frontend limpia la sesión y redirige a `/login` sin interpretar el texto del body. Al vencer el token (`JWT_EXPIRES_IN`) hay que volver a loguearse.
+### Límites del login
 
-### Rate limiting de login
+Hay tres límites de intentos y uno de capacidad, con los valores y limitaciones en [identidad-y-acceso.md](identidad-y-acceso.md#límites-del-login): por cuenta y general (`src/utils/loginLimits.ts`), por origen (`src/middlewares/loginRateLimit.middleware.ts`, `express-rate-limit` 8.7.3) y de operaciones Argon2id simultáneas (`src/services/password.service.ts`). Todos responden el mismo `429` `TOO_MANY_REQUESTS` con `Retry-After`.
 
-Solo `POST /api/auth/login` (`src/middlewares/loginRateLimit.middleware.ts`, `express-rate-limit` 8.7.3). Va antes de la validación del body, así que también cuentan los intentos con body inválido. No mira el JWT, `req.user` ni el email.
-
-- Ventana de 15 minutos y **10 intentos fallidos** por cliente; el siguiente (el 11.º) responde `429` con `{ success: false, code: 'TOO_MANY_REQUESTS', message }` sin llegar al login.
-- `skipSuccessfulRequests`: un login exitoso (status < 400) no consume cupo. Una vez bloqueado, la password correcta también recibe `429` hasta que vence la ventana.
-- Headers estándar `RateLimit`/`RateLimit-Policy` (`draft-8`); sin los legacy `X-RateLimit-*`.
-
-Identificación del cliente (sin cambiar el `trust proxy` global de Express):
+El límite por origen va antes de la validación del body, así que también cuenta los intentos con body inválido, y agrega los headers estándar `RateLimit`/`RateLimit-Policy` (`draft-8`). Identifica al cliente sin cambiar el `trust proxy` global de Express:
 
 - **Render (`RENDER=true`, exactamente ese valor):** header `CF-Connecting-IP`, que Cloudflare escribe en cada request y sobrescribe lo que mande el cliente. Solo se acepta si es exactamente una IP válida (`net.isIP` después de recortar espacios); una lista, una IP con puerto, un valor vacío o un header repetido van al fallback.
-- **Fallback (y fuera de Render):** `req.ip` → `socket.remoteAddress` → una key constante. En Render, `req.ip` es la IP del proxy: un bucket compartido, más restrictivo, pero nunca una key elegida por el cliente.
+- **Fallback (y fuera de Render):** `req.ip` → `socket.remoteAddress`. En Render, `req.ip` es la IP del proxy: un bucket compartido, más restrictivo, pero nunca una key elegida por el cliente.
+- **Cloud Run (`K_SERVICE` presente) con el modo por defecto:** el límite por origen **no se aplica**, porque la dirección del socket es la del proxy y todo el Club compartiría un contador. Siguen actuando los demás.
+- Sin una dirección verificable, tampoco se aplica.
 - `ipKeyGenerator` normaliza IPv4-mapped a IPv4 y agrupa IPv6 por `/56`.
 - **`X-Forwarded-For` no se usa como key**: Cloudflare agrega entradas en lugar de reemplazarlo, así que su lado izquierdo lo controla quien llama.
-
-Limitaciones: el store es en memoria (`MemoryStore`, por proceso) y se pierde al reiniciar. Alcanza con la única instancia actual; con varias instancias cada una contaría por separado (no hay protección distribuida) y habría que pasar a un store compartido. El contrato de client IP es específico de Render: al migrar a Cloud Run hay que revalidar la IP del cliente, el store compartido y `max-instances` antes de reutilizarlo (Cloud checkpoint, ver `docs/architecture/freeze-pre-cloud.md`).
 
 ### Matriz de permisos
 
@@ -116,8 +110,8 @@ La matriz completa por módulo (endpoint, roles que acepta el backend, qué mues
 
 | Superficie | Regla |
 |---|---|
-| `GET/POST/PUT /usuarios` | `ADMINISTRADOR` y `GESTOR`. Un `GESTOR` administra usuarios comunes, pero no puede crear un `ADMINISTRADOR`, promover a nadie (ni a sí mismo) a `ADMINISTRADOR`, ni modificar un usuario que ya es `ADMINISTRADOR` → `403` sin escrituras. Editar un usuario inexistente → `404`. |
-| `DELETE /usuarios/:id` | Solo `ADMINISTRADOR`. |
+| `GET /usuarios` y `/usuarios/:id` | `ADMINISTRADOR` y `GESTOR`, sin contraseña ni datos internos. |
+| `POST /usuarios`, `PUT /usuarios/:id`, `PATCH /usuarios/:id/desactivar` y `/reactivar` | `ADMINISTRADOR`, cualquier cuenta. `GESTOR`, solo cuentas `TECNICO` e `INMOBILIARIA` y sin asignar otro rol → `403` sin escrituras. No se puede perder el último administrador operativo (`409`). Editar un usuario inexistente → `404`. Ver [identidad-y-acceso.md](identidad-y-acceso.md). |
 | `PATCH /ventas/:id/eliminar` y `/reactivar` | Solo `ADMINISTRADOR` y `GESTOR`. `INMOBILIARIA` (incluso sobre ventas propias) y `TECNICO` → `403`. |
 | `PATCH /reservas/:id/eliminar` y `/reactivar` | El backend acepta a `INMOBILIARIA` sobre las reservas de su inmobiliaria; las de otra → `403` sin escrituras. Por decisión del equipo, el frontend no le ofrece estas acciones (ver [matriz-rbac.md](matriz-rbac.md), D2). |
 | `GET /lotes?deudor=…` | `TECNICO` no puede usar el filtro `deudor` (`400`, sin consultar la DB): el campo `deuda` se le oculta y el filtro permitiría inferirlo. La regla vive en `lote.service`, donde se arma el `where`. |
@@ -186,7 +180,7 @@ Filtros de query vigentes (todos implementados por su service):
 
 | Ruta | Filtros |
 |---|---|
-| `GET /lotes` | `estado`, `subestado`, `tipo`, `ocupacion`, `propietarioId`, `ubicacionId`, `deudor` |
+| `GET /lotes` | `estado`, `subestado`, `tipo`, `ocupacion`, `propietarioId`, `ubicacionId`, `deudor`, `partida` |
 | `GET /reservas` | `estado`, `estadoOperativo`, `loteId` |
 | `GET /ventas` | `estado`, `estadoOperativo`, `loteId` |
 | `GET /ventas/inmobiliaria/:id` | `estadoOperativo` |
@@ -262,10 +256,9 @@ Quedan solo los que representan una capacidad real del dominio (D2):
 | Endpoint | Guard |
 |---|---|
 | `DELETE /fracciones/:id` | `400` si la fracción tiene lotes. |
-| `DELETE /usuarios/:id` | Solo `ADMINISTRADOR`; es la única forma de revocar el acceso de un usuario. |
 | `DELETE /personas/:id` | Solo `ADMINISTRADOR`; `409` si la persona tiene lotes, alquileres, reservas o ventas, como comprador principal o como co-compradora, o si es titular de un grupo familiar con miembros. Corre en una transacción que bloquea la fila de la persona (`SELECT … FOR UPDATE`) antes de contar: una co-compra o un miembro agregados en paralelo se serializan con ese lock (el borrado los ve y responde `409`, o el alta falla por FK). Así la FK `CASCADE` de co-compras y la `SET NULL` de familia nunca se llevan una relación en silencio. |
 | `DELETE /personas/:id/grupo-familiar/miembros/:miembroId` | `ADMINISTRADOR` y `GESTOR`; mismo borrado transaccional y mismos guards que el anterior. |
-| `DELETE /files/:id/purge` | Solo `ADMINISTRADOR`. Borra el objeto y, si eso termina bien o el objeto ya no existe, borra la fila. Un error real de storage conserva la metadata y la purga se puede reintentar. Si storage responde y falla PostgreSQL, la fila queda para un reintento idempotente. |
+| `DELETE /files/:id/purge` | Solo `ADMINISTRADOR`. Exige `ELIMINADO`. Un archivo operativo devuelve `409`. Borra el objeto y, tras confirmación o ausencia inequívoca, borra la fila. R-12 queda pendiente de aceptación colectiva. |
 | `DELETE /lotes/:id` | Solo `ADMINISTRADOR`; solo lotes sin historia ni asociaciones. Con ventas, reservas (y sus ofertas), prioridades, promociones, alquileres o archivos, en cualquier estado → `409` `CONFLICT` sin borrar nada. El chequeo y el borrado corren en una transacción y el lote es lo único que se borra; si aparece una asociación entre ambos, la FK (`RESTRICT`) rechaza el DELETE y se responde el mismo `409`. Storage no se toca. La ubicación no bloquea (FK `SET NULL`): queda sin lote y puede reasignarse con `ubicacionId`. No hay baja lógica de lotes. |
 
 ### Grupo familiar (modelo plano)
@@ -300,12 +293,12 @@ Toda respuesta de error usa:
 - **Requests:** una línea al terminar la respuesta con método, path, status y duración. Sin query string (puede traer búsquedas con PII). En `NODE_ENV=test` no se loguea.
 - **Errores inesperados:** se loguean saneados (`safeErrorForLog`), nunca el objeto completo. De un error de Prisma se registran nombre, código, metadata estructural y stack, pero no el mensaje (puede traer la query y sus argumentos); de otros errores, el mensaje y el stack con credenciales y tokens redactados.
 - **Prisma:** en producción el cliente solo loguea `warn` (ni queries ni el log `error` propio, que imprime el mensaje crudo). En desarrollo loguea `error`, `warn` y `query`.
-- **Auth:** un JWT rechazado loguea solo el tipo de error, sin el token ni headers.
+- **Auth:** los inicios de sesión correctos y rechazados (con el motivo y el `userId`, si la cuenta existe) y los `429` del login. Nunca el email escrito, la contraseña, su hash, la credencial de sesión ni las cabeceras `Cookie` y `Set-Cookie`; si un error los incluyera, `safeErrorForLog` los redacta.
 - Limitación conocida: los path params siguen en el path logueado (por ejemplo `/api/personas/cuil/:cuil`) y pueden contener PII. Reemplazarlos por la plantilla de la ruta queda post-Cloud.
 
 ## Inventario de API y OpenAPI
 
-El contrato congelado son **78 operaciones `/api` + `GET /health` = 79 operaciones**, descriptas en `Backend/documents/documentacionApi.yaml` (OpenAPI 3.0.3, seguridad Bearer por operación y roles en `x-roles`). `tests/unit/openapi/openapi.contract.test.ts` compara la OpenAPI con las rutas montadas en runtime: cada ruta real debe estar documentada y viceversa, con la misma seguridad y los mismos roles que `authenticate`/`authorize`. Agregar, quitar o cambiar los roles de una ruta sin actualizar la OpenAPI rompe la suite.
+El contrato son **89 operaciones `/api` + `GET /health` = 90 operaciones**, descriptas en `Backend/documents/documentacionApi.yaml` (OpenAPI 3.0.3, seguridad por cookie de sesión en cada operación y roles en `x-roles`). `tests/unit/openapi/openapi.contract.test.ts` compara la OpenAPI con las rutas montadas en runtime: cada ruta real debe estar documentada y viceversa, con la misma seguridad y los mismos roles que `authenticate`/`authorize`. Agregar, quitar o cambiar los roles de una ruta sin actualizar la OpenAPI rompe la suite.
 
 ## Variables relevantes
 
@@ -313,42 +306,41 @@ La configuración se valida con Zod en `src/config/env.ts`. Contratos separados:
 
 ### WebEnv (proceso HTTP)
 
-Requeridas siempre: `NODE_ENV` (`development` | `test` | `production`), `DATABASE_URL`, `JWT_SECRET`. En `production`, también `FRONTEND_URL`.
+Requeridas siempre: `NODE_ENV` (`development` | `test` | `production`), `DATABASE_URL`. En `production`, también `FRONTEND_URL`.
 
 `STORAGE_PROVIDER` vale `supabase` o `gcs`. Ausente o vacío equivale a `supabase`, que es el modo de Render.
 
 - Proveedor `supabase`: `SUPABASE_URL` (URL válida) y `SUPABASE_SERVICE_KEY`. `SUPABASE_BUCKET` tiene default `lotes-files`.
 - Proveedor `gcs`: `GCS_BUCKET`, nombre de bucket sin `gs://` ni separadores de ruta. Las variables `SUPABASE_*` pueden omitirse.
 
-Defaults: `PORT=3000`, `JWT_EXPIRES_IN=2h`, `STORAGE_PROVIDER=supabase`, `SUPABASE_BUCKET=lotes-files` en el proveedor `supabase`.
+Defaults: `PORT=3000`, `SESSION_COOKIE_INSECURE_LOCAL=false`, `STORAGE_PROVIDER=supabase`, `SUPABASE_BUCKET=lotes-files` en el proveedor `supabase`.
 
 Reglas adicionales (el proceso no arranca si no se cumplen):
 
-- `JWT_SECRET`: en `production`, al menos 32 caracteres (HS256). En development/test no se exige largo mínimo.
-- `JWT_EXPIRES_IN`: duración positiva con unidad (`2h`, `30m`, `1d`). Un número sin unidad (`3600`) se rechaza: `jsonwebtoken` lo interpretaría como milisegundos.
-- `FRONTEND_URL`: requerido en `production`; un único origin.
+- `SESSION_COOKIE_INSECURE_LOCAL`: `true` o `false`. Con `true` la cookie de sesión se emite sin `Secure`, para desarrollo por HTTP; en `production` no se admite.
+- `FRONTEND_URL`: requerido en `production`; un único origin. Además de CORS, es el único `Origin` que acepta la protección CSRF.
 - `PORT`: entero entre 1 y 65535.
 
 La validación no abre un cliente. Files elige el adaptador según `STORAGE_PROVIDER` y crea el cliente recién en la primera operación de storage.
 
-Rotar `JWT_SECRET` invalida todos los JWT emitidos: cada usuario tiene que volver a loguearse.
-
 Carga local: `src/config/loadEnv.ts` lee `Backend/.env` sin sobrescribir variables ya inyectadas (shell, Docker, Cloud). Validación fail-fast en `src/config/bootstrapWeb.ts` antes de `listen`.
 
-Secretos: `DATABASE_URL`, `JWT_SECRET` y, con proveedor `supabase`, `SUPABASE_SERVICE_KEY`. `GCS_BUCKET` es configuración. No loguear valores.
+Secretos: `DATABASE_URL` y, con proveedor `supabase`, `SUPABASE_SERVICE_KEY`. `GCS_BUCKET` es configuración. No loguear valores.
 
 ### JobEnv (expiraciones)
 
-Solo `DATABASE_URL`. Validado al inicio de `runExpirationsCli`. Sin JWT, storage, `PORT` ni `FRONTEND_URL`.
+Solo `DATABASE_URL`. Validado al inicio de `runExpirationsCli`. Sin storage, `PORT` ni `FRONTEND_URL`.
 
 ### Almacenamiento de archivos
 
-Files habla con un adaptador de tres operaciones (`putObject`, `getSignedReadUrl`, `deleteObject`). `STORAGE_PROVIDER` lo elige al arrancar:
+Files habla con un adaptador con `putObject`, `getSignedReadUrl`, `deleteObject` y `hasObject`. `STORAGE_PROVIDER` lo elige al arrancar:
 
 - `supabase` (default, Render y local): `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` y bucket `lotes-files` si no se define `SUPABASE_BUCKET`. Upload sin sobrescritura (`upsert: false`) y URL firmada de lectura.
-- `gcs` (staging): `GCS_BUCKET`. El cliente usa Application Default Credentials, sin clave JSON y sin `GOOGLE_APPLICATION_CREDENTIALS`. Subida no resumible, `ifGenerationMatch: 0`, sin ACL pública. URL firmada V4 de lectura, 3600 segundos. El `delete` no usa `ignoreNotFound`: un objeto ausente (`No such object`) sigue la purga; un bucket ausente o un 404 ambiguo la frenan y conservan la fila.
+- `gcs` (staging): `GCS_BUCKET`. El cliente usa Application Default Credentials, sin clave JSON y sin `GOOGLE_APPLICATION_CREDENTIALS`. Subida no resumible, `ifGenerationMatch: 0`, sin ACL pública. URL firmada V4 de lectura con la política por tipo documental indicada abajo. El `delete` no usa `ignoreNotFound`: un objeto ausente (`No such object`) sigue la purga; un bucket ausente o un 404 ambiguo la frenan y conservan la fila.
 
-`linkArchivo` sigue siendo la ruta interna del objeto. No hay migración de Prisma ni cambio del contrato HTTP. El contenido se guarda como `application/octet-stream`, igual que antes.
+`linkArchivo` guarda la ruta interna y el binario se guarda como `application/octet-stream`. Subir o sustituir exige que coincidan extensión, MIME y firma de PDF, JPEG, PNG o WebP, con el límite de 20 MB. La comprobación está acotada a identificación de formato.
+
+La emisión usa `Cache-Control: no-store` en la respuesta de la API. BOLETO, ESCRITURA y OTRO reciben 300 segundos. PLANO e IMAGEN reciben 900. `expiresAt` se calcula antes de firmar y se redondea hacia abajo al segundo. Un pedido a la API posterior a la baja lógica queda denegado. Las credenciales emitidas y las copias descargadas siguen sujetas a su propio ciclo de vida. [GCS V4](https://docs.cloud.google.com/storage/docs/access-control/signed-urls) · [Supabase Storage](https://supabase.com/docs/reference/javascript/storage-from-createsignedurl)
 
 Staging (`la-federala-staging-utn`, `southamerica-east1`):
 
@@ -359,14 +351,15 @@ Staging (`la-federala-staging-utn`, `southamerica-east1`):
 - Para firmar sin clave JSON hace falta la API `iamcredentials.googleapis.com` y el permiso `iam.serviceAccounts.signBlob` de esa service account sobre sí misma. Todavía no está concedido: hasta entonces `POST /api/files/:id/url` responde 500 aunque el upload funcione.
 - El bucket sigue privado. La vista previa de documentos hace `fetch` de la URL firmada, así que el bucket necesita CORS `GET`/`HEAD` para el origen real del frontend. Ese origen todavía no está configurado. Un `<img>` o un enlace no necesitan CORS.
 
-La purga ya no borra la fila si storage devuelve un error real. Ese era el comportamiento anterior y se corrigió en los dos proveedores. La respuesta exitosa sigue siendo `204`.
+Purga y restauración verifican estado con `FOR UPDATE` sobre la fila documental. La restauración contractual toma primero el lock de Venta de AI-063. Baja y sustitución actualizan condicionalmente sobre el estado operativo. Las operaciones documentales con proveedor usan un presupuesto de 30 s de transacción, 5 s de espera por lock en PostgreSQL y 10 s para la petición de objetos. [Bloqueos de PostgreSQL 17](https://www.postgresql.org/docs/17/explicit-locking.html)
 
-Consistencia, best-effort, sin transacción distribuida:
+Consistencia entre PostgreSQL y almacenamiento:
 
 - Si el objeto se sube y falla la metadata, se intenta borrar solo ese objeto. Si la limpieza también falla, el error original se mantiene y el objeto puede quedar huérfano.
 - Si falla la transacción de una sustitución, se intenta borrar solo el objeto nuevo. El registro anterior no se reemplaza.
 - Dos sustituciones del mismo id se serializan con un `UPDATE` condicionado a `estadoOperativo = OPERATIVO`. La que pierde responde `400` y compensa su objeto.
-- Si la purga borra el objeto y después falla PostgreSQL, la fila queda. Un reintento trata el objeto ausente como éxito y vuelve a borrar la fila.
+- Si falla el provider de forma inequívoca, la fila sigue eliminada. Si se confirma el borrado del objeto y falla PostgreSQL, la fila vuelve a quedar en papelera, la restauración verifica la ausencia y responde `409`, y otro intento completa la purga. Si la fila ya fue purgada, se responde `404` sin volver a llamar al proveedor.
+- Un timeout o caída de conexión puede dejar un resultado remoto indeterminado. Un borrado que el proveedor aplique tarde puede superar la comprobación de existencia hecha por una restauración posterior. El lock de PostgreSQL cubre la transacción local. Si el borrado remoto termina después de restaurar, la fila puede quedar `OPERATIVO` sin objeto. La decisión de integridad debe evaluarse antes del go-live. [Secuencia y alternativas](../qa/issue-408-seguridad-documental.md#riesgo-residual-de-purga) · [Consistencia de objetos en GCS](https://docs.cloud.google.com/storage/docs/consistency)
 
 Estas operaciones no se probaron contra el bucket real. El smoke en Cloud Run queda para después de conceder `signBlob`, configurar CORS y desplegar el servicio.
 
@@ -380,12 +373,12 @@ Nunca publicar valores reales en docs ni en Git.
 
 `FRONTEND_URL` es **un único origin** autorizado para browsers (sin path, sin CSV, matching exacto). Ejemplos: `http://localhost:5173` o `https://frontend.example.com`. Se recortan espacios externos de la variable; no se normaliza el header `Origin`.
 
-Fuera de `production`, `http://localhost:5173` se admite automáticamente. En `production` no: hay que configurar `FRONTEND_URL` de forma explícita (requerido en WebEnv al arrancar). Las requests sin `Origin` (curl, Postman, server-to-server) no dependen de esta lista.
+Fuera de `production`, `http://localhost:5173` se admite automáticamente. En `production` no: hay que configurar `FRONTEND_URL` de forma explícita (requerido en WebEnv al arrancar). Los `GET` sin `Origin` (curl, Postman, server-to-server) no dependen de esta lista; los requests que modifican estado sí lo necesitan (ver [CSRF](#sesión-en-cookie-y-csrf)).
 
 Configuración (`src/app.ts`):
 
-- Métodos: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`. Headers permitidos: `Content-Type` y `Authorization`. Preflight → `204`.
+- Métodos: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`. Headers permitidos: `Content-Type` y `X-CSRF-Protection`. Preflight → `204`.
 - Origin permitido → `Access-Control-Allow-Origin` con ese origin. Origin no permitido → sin `Access-Control-Allow-Origin` (la respuesta no se rechaza en el servidor: es el navegador el que bloquea la lectura).
-- Sin `Access-Control-Allow-Credentials`: la auth es Bearer en `Authorization`, sin cookies (ver "Modelo Bearer-only").
+- Sin `Access-Control-Allow-Credentials`: el frontend usa la API en su mismo origen, así que la cookie nunca hace falta en un request entre orígenes.
 
-CORS es una política del navegador: decide qué origins pueden leer respuestas desde JavaScript. No protege el API frente a clientes HTTP arbitrarios (curl, scripts, server-to-server), que no aplican CORS. La seguridad del recurso la dan JWT + RBAC.
+CORS es una política del navegador: decide qué origins pueden leer respuestas desde JavaScript. No protege el API frente a clientes HTTP arbitrarios (curl, scripts, server-to-server), que no aplican CORS. La seguridad del recurso la dan la sesión, el RBAC y la protección CSRF.

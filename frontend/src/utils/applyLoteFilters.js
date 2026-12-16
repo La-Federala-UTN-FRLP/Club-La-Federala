@@ -33,7 +33,8 @@ export function applyLoteFilters(allLots = [], p = {}) {
         .join(" ")
         .toLowerCase();
       const calle = getCalle(l).toString().toLowerCase();
-      return mapIdStr.includes(q) || idStr.includes(q) || owner.includes(q) || copropietarios.includes(q) || calle.includes(q);
+      const partida = (l?.partida || "").toString().toLowerCase(); // #429
+      return mapIdStr.includes(q) || idStr.includes(q) || partida.includes(q) || owner.includes(q) || copropietarios.includes(q) || calle.includes(q);
     });
   }
 

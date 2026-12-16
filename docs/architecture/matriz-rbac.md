@@ -7,7 +7,7 @@ Compara lo que permite el backend con lo que muestra el frontend, para cada rol.
 - **Fuente:** el código, sin pruebas manuales. Cada fila tiene su referencia `archivo:línea`.
   - Backend: `Backend/src/routes/*.routes.ts` (roles de `authorize()`) y las reglas extra de `services/`, `controllers/` y `utils/`.
   - Frontend: `frontend/src/lib/auth/rbac.js` (permisos por rol), `rbac.ui.js` (módulos y helpers), `App.jsx` (rutas) y las condiciones de cada pantalla.
-- Los endpoints son relativos a `/api`. `POST /auth/login` es público y no aparece en las tablas.
+- Los endpoints son relativos a `/api`. `POST /auth/login` y `POST /auth/logout` son públicos, y `GET /auth/me` admite cualquier rol: no aparecen en las tablas.
 
 **Cómo leer las columnas**
 
@@ -137,15 +137,16 @@ El backend filtra estos campos en la respuesta. La pantalla los oculta con la mi
 
 ## Usuarios
 
-No hay pantalla de ABM de usuarios: se valida por API (`npm run qa:api`). `rbac.js` define permisos `USERS_*` para ADMIN y GESTOR (`rbac.js:77-78`, `:99-100`), pero ninguna pantalla los usa.
+No hay pantalla de ABM de usuarios: se valida por API (`npm run qa:api`). `rbac.js` define permisos `USERS_*` para ADMIN y GESTOR (`rbac.js:77-78`, `:99-100`), pero ninguna pantalla los usa. Sección actualizada el 2026-12-15 (D4.1): los usuarios no se borran, se desactivan. Reglas completas en [identidad-y-acceso.md](identidad-y-acceso.md).
 
 | Acción | Endpoint | ADMIN | GESTOR | INMOBILIARIA | TECNICO | Pantalla (qué ve cada rol) | ¿Coincide? | Referencias |
 |---|---|---|---|---|---|---|---|---|
-| Listar usuarios | `GET /usuarios` | Sí | Sí | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts:10-13` |
-| Ver usuario | `GET /usuarios/:id` | Sí | Sí | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts:17-20` |
-| Crear usuario | `POST /usuarios` | Sí | Sí (no puede crear un ADMIN) | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts:25-28`, `backend.md` (Matriz RBAC: decisiones cerradas) |
-| Editar usuario | `PUT /usuarios/:id` | Sí | Sí (no puede promover a ADMIN ni editar un ADMIN) | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts:33-36`, `backend.md` (Matriz RBAC: decisiones cerradas) |
-| Eliminar usuario | `DELETE /usuarios/:id` | Sí | No | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts:43-46` |
+| Listar usuarios | `GET /usuarios` | Sí | Sí | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts` |
+| Ver usuario | `GET /usuarios/:id` | Sí | Sí | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts` |
+| Crear usuario | `POST /usuarios` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` (`assertPuedeAsignarRol`) |
+| Editar usuario | `PUT /usuarios/:id` | Sí | Sí, solo TECNICO e INMOBILIARIA, sin asignar otro rol | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` (`assertPuedeAdministrar`) |
+| Desactivar usuario | `PATCH /usuarios/:id/desactivar` | Sí, salvo el último administrador operativo | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
+| Reactivar usuario | `PATCH /usuarios/:id/reactivar` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
 
 ## Archivos
 

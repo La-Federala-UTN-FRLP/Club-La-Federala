@@ -1,7 +1,10 @@
 // src/pages/Login.jsx
-// MISMO flujo que tu archivo original. Solo estilos + fondo + logo.
+// Ingreso. Con sesión abierta lleva a la ruta de origen, o al inicio si esa ruta no está permitida.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { Navigate, useLocation } from "react-router-dom";
+import EstadoSesion from "../components/EstadoSesion";
+import { userCanAccessRoute } from "../lib/auth/rbac.ui";
 import { useAuth } from "../app/providers/AuthProvider";
 import { Form, Button, Card, InputGroup } from "react-bootstrap";
 import { Eye, EyeOff } from 'lucide-react';
@@ -9,27 +12,38 @@ import BG_IMAGE from "../assets/La-Federala-Club-de-Campo-Lobos-Home-11.jpg";
 import LOGO_IMAGE from "../assets/logoCompleto.png";
 
 export default function Login() {
-  const { login } = useAuth();
+  const { user, loading, checkFailed, endReason, login } = useAuth();
+  const location = useLocation();
 
-  // estado local del form (SIN cambios)
+  // estado local del form
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  // El estado se actualiza recién en el próximo render: el ref corta un segundo envío inmediato.
+  const inFlight = useRef(false);
 
+  if (loading || checkFailed) return <EstadoSesion />;
+
+  if (user) {
+    const from = location.state?.from || "/";
+    const allowed = from !== "/403" && userCanAccessRoute(user, from);
+    return <Navigate to={allowed ? from : "/"} replace />;
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
+    if (inFlight.current) return;
+    inFlight.current = true;
     setErr("");
     setSubmitting(true);
     try {
       await login({ email, password });
-      // el Provider ya redirige según "from" o "/"
     } catch (error) {
-      console.error(error);
       setErr(error?.message || "Login fallido");
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   }
@@ -54,7 +68,10 @@ export default function Login() {
 
             <h2 className="lf-title mb-3">Iniciar sesión</h2>
 
-            {err && <div className="alert alert-danger py-2">{err}</div>}
+            {err && <div role="alert" className="alert alert-danger py-2">{err}</div>}
+            {!err && endReason === "expired" && (
+              <div role="status" className="alert alert-info py-2">Tu sesión venció o se cerró. Volvé a ingresar.</div>
+            )}
 
             <Form onSubmit={handleSubmit} className="d-grid gap-2">
               <Form.Group className="mb-2">

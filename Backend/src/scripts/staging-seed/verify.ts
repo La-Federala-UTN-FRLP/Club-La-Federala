@@ -141,7 +141,7 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
     for (const inmo of await prisma.inmobiliaria.findMany({ where: { razonSocial: { endsWith: ' (DEMO)' } } })) {
         const activas = await prisma.prioridad.count({ where: { inmobiliariaId: inmo.id, estado: 'ACTIVA' } });
         if (activas > inmo.maxPrioridadesActivas) falla(`${inmo.nombre}: supera el máximo de prioridades activas`);
-        if (!inmo.userId) falla(`${inmo.nombre}: sin usuario INMOBILIARIA`);
+        if (await prisma.user.count({ where: { inmobiliariaId: inmo.id } }) === 0) falla(`${inmo.nombre}: sin usuario INMOBILIARIA`);
     }
     for (const r of await prisma.reserva.findMany({ where: { numero: demoNum, estado: { in: ['ACTIVA', 'CONTRAOFERTA', 'ACEPTADA'] }, ventaId: null } })) {
         if (r.fechaFinReserva <= now && r.estado !== 'ACEPTADA') falla(`${r.numero}: vigente con fecha de fin vencida`);

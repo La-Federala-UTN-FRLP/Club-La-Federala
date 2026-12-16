@@ -1,61 +1,64 @@
-/**
- * Etapa 5.4.3 — Validaciones de upload (MIME, extensión, tamaño).
- * Solo se permiten: PDF, JPG/JPEG, PNG, WebP.
- * Tamaño máximo: 20 MB.
- */
+/** Validación inicial de formato para archivos multipart. */
+export const MAX_FILE_SIZE = 20 * 1024 * 1024;
 
-const MAX_FILE_SIZE = 20 * 1024 * 1024; // 20 MB
+const FORMATS = {
+  "application/pdf": { extensions: [".pdf"], matches: startsWith(Buffer.from("%PDF-")) },
+  "image/jpeg": { extensions: [".jpg", ".jpeg"], matches: startsWith(Buffer.from([0xff, 0xd8, 0xff])) },
+  "image/png": {
+    extensions: [".png"],
+    matches: startsWith(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  },
+  "image/webp": { extensions: [".webp"], matches: isWebp },
+} satisfies Record<string, { extensions: string[]; matches: (buffer: Buffer) => boolean }>;
 
-const MIME_WHITELIST = [
-  "application/pdf",
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-] as const;
+const EXTENSIONS = Object.values(FORMATS).flatMap(({ extensions }) => extensions);
 
-const EXT_WHITELIST = [".pdf", ".jpg", ".jpeg", ".png", ".webp"] as const;
+export type UploadFile = Pick<Express.Multer.File, "originalname" | "mimetype" | "buffer" | "size">;
 
-function getExtension(filename: string): string {
-  const idx = filename.lastIndexOf(".");
-  if (idx === -1) return "";
-  return filename.slice(idx).toLowerCase();
+function startsWith(signature: Buffer) {
+  return (buffer: Buffer) => buffer.subarray(0, signature.length).equals(signature);
 }
 
-/**
- * Valida que el archivo cumpla MIME, extensión y tamaño.
- * Lanza error con statusCode 400 si no cumple.
- */
-export function validateUploadFile(file: Express.Multer.File | undefined): void {
-  if (!file) {
-    const err = new Error("No file uploaded") as Error & { statusCode?: number };
-    err.statusCode = 400;
-    throw err;
-  }
+function isWebp(buffer: Buffer): boolean {
+  if (buffer.length < 20 || buffer.toString("latin1", 0, 4) !== "RIFF"
+      || buffer.toString("latin1", 8, 12) !== "WEBP") return false;
+
+  const containerEnd = 8 + buffer.readUInt32LE(4);
+  const chunkId = buffer.toString("latin1", 12, 16);
+  const chunkSize = buffer.readUInt32LE(16);
+  // Cabecera del primer chunk, bytes mínimos de identificación y padding RIFF.
+  const validChunk = (chunkId === "VP8 " && chunkSize >= 10)
+    || (chunkId === "VP8L" && chunkSize >= 5)
+    || (chunkId === "VP8X" && chunkSize === 10);
+  return validChunk && containerEnd <= buffer.length && containerEnd % 2 === 0
+    && 20 + chunkSize + chunkSize % 2 <= containerEnd;
+}
+
+function invalidFile(message: string): never {
+  throw Object.assign(new Error(message), { statusCode: 400 });
+}
+
+export function validateUploadFile(file: UploadFile | undefined): asserts file is UploadFile {
+  if (!file) invalidFile("No se subió ningún archivo");
 
   const mime = (file.mimetype || "").toLowerCase();
-  if (!MIME_WHITELIST.includes(mime as any)) {
-    const err = new Error(
-      `Formato no permitido. Solo se aceptan: PDF, JPG, JPEG, PNG, WebP. Recibido: ${mime || "desconocido"}`
-    ) as Error & { statusCode?: number };
-    err.statusCode = 400;
-    throw err;
+  if (!Object.prototype.hasOwnProperty.call(FORMATS, mime)) {
+    invalidFile(`Formato no permitido. Solo se aceptan: PDF, JPG, JPEG, PNG, WebP. Recibido: ${mime || "desconocido"}`);
   }
 
-  const ext = getExtension(file.originalname || "");
-  if (!EXT_WHITELIST.includes(ext as any)) {
-    const err = new Error(
-      `Extensión no permitida. Solo se aceptan: .pdf, .jpg, .jpeg, .png, .webp. Recibido: ${ext || "sin extensión"}`
-    ) as Error & { statusCode?: number };
-    err.statusCode = 400;
-    throw err;
+  const filename = file.originalname || "";
+  const index = filename.lastIndexOf(".");
+  const ext = index < 0 ? "" : filename.slice(index).toLowerCase();
+  if (!EXTENSIONS.includes(ext)) {
+    invalidFile(`Extensión no permitida. Solo se aceptan: .pdf, .jpg, .jpeg, .png, .webp. Recibido: ${ext || "sin extensión"}`);
   }
 
-  const size = file.size ?? (file.buffer?.length ?? 0);
-  if (size > MAX_FILE_SIZE) {
-    const err = new Error(
-      `Archivo demasiado grande. Tamaño máximo permitido: 20 MB. Recibido: ${(size / 1024 / 1024).toFixed(2)} MB`
-    ) as Error & { statusCode?: number };
-    err.statusCode = 400;
-    throw err;
+  if (file.size > MAX_FILE_SIZE || file.buffer?.length > MAX_FILE_SIZE) {
+    invalidFile("Archivo demasiado grande. El tamaño máximo es 20 MB.");
+  }
+
+  const format = FORMATS[mime as keyof typeof FORMATS];
+  if (!format.extensions.includes(ext) || !file.buffer || !format.matches(file.buffer)) {
+    invalidFile("La extensión, el tipo MIME y el contenido del archivo deben corresponder al mismo formato.");
   }
 }

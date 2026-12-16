@@ -33,11 +33,11 @@ Vigente
 
 ## RN-003 - La inmobiliaria opera solo sus datos comerciales
 ### Descripción
-El backend limita reservas y prioridades al alcance de la inmobiliaria.
+El backend limita reservas y prioridades al alcance de la inmobiliaria. Todas las cuentas de una misma inmobiliaria comparten ese alcance (RN-010).
 ### Justificación
 Protege información entre agencias.
 ### Impacto en el sistema
-JWT, autorización y servicios.
+Sesión, autorización y servicios.
 ### Ejemplo
 Una inmobiliaria no consulta reservas de otra.
 ### Estado
@@ -54,6 +54,8 @@ Lotes, personas, reservas, ventas, inmobiliarias, prioridades y archivos.
 Una persona asociada se desactiva sin borrarse físicamente.
 ### Estado
 Vigente
+
+**Propuesta R-12 en revisión (#408, #420).** La purga de documentos queda reservada a ADMINISTRADOR y requiere baja lógica previa. Un archivo operativo conserva su binario y su registro si se intenta purgar. GESTOR y ADMINISTRADOR pueden restaurar una fila en papelera cuando el objeto sigue disponible. La propuesta está implementada para revisión local y requiere aceptación colectiva.
 
 ## RN-005 - Las promociones restauran el contexto del lote
 ### Descripción
@@ -186,5 +188,24 @@ El lote 15 es de Ana (principal) y de Bruno (copropietario). Filtrar lotes por B
 
 Dos operadores abren el lote 15 a la vez. El primero agrega a Carlos y guarda. El segundo, desde su formulario anterior, agrega a Daniela: se rechaza porque la titularidad que vio (Ana; Bruno) ya no es la vigente (Ana; Bruno, Carlos). Carlos se conserva y el segundo operador puede restablecer el formulario y agregar a Daniela sobre los datos actuales.
 
+### Estado
+Vigente
+
+## RN-010 - Las cuentas identifican a personas; la representación comercial es de la inmobiliaria
+### Descripción
+Una inmobiliaria puede tener cero, una o varias cuentas de acceso (#402).
+- **Alcance compartido:** todas las cuentas de una inmobiliaria tienen los mismos permisos y ven los mismos registros, sin importar quién los cargó. No hay roles internos ni jerarquías.
+- **Titularidad:** ventas, reservas, prioridades, clientes, comisiones y límites son de la inmobiliaria. Pantallas y reportes muestran la inmobiliaria, no a la persona que operó. Desactivar o reasignar una cuenta no cambia la titularidad.
+- **Rol e inmobiliaria:** una cuenta INMOBILIARIA pertenece a exactamente una inmobiliaria; las demás, a ninguna. No se vinculan cuentas a una inmobiliaria dada de baja.
+- **Estados:** solo entra una cuenta activa. Las cuentas se desactivan y reactivan, no se borran, y su email no pasa a otra identidad.
+- **Baja de la inmobiliaria:** corta el acceso de sus cuentas sin cambiar el estado de cada una; reactivarla no reactiva cuentas inactivas.
+- **Sesiones:** desactivar una cuenta, cambiar su contraseña, rol, email o inmobiliaria, o dar de baja su inmobiliaria cierra sus sesiones en el momento. Reactivarla no las recupera: hay que volver a entrar.
+- **Administración:** el ADMINISTRADOR administra cualquier cuenta; el GESTOR, solo las de TECNICO e INMOBILIARIA. Siempre queda al menos un administrador activo.
+### Justificación
+Cada persona entra con su propia cuenta, sin compartir contraseñas, y la operación comercial sigue siendo de la inmobiliaria.
+### Impacto en el sistema
+`User.inmobiliariaId`, `User.estado`, `Sesion`, `AuditoriaUsuario`, `usuario.service`, login y `authenticate`. Diseño en [identidad-y-acceso.md](../architecture/identidad-y-acceso.md).
+### Ejemplo
+Quique y María son de Inmobiliaria Norte. Quique carga una reserva: es de Inmobiliaria Norte y María puede verla y operar sobre ella. Si se desactiva la cuenta de Quique, la reserva no cambia.
 ### Estado
 Vigente

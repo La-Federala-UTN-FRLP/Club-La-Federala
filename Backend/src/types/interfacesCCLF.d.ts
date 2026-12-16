@@ -12,6 +12,7 @@ export type EstadoLoteOpc = "Disponible" | "Reservado" | "Vendido" | "No Disponi
 export type SubestadoLote = "En Construccion" | "No Construido" | "Construido";
 export type UbicacionOpc = "Norte" | "Sur" | "Este" | "Oeste";
 export type Rol = "ADMINISTRADOR" | "INMOBILIARIA" | "GESTOR" | "TECNICO";
+export type EstadoUsuario = "PENDIENTE_ACTIVACION" | "ACTIVO" | "INACTIVO";
 export type TipoLote = "Lote Venta" | "Espacio Comun";
 export type EstadoReserva = "ACTIVA" | "CANCELADA" | "ACEPTADA" | "RECHAZADA" | "CONTRAOFERTA" | 'EXPIRADA';
 export type EstadoInmbobiliaria = "OPERATIVO" | "ELIMINADO"; // Typo preserved as in original if wanted, or fixed? user mentioned update files. Keeping typo name but changing values.
@@ -20,14 +21,6 @@ export type DateTime = string; // Formato ISO 8601: "YYYY-MM-DDTHH:MM:SSZ"
 
 // --- INTERFACES DE DATOS (ESTRUCTURAS) ---
 // Estas interfaces son los "planos" que definen cómo deben ser los objetos en la aplicación.
-
-export interface Usuario {
-    idUsuario: number;
-    username: string;
-    password: string;
-    rol: Rol;
-    email: string;
-}
 
 export interface Persona {
     idPersona: number;
@@ -66,6 +59,8 @@ export interface Lote {
     idLote: number;
     fraccion: number;
     readonly numPartido: 62;
+    /** #429: partida inmobiliaria de ARBA (numPartido es el partido). */
+    partida?: string | null;
     frente?: number;
     fondo?: number;
     superficie?: number; 
@@ -138,7 +133,6 @@ export interface Inmobiliaria {
     maxPrioridadesActivas?: number | null;
     reservas?: Reserva[];
     venta?: Venta;
-    user?: Usuario;
     estado: EstadoInmbobiliaria;
     fechaBaja?: string;
 }
@@ -403,7 +397,6 @@ export interface PostInmobiliariaRequest{
   maxPrioridadesActivas?: number | null; //Limite de prioridades activas (opcional)
   reservas?: Reserva[]; //Reservas asociadas (opcional)
   ventaId?: number; //Ventas asociadas (opcional)
-  userId?: number; //Usuario asociado (opcional)
   estado?: EstadoInmbobiliaria; //Estado de la inmobiliaria (opcional; default OPERATIVO en creación)
 }
 
@@ -436,7 +429,6 @@ export interface PutInmobiliariaRequest {
   razonSocial?: string; //Razon social (opcional)
   comxventa?: number; //Comision por venta (opcional) 
   maxPrioridadesActivas?: number | null; //Limite de prioridades activas (opcional)
-  userId?: number; //Usuario asociado (opcional)
   reservas?: Reserva[]; //Reservas asociadas (opcional)
   ventaId?: number; //Ventas asociadas (opcional)
   estado?: EstadoInmbobiliaria; //Estado de la inmobiliaria (opcional)
@@ -464,22 +456,23 @@ export interface DeleteInmobiliariaResponse {
 //Usuarios
 //----------------------------------------//
 
+// Datos públicos de una cuenta: nunca incluye la contraseña ni su hash.
 export interface UserData {
-    username: string;
+    id: number;
+    username: string; // Nombre visible: puede repetirse. El identificador de acceso es el email.
     email: string;
     role: Rol;
-}
-
-export interface GetUsuariosResponse {
-    usuarios: Usuario[];
-    total: number;
+    estado: EstadoUsuario;
+    createdAt: Date;
+    inmobiliaria: { id: number; nombre: string } | null; // Solo rol INMOBILIARIA
 }
 
 export interface PostUsuarioRequest {
     username: string;
-    password: string;
+    password?: string; // Sin contraseña la cuenta nace PENDIENTE_ACTIVACION
     rol: Rol;
     email: string;
+    inmobiliariaId?: number | null; // Obligatoria para INMOBILIARIA, inválida para los demás roles
 }
 
 export interface PostUsuarioResponse {
@@ -487,32 +480,16 @@ export interface PostUsuarioResponse {
     message: string;
 }
 
-export interface GetUsuarioRequest {
-    idUsuario: number;
-}
-
-export interface GetUsuarioResponse {
-    usuario: Usuario | null;
-    message?: string;
-}
-
 export interface PutUsuarioRequest {
     username?: string;
     password?: string;
     rol?: Rol;
     email?: string;
+    inmobiliariaId?: number | null;
 }
 
 export interface PutUsuarioResponse {
     user: UserData;
-    message: string;
-}
-
-export interface DeleteUsuarioRequest {
-    idUsuario: number;
-}
-
-export interface DeleteUsuarioResponse {
     message: string;
 }
 //----------------------------------------//

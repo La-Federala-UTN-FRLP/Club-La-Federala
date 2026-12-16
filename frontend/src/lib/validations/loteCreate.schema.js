@@ -38,6 +38,23 @@ const preprocessNumber = (val) => {
 };
 
 /**
+ * Partida inmobiliaria de ARBA (#429): opcional, mismas reglas que el backend (lote.validation.ts).
+ * Texto para conservar ceros a la izquierda. La usan el alta (en el schema) y el editor (validarPartida).
+ */
+export const PARTIDA_MAX = 30;
+export const partidaSchema = z
+  .string()
+  .trim()
+  .max(PARTIDA_MAX, `El número de partida no puede superar los ${PARTIDA_MAX} caracteres`)
+  .regex(/^[\d/-]*$/, "El número de partida solo puede tener dígitos, guiones y barras");
+
+/** Mensaje de error de una partida, o null si es válida (vacía incluida). */
+export function validarPartida(valor) {
+  const r = partidaSchema.safeParse(valor ?? "");
+  return r.success ? null : r.error.issues[0].message;
+}
+
+/**
  * Schema de validación para crear un lote usando Zod
  */
 export const loteCreateSchema = z
@@ -65,16 +82,18 @@ export const loteCreateSchema = z
           z.number({
             invalid_type_error: "Debe ser un número válido",
           })
-            .int("El número de partida debe ser un número entero")
-            .positive("El número de partida debe ser positivo"),
+            .int("El número de partido debe ser un número entero")
+            .positive("El número de partido debe ser positivo"),
           z.undefined(),
         ])
       )
       .refine((val) => val !== undefined, {
-        message: "El número de partida es obligatorio",
+        message: "El número de partido es obligatorio",
       })
       .default(62),
     
+    partida: partidaSchema.optional(),
+
     tipo: z
       .string({
         required_error: "Seleccioná una opción",

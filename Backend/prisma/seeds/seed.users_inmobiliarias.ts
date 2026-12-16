@@ -12,10 +12,10 @@
  */
 
 import { randomBytes } from "crypto";
-import { PrismaClient, Role, EstadoOperativo, PersonaCategoria, IdentificadorTipo } from "../../src/generated/prisma";
-import bcrypt from "bcrypt";
+import { PrismaClient, Role, EstadoOperativo, EstadoUsuario } from "../../src/generated/prisma";
 import dotenv from "dotenv";
 import { openDevSeedClient } from "../../scripts/guards/localDatabase";
+import { hashPassword } from "../../src/services/password.service";
 
 // Cargar variables de entorno (no pisa las ya definidas)
 dotenv.config({ quiet: true });
@@ -31,7 +31,7 @@ const prisma = seedTarget.prisma;
 // Contraseña aleatoria, desconocida para todos. Antes eran fijas y estaban en el repositorio:
 // volver a correr el seed las reemplaza también en bases locales ya cargadas.
 async function randomPasswordHash(): Promise<string> {
-  return bcrypt.hash(randomBytes(24).toString("base64url"), 10);
+  return hashPassword(randomBytes(24).toString("base64url"));
 }
 
 // Loggear fingerprint de DB
@@ -52,55 +52,32 @@ async function logDbFingerprint() {
   }
 }
 
-// Definición de Users con IDs fijos (sin contraseña: se genera aleatoria en cada ejecución)
-const USERS_DATA = [
-  // ADMINISTRADOR
-  { id: 10, username: "MariaSantillan", email: "mariasantillan@gmail.com", role: "ADMINISTRADOR" as Role },
-  { id: 11, username: "Usuario2", email: "usuario2@gmail.com", role: "ADMINISTRADOR" as Role },
-  
-  // GESTOR
-  { id: 13, username: "EmilioSautel", email: "emiliosautel@gmail.com", role: "GESTOR" as Role },
-  
-  // TECNICO
-  { id: 14, username: "Tecnico1", email: "tecnico1@gmail.com", role: "TECNICO" as Role },
-  
-  // INMOBILIARIA
-  { id: 8, username: "GianfeliceAndrea", email: "gianfeliceandrea@gmail.com", role: "INMOBILIARIA" as Role },
-  { id: 9, username: "AndinolfiInmb", email: "andinolfinmb@gmail.com", role: "INMOBILIARIA" as Role },
-  { id: 12, username: "MartinAzcarate", email: "mazcarate@gmail.com", role: "INMOBILIARIA" as Role },
-  { id: 15, username: "NicolasSpinosa", email: "nspinosa@gmail.com", role: "INMOBILIARIA" as Role },
+// Definición de Inmobiliarias (clave natural: el nombre). Se crean antes que los Users: un usuario
+// INMOBILIARIA no puede existir sin su inmobiliaria.
+const INMOBILIARIAS_DATA = [
+  { nombre: "Gianfelice Andrea", razonSocial: "Gianfelice Andrea SRL", contacto: "1111-000001", comxventa: 5 },
+  { nombre: "Andinolfi Inmobiliaria", razonSocial: "Andinolfi SRL", contacto: "1111-000002", comxventa: 5 },
+  { nombre: "Martin Azcarate Negocios Inmobiliarios", razonSocial: "Martin Azcarate SRL", contacto: "1111-555980", comxventa: 5 },
+  { nombre: "Nicolas Spinosa Operaciones Inmobiliarias", razonSocial: "Nicolas Spinosa SRL", contacto: "1111-548970", comxventa: 5 },
 ];
 
-// Definición de Inmobiliarias vinculadas por userId
-const INMOBILIARIAS_DATA = [
-  {
-    userId: 8,
-    nombre: "Gianfelice Andrea",
-    razonSocial: "Gianfelice Andrea SRL",
-    contacto: "1111-000001",
-    comxventa: 5,
-  },
-  {
-    userId: 9,
-    nombre: "Andinolfi Inmobiliaria",
-    razonSocial: "Andinolfi SRL",
-    contacto: "1111-000002",
-    comxventa: 5,
-  },
-  {
-    userId: 12,
-    nombre: "Martin Azcarate Negocios Inmobiliarios",
-    razonSocial: "Martin Azcarate SRL",
-    contacto: "1111-555980",
-    comxventa: 5,
-  },
-  {
-    userId: 15,
-    nombre: "Nicolas Spinosa Operaciones Inmobiliarias",
-    razonSocial: "Nicolas Spinosa SRL",
-    contacto: "1111-548970",
-    comxventa: 5,
-  },
+// Definición de Users con IDs fijos (sin contraseña: se genera aleatoria en cada ejecución)
+const USERS_DATA: Array<{ id: number; username: string; email: string; role: Role; inmobiliaria?: string }> = [
+  // ADMINISTRADOR
+  { id: 10, username: "MariaSantillan", email: "mariasantillan@gmail.com", role: "ADMINISTRADOR" },
+  { id: 11, username: "Usuario2", email: "usuario2@gmail.com", role: "ADMINISTRADOR" },
+  
+  // GESTOR
+  { id: 13, username: "EmilioSautel", email: "emiliosautel@gmail.com", role: "GESTOR" },
+  
+  // TECNICO
+  { id: 14, username: "Tecnico1", email: "tecnico1@gmail.com", role: "TECNICO" },
+  
+  // INMOBILIARIA
+  { id: 8, username: "GianfeliceAndrea", email: "gianfeliceandrea@gmail.com", role: "INMOBILIARIA", inmobiliaria: "Gianfelice Andrea" },
+  { id: 9, username: "AndinolfiInmb", email: "andinolfinmb@gmail.com", role: "INMOBILIARIA", inmobiliaria: "Andinolfi Inmobiliaria" },
+  { id: 12, username: "MartinAzcarate", email: "mazcarate@gmail.com", role: "INMOBILIARIA", inmobiliaria: "Martin Azcarate Negocios Inmobiliarios" },
+  { id: 15, username: "NicolasSpinosa", email: "nspinosa@gmail.com", role: "INMOBILIARIA", inmobiliaria: "Nicolas Spinosa Operaciones Inmobiliarias" },
 ];
 
 async function main() {
@@ -115,9 +92,10 @@ async function main() {
   if (shouldReset) {
     console.log("\n⚠️  SEED_RESET=1 detectado. Se borrarán User e Inmobiliaria antes de recrear.\n");
     
-    // Borrar en orden correcto (primero Inmobiliaria por FK)
-    await prisma.inmobiliaria.deleteMany({});
+    // Borrar en orden correcto por FK: auditoría → User → Inmobiliaria
+    await prisma.auditoriaUsuario.deleteMany({});
     await prisma.user.deleteMany({});
+    await prisma.inmobiliaria.deleteMany({});
     
     // Resetear secuencia al mínimo ID - 1
     const minUserId = Math.min(...USERS_DATA.map(u => u.id));
@@ -128,6 +106,21 @@ async function main() {
     console.log("✅ Datos borrados y secuencias reseteadas.\n");
   }
   
+  // Crear/actualizar Inmobiliarias
+  console.log("📝 Creando/actualizando Inmobiliarias...");
+  const inmobiliariaIds = new Map<string, number>();
+
+  for (const inmobData of INMOBILIARIAS_DATA) {
+    // maxPrioridadesActivas queda en default del schema (5)
+    const data = { ...inmobData, estadoOperativo: EstadoOperativo.OPERATIVO, fechaBaja: null };
+    const existente = await prisma.inmobiliaria.findFirst({ where: { nombre: inmobData.nombre } });
+    const inmob = existente
+      ? await prisma.inmobiliaria.update({ where: { id: existente.id }, data })
+      : await prisma.inmobiliaria.create({ data });
+    inmobiliariaIds.set(inmobData.nombre, inmob.id);
+    console.log(`  ✓ ${inmob.nombre} (ID: ${inmob.id})`);
+  }
+
   // Crear/actualizar Users
   console.log("📝 Creando/actualizando Users...");
   
@@ -135,6 +128,14 @@ async function main() {
   const sortedUsersData = [...USERS_DATA].sort((a, b) => a.id - b.id);
   
   for (const userData of sortedUsersData) {
+    // Rol, inmobiliaria y estado van juntos: cuenta activada, con contraseña establecida.
+    const cuenta = {
+      username: userData.username,
+      role: userData.role,
+      inmobiliariaId: userData.inmobiliaria ? inmobiliariaIds.get(userData.inmobiliaria)! : null,
+      estado: EstadoUsuario.ACTIVO,
+      activadoAt: new Date(),
+    };
     const existingUser = await prisma.user.findUnique({
       where: { email: userData.email },
     });
@@ -152,11 +153,8 @@ async function main() {
       const hashedPassword = await randomPasswordHash();
       await prisma.user.update({
         where: { id: userData.id },
-        data: {
-          username: userData.username,
-          password: hashedPassword,
-          role: userData.role,
-        },
+        // Contraseña nueva: las sesiones abiertas con la anterior se cierran.
+        data: { ...cuenta, password: hashedPassword, sesiones: { updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } } } },
       });
       console.log(`  ✓ Actualizado: ${userData.email} (ID: ${userData.id})`);
     } else {
@@ -170,12 +168,7 @@ async function main() {
       );
       
       const created = await prisma.user.create({
-        data: {
-          username: userData.username,
-          email: userData.email.toLowerCase().trim(),
-          password: hashedPassword,
-          role: userData.role,
-        },
+        data: { ...cuenta, email: userData.email.toLowerCase().trim(), password: hashedPassword },
       });
       
       // Verificar que el ID sea el esperado
@@ -196,44 +189,6 @@ async function main() {
     `SELECT setval('"User_id_seq"', ${maxUserId}, true);`
   );
   
-  // Crear/actualizar Inmobiliarias
-  console.log("\n📝 Creando/actualizando Inmobiliarias...");
-  
-  for (const inmobData of INMOBILIARIAS_DATA) {
-    // Verificar que el usuario existe
-    const user = await prisma.user.findUnique({
-      where: { id: inmobData.userId },
-    });
-    
-    if (!user) {
-      throw new Error(`Usuario con ID ${inmobData.userId} no existe. Debe crearse primero.`);
-    }
-    
-    // Upsert por userId (es unique)
-    await prisma.inmobiliaria.upsert({
-      where: { userId: inmobData.userId },
-      update: {
-        nombre: inmobData.nombre,
-        razonSocial: inmobData.razonSocial,
-        contacto: inmobData.contacto,
-        comxventa: inmobData.comxventa,
-        estadoOperativo: EstadoOperativo.OPERATIVO,
-        // maxPrioridadesActivas queda en default del schema (5)
-      },
-      create: {
-        userId: inmobData.userId,
-        nombre: inmobData.nombre,
-        razonSocial: inmobData.razonSocial,
-        contacto: inmobData.contacto,
-        comxventa: inmobData.comxventa,
-        estadoOperativo: EstadoOperativo.OPERATIVO,
-        // maxPrioridadesActivas queda en default del schema (5)
-      },
-    });
-    
-    console.log(`  ✓ ${inmobData.nombre} (userId: ${inmobData.userId})`);
-  }
-  
   // Verificación final
   console.log("\n=== VERIFICACIÓN FINAL ===\n");
   
@@ -244,23 +199,13 @@ async function main() {
   console.log(`Total Inmobiliarias: ${inmobCount}\n`);
   
   const users = await prisma.user.findMany({
-    select: { id: true, email: true, role: true },
+    select: { id: true, email: true, role: true, inmobiliaria: { select: { nombre: true } } },
     orderBy: { id: "asc" },
   });
   
   console.log("Users creados:");
   users.forEach((u) => {
-    console.log(`  - ID ${u.id}: ${u.email} (${u.role})`);
-  });
-  
-  const inmobs = await prisma.inmobiliaria.findMany({
-    select: { id: true, nombre: true, userId: true },
-    orderBy: { userId: "asc" },
-  });
-  
-  console.log("\nInmobiliarias creadas:");
-  inmobs.forEach((i) => {
-    console.log(`  - ${i.nombre} (userId: ${i.userId})`);
+    console.log(`  - ID ${u.id}: ${u.email} (${u.role}${u.inmobiliaria ? `, ${u.inmobiliaria.nombre}` : ""})`);
   });
   
   console.log("\n✅ Seed completado exitosamente.\n");

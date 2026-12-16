@@ -27,7 +27,7 @@ import request from 'supertest';
 import app from '../../../src/app';
 import * as FileService from '../../../src/services/file.service';
 import prisma from '../../../src/config/prisma';
-import { authHeader, INVALID_PATH_IDS, useTestWebEnv } from '../../support/http';
+import { authHeader, CSRF, INVALID_PATH_IDS, useTestWebEnv } from '../../support/http';
 
 const service = FileService as unknown as Record<string, jest.Mock>;
 const archivosFindUnique = prisma.archivos.findUnique as jest.Mock;
@@ -101,15 +101,18 @@ describe('ids válidos llegan como números', () => {
         const res = await RUTAS[5][1]('7').set(ADMIN);
         expect(res.status).toBe(200);
         expect(service.sustituirArchivo).toHaveBeenCalledWith(
-            7, expect.any(Buffer), 'doc.pdf', 'test@example.com', 'test@example.com', expect.objectContaining({ role: 'ADMINISTRADOR' }),
+            7, expect.objectContaining({ buffer: PDF.buffer, originalname: 'doc.pdf', mimetype: 'application/pdf' }), 'test@example.com', 'test@example.com', expect.objectContaining({ role: 'ADMINISTRADOR' }),
         );
     });
 
     test('POST /:id/url', async () => {
-        service.getOperativeFileRaw.mockResolvedValue({ id: 7, linkArchivo: 'lotes/7/plano.pdf', tipo: 'PLANO', ventaId: null });
+        const file = { id: 7, linkArchivo: 'lotes/7/plano.pdf', tipo: 'PLANO', ventaId: null };
+        service.getOperativeFileRaw.mockResolvedValue(file);
+        service.generateSignedUrl.mockResolvedValue({ signedUrl: 'https://example.invalid/firmada' });
         const res = await request(app).post('/api/files/7/url').set(ADMIN);
         expect(res.status).toBe(200);
         expect(service.getOperativeFileRaw).toHaveBeenCalledWith(7);
+        expect(service.generateSignedUrl).toHaveBeenCalledWith(file);
     });
 
     test('POST /:id/restore', async () => {
@@ -250,8 +253,8 @@ describe('PUT /api/files/:id — eliminada', () => {
         expect(res.status).toBe(404);
     });
 
-    test('sin token también responde 404: no hay ruta que autentique', async () => {
-        const res = await request(app).put('/api/files/12').send({ nombreArchivo: 'x.pdf' });
+    test('sin sesión también responde 404: no hay ruta que autentique', async () => {
+        const res = await request(app).put('/api/files/12').set(CSRF).send({ nombreArchivo: 'x.pdf' });
         expect(res.status).toBe(404);
     });
 

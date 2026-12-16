@@ -66,16 +66,20 @@ esac
 EOF
 cat > "$WORK/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-out=/dev/stdout; hdr=/dev/null; url=""
-while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; -D) hdr=$2; shift ;; -w|-H|--max-time) shift ;; -*) ;; *) url=$1 ;; esac; shift; done
+out=/dev/stdout; hdr=/dev/null; url=""; sent=""
+while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; -D) hdr=$2; shift ;; -H) sent+="$2"$'\n'; shift ;; -w|--max-time|--data) shift ;; -*) ;; *) url=$1 ;; esac; shift; done
 uuid=3f2b8c1e-5d4a-4b6e-9f0a-1c2d3e4f5a6b
 case "$url" in
   *firebasehosting.googleapis.com*) printf '{"releases":[{"version":{"name":"sites/site/versions/%s"}}]}' "$(cat "$FAKE_STATE/hosting-version" 2>/dev/null || echo v1)" > "$out" ;;
   */health) [ "${FAKE_HEALTH_CODE:-200}" = 200 ] && echo '{"status":"ok"}' > "$out" || echo '{}' > "$out"
             { echo "HTTP/2 ${FAKE_HEALTH_CODE:-200}"; [ "${FAKE_NO_REQID:-0}" = 1 ] || echo "x-request-id: $uuid"; echo "cache-control: no-store"; } > "$hdr"
             printf '%s' "${FAKE_HEALTH_CODE:-200}" ;;
-  */api/lotes) echo '{"success":false,"code":"UNAUTHORIZED","message":"Token no proporcionado"}' > "$out"
-               printf 'HTTP/2 %s\r\nx-request-id: %s\r\n' "${FAKE_PROTECTED_CODE:-401}" "$uuid" > "$hdr"; printf '%s' "${FAKE_PROTECTED_CODE:-401}" ;;
+  */api/lotes) echo '{"success":false,"code":"UNAUTHORIZED","message":"No hay una sesión válida. Iniciá sesión nuevamente."}' > "$out"
+               printf 'HTTP/2 %s\r\nx-request-id: %s\r\ncache-control: %s\r\n' "${FAKE_PROTECTED_CODE:-401}" "$uuid" "${FAKE_API_CACHE:-no-store}" > "$hdr"; printf '%s' "${FAKE_PROTECTED_CODE:-401}" ;;
+  */api/auth/logout)
+    # Como csrfProtection: cabecera propia y Origin igual a FRONTEND_URL.
+    if [ "${FAKE_NO_CSRF:-0}" = 1 ] || { grep -qx 'X-CSRF-Protection: 1' <<<"$sent" && grep -qxF "Origin: ${FAKE_FRONTEND_URL:-https://site.web.app}" <<<"$sent"; }; then : > "$out"; printf 204
+    else echo '{"success":false,"code":"CSRF_REJECTED"}' > "$out"; printf 403; fi ;;
   */assets/*) cp "$FAKE_SITE/asset.js" "$out"; printf 200 ;;
   *) cp "$FAKE_SITE/index.html" "$out"; printf 200 ;;
 esac
@@ -92,13 +96,13 @@ export PATH="$WORK/bin:$PATH"
 # ---------- utilidades ----------
 export PROJECT_ID=p-test-123 REGION=r SERVICE=svc MIGRATE_JOB=mj EXPIRATIONS_JOB=ej DEPLOYER_SA=dep@p.iam
 export AR_REPO=reg.example-docker.pkg.dev/p-test-123/repo HOSTING_SITE=site CD_RETRY_WAIT=0
-export SERVICE_URL=https://svc-123456.r.run.app
+export SERVICE_URL=https://svc-123456.r.run.app HOSTING_URL=https://site.web.app
 D64=$(printf '%064d' 7)
 API_REF="$AR_REPO/api@sha256:$D64"; MIG_REF="$AR_REPO/migrate@sha256:$D64"
 reset_state() {
   export FAKE_STATE="$WORK/state-$RANDOM$RANDOM"; mkdir -p "$FAKE_STATE"; : > "$FAKE_STATE/calls"
   export GITHUB_STEP_SUMMARY="$FAKE_STATE/summary" GITHUB_OUTPUT="$FAKE_STATE/output"
-  unset FAKE_ACCOUNT FAKE_SPLIT FAKE_DEPLOY_SHIFTS_TRAFFIC FAKE_REV_READY FAKE_REV_SA FAKE_UPDATE_SA FAKE_EXEC_OK FAKE_EXEC_FAILED FAKE_EXEC_RC FAKE_EXISTING_TAGS FAKE_HEALTH_CODE FAKE_NO_REQID FAKE_PROTECTED_CODE FAKE_NPX_RC FAKE_HOSTING_UNCHANGED FAKE_TAGS_JSON FAKE_TAG_STUCK
+  unset FAKE_ACCOUNT FAKE_SPLIT FAKE_DEPLOY_SHIFTS_TRAFFIC FAKE_REV_READY FAKE_REV_SA FAKE_UPDATE_SA FAKE_EXEC_OK FAKE_EXEC_FAILED FAKE_EXEC_RC FAKE_EXISTING_TAGS FAKE_HEALTH_CODE FAKE_NO_REQID FAKE_PROTECTED_CODE FAKE_API_CACHE FAKE_NO_CSRF FAKE_FRONTEND_URL FAKE_NPX_RC FAKE_HOSTING_UNCHANGED FAKE_TAGS_JSON FAKE_TAG_STUCK
   echo '{"metadata":{"annotations":{"run.googleapis.com/urls":"[\"https://svc-123456.r.run.app\",\"https://svc-abc123-rj.a.run.app\"]"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"latestCreatedRevisionName":"svc-old","latestReadyRevisionName":"svc-old","traffic":[{"revisionName":"svc-old","percent":100}],"url":"https://svc-abc123-rj.a.run.app"},"spec":{"template":{"spec":{"serviceAccountName":"web@p.iam","containers":[{"image":"old"}]}}}}' > "$FAKE_STATE/service.json"
   for j in mj ej; do
     cmd='[]'; args='[]'; [ "$j" = ej ] && cmd='["node"]' && args='["dist/jobs/runExpirations.js"]'
@@ -180,13 +184,19 @@ reset_state; export FAKE_REV_SA=otra@p.iam
 check "api: cambio de service account detectado" '!0:cambió de service account' env API_IMAGE="$API_REF" PREV_REVISION=svc-old WEB_SA=web@p.iam bash "$CD/deploy-api-candidate.sh"
 
 reset_state; U=https://candidate---svc-abc123-rj.a.run.app
-check "smoke: 200 + X-Request-Id + 401 protegido" 0 env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
+check "smoke: 200 + X-Request-Id + 401 protegido + CSRF" 0 env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
 reset_state; export FAKE_HEALTH_CODE=503
 check "smoke: /health 503 falla" '!0:/health respondió 503' env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
 reset_state; export FAKE_NO_REQID=1
 check "smoke: sin X-Request-Id falla" '!0:sin X-Request-Id' env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
 reset_state; export FAKE_PROTECTED_CODE=200
 check "smoke: ruta protegida abierta falla" '!0:respondió 200 (se esperaba 401)' env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
+reset_state; export FAKE_API_CACHE=public
+check "smoke: respuesta de /api cacheable falla" '!0:sin Cache-Control: no-store' env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
+reset_state; export FAKE_NO_CSRF=1
+check "smoke: escritura sin cabecera CSRF aceptada falla" '!0:se esperaba 403 CSRF_REJECTED' env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
+reset_state; export FAKE_FRONTEND_URL=https://otro.web.app
+check "smoke: FRONTEND_URL distinta del sitio falla" '!0:revisar FRONTEND_URL' env ID_TOKEN=x bash "$CD/smoke-backend.sh" "$U"
 reset_state
 check "smoke: URL fuera de run.app rechazada" '!0:URL de backend inesperada' env ID_TOKEN=x bash "$CD/smoke-backend.sh" "https://evil.example.com"
 
@@ -225,12 +235,17 @@ assert "publish: empujó <sha>-<run>" called "docker push --quiet $AR_REPO/api:$
 # ---------- verify-hosting ----------
 reset_state; export FAKE_SITE="$WORK/site"; mkdir -p "$FAKE_SITE" "$WORK/dist/assets"
 echo '<html><script src="/assets/index-Ab12.js"></script><div id="root"></div></html>' > "$WORK/dist/index.html"
-echo 'const a="https://api.example.run.app/api";' > "$WORK/dist/assets/index-Ab12.js"
+echo 'const a="/api";' > "$WORK/dist/assets/index-Ab12.js"
 cp "$WORK/dist/index.html" "$FAKE_SITE/index.html"; cp "$WORK/dist/assets/index-Ab12.js" "$FAKE_SITE/asset.js"
-check "hosting: sitio = build" 0 bash "$CD/verify-hosting.sh" https://site.web.app "$WORK/dist" https://api.example.run.app/api
+check "hosting: sitio = build" 0 bash "$CD/verify-hosting.sh" https://site.web.app "$WORK/dist"
 echo '<html>versión anterior</html>' > "$FAKE_SITE/index.html"
-check "hosting: sitio con otro index falla" '!0:no sirve el index.html del build' bash "$CD/verify-hosting.sh" https://site.web.app "$WORK/dist" https://api.example.run.app/api
-check "hosting: verificación por HTTP rechazada" '!0:por HTTPS' bash "$CD/verify-hosting.sh" http://site.web.app "$WORK/dist" https://api.example.run.app/api
+check "hosting: sitio con otro index falla" '!0:no sirve el index.html del build' bash "$CD/verify-hosting.sh" https://site.web.app "$WORK/dist"
+cp "$WORK/dist/index.html" "$FAKE_SITE/index.html"; echo 'const a="anterior";' > "$FAKE_SITE/asset.js"
+check "hosting: asset distinto del build falla" '!0:no es el asset del build' bash "$CD/verify-hosting.sh" https://site.web.app "$WORK/dist"
+cp "$WORK/dist/assets/index-Ab12.js" "$FAKE_SITE/asset.js"; export FAKE_PROTECTED_CODE=200
+check "hosting: /api sin rewrite a Cloud Run falla" '!0:/api/lotes sin sesión respondió 200' bash "$CD/verify-hosting.sh" https://site.web.app "$WORK/dist"
+unset FAKE_PROTECTED_CODE
+check "hosting: verificación por HTTP rechazada" '!0:por HTTPS' bash "$CD/verify-hosting.sh" http://site.web.app "$WORK/dist"
 
 # ---------- preflight (solo lectura) ----------
 # Repositorio de migraciones del bloque anterior: BASE es el commit de la imagen migrate "desplegada".
@@ -268,12 +283,12 @@ assert "preflight: publica service-url = status.url" grep -qx 'service-url=https
 # ---------- deploy-hosting ----------
 host_state() {
   reset_state; H="$WORK/host-$RANDOM"; mkdir -p "$H/frontend" "$H/artefacto/dist/assets"
-  echo '{"hosting":{"site":"site","public":"frontend/dist"}}' > "$H/firebase.json"
+  echo '{"hosting":{"site":"site","public":"frontend/dist","rewrites":[{"source":"/api{,/**}","run":{"serviceId":"svc","region":"r"}},{"source":"**","destination":"/index.html"}]}}' > "$H/firebase.json"
   cp "$WORK/dist/index.html" "$H/artefacto/dist/"; cp "$WORK/dist/assets/index-Ab12.js" "$H/artefacto/dist/assets/"
   (cd "$H/artefacto" && find dist -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
   cp "$WORK/dist/index.html" "$FAKE_SITE/index.html"
 }
-hosting() { (cd "$H" && env DIST_DIR="$H/artefacto" HOSTING_URL=https://site.web.app API_BASE_URL=https://api.example.run.app/api \
+hosting() { (cd "$H" && env DIST_DIR="$H/artefacto" HOSTING_URL=https://site.web.app \
   PREV_HOSTING_VERSION=sites/site/versions/v1 FIREBASE_TOOLS_VERSION=0.0.0 COMMIT_SHA="$SHA" RUN_ID=42 bash "$CD/deploy-hosting.sh"); }
 host_state
 check "hosting: build verificado, deploy y sitio comprobado" 0 hosting
@@ -281,6 +296,9 @@ assert "hosting: solo --only hosting" called "deploy --only hosting --project p-
 host_state; echo 'alterado' >> "$H/artefacto/dist/index.html"
 check "hosting: build alterado no se publica" '!0:no coincide con su SHA256SUMS' hosting
 assert "hosting: con build alterado no se llamó a firebase" not_called "npx"
+host_state; jq '.hosting.rewrites |= reverse' "$H/firebase.json" > "$H/t" && mv "$H/t" "$H/firebase.json"
+check "hosting: rewrite de /api después del de la SPA no se publica" '!0:no envía /api a svc' hosting
+assert "hosting: con el rewrite mal ordenado no se llamó a firebase" not_called "npx"
 host_state; export FAKE_NPX_RC=1
 check "hosting: error de firebase corta" '!0:firebase deploy falló' hosting
 host_state; export FAKE_HOSTING_UNCHANGED=1
@@ -291,6 +309,7 @@ reset_state
 results='{"guard":{"result":"success","outputs":{}},"preflight":{"result":"success","outputs":{"prev-revision":"svc-old","prev-migrate-image":"m@sha256:1","prev-expirations-image":"a@sha256:2","prev-hosting-version":"sites/site/versions/v1"}},"publish":{"result":"success","outputs":{"api-image":"a@sha256:3"}},"migrate":{"result":"failure","outputs":{}},"deploy-api":{"result":"skipped","outputs":{}},"update-expirations":{"result":"skipped","outputs":{}},"deploy-hosting":{"result":"skipped","outputs":{}}}'
 check "report: resumen con estado parcial" 0 env RESULTS="$results" MODE=deploy COMMIT_SHA="$SHA" EVIDENCE_DIR="$FAKE_STATE/ev" bash "$CD/report.sh"
 assert "report: rollback del Job migrate (modificado antes de fallar)" grep -q "jobs update mj --region=r --image=m@sha256:1" "$GITHUB_STEP_SUMMARY"
+assert "report: advierte la incompatibilidad con versiones previas a D4.2" grep -q "no reconoce Argon2id" "$GITHUB_STEP_SUMMARY"
 assert "report: sin rollback de API (no se tocó)" not_grep "update-traffic" "$GITHUB_STEP_SUMMARY"
 assert "report: evidencia JSON válida" jq -e '.etapas.migrate == "failure"' "$FAKE_STATE/ev/despliegue.json"
 

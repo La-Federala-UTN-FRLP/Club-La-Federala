@@ -224,6 +224,8 @@ export const COLUMNAS_INVENTARIO: Columna<InventarioFila>[] = [
     { titulo: 'ID de lote', ancho: 11, valor: (f) => f.loteId },
     { titulo: 'Fracción', ancho: 10, valor: (f) => f.fraccion },
     { titulo: 'N.º de lote', ancho: 12, valor: (f) => f.numero },
+    // Texto, no número: Excel perdería los ceros a la izquierda. Vacía si el lote no tiene partida.
+    { titulo: 'N.º de partida', ancho: 18, valor: (f) => f.partida },
     { titulo: 'Estado', ancho: 16, valor: (f) => etiquetaEstadoLote(f.estado) },
     { titulo: 'Subestado constructivo', ancho: 22, valor: (f) => etiquetaSubestado(f.subestado) },
     { titulo: 'Precio (USD)', ancho: 18, valor: (f) => montoExcel(f.precio), formato: formatoMoneda('USD') },

@@ -5304,3 +5304,259 @@ No se agregan mecanismos de rollback ni cambios de infraestructura. El procedimi
 - Integración PostgreSQL 17 (`TZ=UTC`): 22 suites y 415 tests OK. Incluye la nueva `monedas.modelo.int.test.ts` (22 tests: herencia, rectificaciones y rechazos, los 3 pares de concurrencia en ambos órdenes, M3, reporte, backfill y aborto de la migración ante una contradicción).
 - Frontend: `vitest run` 34 archivos y 262 tests OK; `npm run lint:baseline` sin errores nuevos; `npm run build` OK.
 - No verificado: recorrido manual en el navegador, migración sobre una copia de staging, Vertex AI real (solo mocks).
+
+### AI-068 — Partida inmobiliaria del lote: campo propio, separado del número de partido (#429)
+
+**Fecha:** 2026-12-14
+**Área:** Backend / Lotes, Reportes / Prisma; Frontend / Lotes; OpenAPI
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+`Lote.numPartido` (`Int @default(62)`) es el número de **partido** (PDO), pero el frontend lo rotulaba como partida en el alta, el editor, la ficha y la tabla: todos los lotes mostraban "62" como partida. La partida inmobiliaria de ARBA no tenía dónde guardarse. La decisión D1 de la migración de datos (CCLF-MIG-001, #315) la escribía en la descripción como "Partida ARBA <número>", lo que impedía buscarla o mostrarla como dato propio.
+
+#### Prompt / intención
+
+Implementar #429 siguiendo los patrones existentes: campo `partida` opcional y sin default, sin tocar `numPartido`; validación, alta, edición, búsqueda y reporte; rótulos corregidos en el frontend; OpenAPI y tests. Sin commits y sin escribir en la base compartida. En una segunda vuelta se pidió que "N° de Partido" arranque en 62 en el alta, editable en ese momento o después. Al revisar esta entrada, la responsable pidió que no se repita la combinación de partido y partida.
+
+#### Propuesta generada por IA
+
+- **Modelo:** `Lote.partida String?`. Migración `20261214130000_agregar_partida_a_lote`: agrega una columna `TEXT` nullable, sin datos que migrar, y el índice único `(numPartido, partida)`.
+- **Validación:** texto recortado, hasta 30 caracteres, solo dígitos, guion y barra (`^[\d/-]*$`). Vacío o `null` se guardan como `null`, para poder borrarla. Un número JSON se rechaza (400): ya perdió los ceros a la izquierda.
+- **Unicidad:** `@@unique([numPartido, partida])`. El choque, al crear o al editar cualquiera de los dos datos, responde 409 con "Ya existe otro lote con esa partida en el mismo partido.", y el formulario lo muestra en el campo de la partida.
+- **Búsqueda:** `GET /lotes?partida=` por texto contenido (vacío: 400), combinable con los demás filtros. La búsqueda de texto del tablero y la del mapa, que corren en el frontend, también la incluyen.
+- **Reporte de inventario:** `partida` en cada fila del JSON y columna "N.º de partida" en el Excel, como texto y vacía si no se cargó. La tabla en pantalla no cambia.
+- **Frontend:** `numPartido` pasa a "N° de Partido" y la partida es un campo opcional aparte en el alta, el editor y la ficha. `getNumPartida` devuelve la partida (vacía si no hay), nunca el partido. El editor envía la partida solo si cambió, y solo en ese caso la valida: una ya guardada con otro formato no impide editar el resto del lote.
+- **Default de partido:** el alta precarga 62, el mismo default del backend. El `.default(62)` del schema del formulario nunca se aplicaba, porque el campo arrancaba vacío, y el usuario tenía que tipearlo.
+
+#### Validación humana
+
+La responsable del issue confirmó dos puntos: que las inmobiliarias vean la partida y que "N° de Partido" arranque en 62 y sea editable. Además corrigió la propuesta inicial de la IA, que no verificaba unicidad: la regla es sobre el par partido + partida, no sobre la partida sola.
+
+#### Decisión adoptada
+
+- **Texto y no entero:** conserva ceros a la izquierda, guiones y barras.
+- **Máximo de 30 caracteres:** una partida con partido y dígito verificador (`062-012345-6`) ocupa unos 12; 30 deja margen para otras formas de escribirla sin admitir texto libre. Es una regla de validación: la columna no tiene límite.
+- **Única dentro del partido:** 62/234567 y 55/234567 pueden coexistir; dos lotes 62/234567, no. La garantiza la base, también ante dos altas simultáneas. Los lotes sin partida no chocan entre sí.
+- **Se compara el texto exacto:** `0234567`, `234567` y `23-4567` cuentan como partidas distintas. No se normaliza ni se exige un formato: el issue pide validar solo largo y caracteres.
+- **Permisos:** la ven todos los roles que ven el lote, incluida INMOBILIARIA. La editan ADMINISTRADOR y GESTOR; TECNICO recibe 403, igual que con los demás campos fuera de subestado y superficie.
+
+Alternativas descartadas: reutilizar o renombrar `numPartido` (es un dato distinto y obligatorio), hacer única la partida sola (rechazaría partidas válidas de otro partido) y dejar la partida en la descripción (D1).
+
+Pendiente: el repositorio no tiene script ni plantilla de carga de lotes. D1 de CCLF-MIG-001 tiene que actualizarse para que la carga escriba en `partida` y no en la descripción.
+
+#### Evidencia / archivos relacionados
+
+- Backend: `prisma/schema.prisma`, `prisma/migrations/20261214130000_agregar_partida_a_lote/`, `src/validations/lote.validation.ts`, `src/services/lote.service.ts`, `src/services/reporte.service.ts`, `src/services/reporte.excel.ts`, `src/types/interfacesCCLF.d.ts`, `documents/documentacionApi.yaml`.
+- Frontend: `Cards/Lotes/` (`LoteCrearCard`, `LoteEditarCard`, `LoteVerCard`, `lotePayload.js`), `Table/TablaLotes/utils/getters.js`, `lib/api/lotes.js`, `lib/validations/loteCreate.schema.js`, `utils/applyLoteFilters.js`, `utils/search/fields/loteSearchFields.js`.
+- Tests nuevos: `Backend/tests/integration/lotes.partida.int.test.ts` y `frontend/src/components/Cards/Lotes/partida.lotes.test.jsx`. Actualizados: validación, service, rutas, reporte de inventario, contrato OpenAPI y `lotePayload.test.js`.
+- `docs/architecture/backend.md` (filtros de `GET /lotes`).
+- Validación local, después de rebasar sobre `main` con #441 y #442:
+  - backend: typecheck OK; 130 suites y 4681 tests unitarios, incluido el contrato OpenAPI;
+  - integración (PostgreSQL 17 descartable, migraciones aplicadas desde cero): 24 suites y 427/427;
+  - frontend: 37 archivos y 301/301, build OK, ESLint sin errores nuevos;
+  - API levantada sobre una base QA descartable: login, edición de la partida y búsqueda por partida (antes de agregar la unicidad).
+
+
+### AI-069 — Seguridad documental (#408, T-09, R-12, C-09)
+
+#### Contexto
+
+En `128c18ac` el validador de multipart considera MIME, extensión y tamaño por separado. La emisión de URLs concede 3600 segundos y calcula el vencimiento al volver del proveedor. La purga puede entrar directamente sobre un documento activo y su borrado del objeto antecede al borrado de la fila.
+
+#### Decisiones y alcance de la revisión
+
+- **D1.** Exigir la correspondencia MIME, extensión y firma inicial en subida y sustitución, con 20 MB como máximo. PDF exige `%PDF-` en el byte cero. JPEG acepta `.jpg` y `.jpeg`. WebP también valida el tamaño RIFF y el primer chunk identificador. La firma es una comprobación inicial. C-09 queda documentada con los riesgos de archivos malformados y contenido activo.
+- **D2.** Vigencia de 300 s para BOLETO, ESCRITURA y OTRO, y de 900 s para PLANO e IMAGEN. Se preserva la transferencia directa y se pide otra firma bajo demanda. El visor usa el Blob que ya descargó. La política acota la exposición residual a la vigencia de las firmas ya emitidas, incluso tras la baja o el cierre de sesión. T-09 se satisface en su alcance documental. Las cabeceras generales y CSP siguen en #409.
+- **D3.** Propuesta R-12 implementada para revisión. Purga solo de `ELIMINADO` por ADMINISTRADOR. Un operativo devuelve 409. Restauración y purga comparten el lock de fila. Restaurar un contractual mantiene el orden Venta → Archivo. Restaurar exige confirmar presencia del objeto. El reintento de purga admite una ausencia inequívoca del objeto.
+
+D1 y D2 son decisiones técnicas adoptadas para esta implementación local. R-12 requiere aceptación formal. El control implementado para C-09 deja pendiente cualquier aceptación global del riesgo residual por el Club.
+
+#### Alternativas y límites
+
+Se evitó una dependencia de detección externa, la ampliación de vigencia para todos los documentos y la intermediación de los binarios en la API. El prechequeo de estado sin lock deja una carrera. Un lock en memoria no coordina instancias. La transacción local con comprobación de presencia cubre borrados confirmados y fallos de persistencia posteriores. Un borrado remoto de resultado indeterminado puede completarse después de una restauración y dejar la fila `OPERATIVO` sin objeto. Esta decisión de integridad debe evaluarse antes del go-live. Las alternativas pendientes son una intención durable de purga con reconciliación y la restauración hacia una clave de almacenamiento nueva. [Secuencia del fallo](docs/qa/issue-408-seguridad-documental.md#riesgo-residual-de-purga)
+
+#### Evidencia
+
+[Matriz de resolución, casos de concurrencia y resultados de validación](docs/qa/issue-408-seguridad-documental.md).
+### AI-070 — D4.1: identidad, ciclo de vida y administración de usuarios (#402, #403)
+
+**Fecha:** 2026-12-15
+**Área:** Backend / Usuarios, Autenticación, Inmobiliarias / Prisma; OpenAPI
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+Cada inmobiliaria admitía un solo usuario (`Inmobiliaria.userId`, única), esa asociación se editaba desde inmobiliarias sin validar el rol, los usuarios se borraban físicamente y nada impedía quedarse sin administradores. Es la primera etapa del rediseño de autenticación: JWT y bcrypt siguen hasta que existan las sesiones nuevas.
+
+#### Prompt / intención
+
+Implementar D4.1 con las decisiones ya aprobadas: varios usuarios por inmobiliaria, estados de cuenta, política de administración por rol, protección atómica del último administrador, auditoría mínima y migración que detecte inconsistencias sin corregirlas en silencio. Sin commits, sin bases remotas y sin adelantar etapas. Durante el trabajo se agregó una aclaración vinculante: la representación comercial es siempre de la inmobiliaria, nunca de la cuenta.
+
+#### Propuesta generada por IA
+
+- **Modelo:** `User.inmobiliariaId` como única fuente, `User.estado`, `User.activadoAt`, contraseña opcional y `AuditoriaUsuario`. Dos `CHECK` en la base garantizan la coherencia entre rol e inmobiliaria y entre estado y activación.
+- **Último administrador:** un lock transaccional de PostgreSQL común a toda la administración de cuentas. Después de tomarlo se releen el rol del actor, el de la cuenta objetivo y los administradores restantes.
+- **Migración:** se detiene antes de cambiar nada e informa los ids inconsistentes.
+- **API:** `DELETE /usuarios/:id` se reemplaza por `PATCH /usuarios/:id/desactivar` y `/reactivar`. `/inmobiliarias` rechaza `userId`.
+
+#### Validación humana
+
+El responsable definió de antemano el modelo, los estados, la política de roles y el alcance, y aclaró que todas las cuentas de una inmobiliaria comparten permisos y registros. Los puntos que la IA resolvió por su cuenta (abajo) quedan para su revisión en el PR.
+
+#### Decisión adoptada
+
+Definido por el responsable: ver "Decisiones generales aprobadas" en `docs/architecture/identidad-y-acceso.md`.
+
+Resuelto en la implementación:
+
+- **`activadoAt` además del estado:** sin ese dato, una cuenta inactiva no permite saber si vuelve a `ACTIVO` o a pendiente.
+- **`username` deja de ser único:** ninguna función lo usa como identificador.
+- **Asignar una contraseña no activa una cuenta pendiente (`409`):** sería una activación sin su mecanismo.
+- **Un GESTOR no edita su propia cuenta** desde la administración, porque es una cuenta `GESTOR`.
+- **Al dejar de ser INMOBILIARIA, la cuenta se desvincula sola.** Para pasar a serlo hay que informar la inmobiliaria en la misma edición.
+- **El cambio de contraseña no se audita:** no está entre los eventos pedidos.
+
+Alternativas descartadas: contar administradores y después actualizar, o bloquear solo la fila del usuario (dos bajas cruzadas tocan filas distintas); transacciones `SERIALIZABLE` (obligan a reintentar); corregir en la migración los roles o asociaciones inconsistentes.
+
+Pendiente: #402 y #403 siguen abiertos. Faltan la pantalla de Usuarios, los enlaces de activación y recuperación, las sesiones opacas y el comando para crear el primer administrador. Un token emitido antes de desactivar una cuenta vuelve a servir si se la reactiva antes de su vencimiento.
+
+#### Evidencia / archivos relacionados
+
+- Backend: `prisma/schema.prisma`, `prisma/migrations/20261215120000_identidad_usuarios/`, `src/services/usuario.service.ts`, `src/services/usuarioLock.ts`, `src/services/authIdentity.service.ts`, `src/services/auth.service.ts`, `src/routes/usuario.routes.ts`, `documents/documentacionApi.yaml`, seeds y `scripts/qa/api-permisos.qa.ts`.
+- Documentación: `docs/architecture/identidad-y-acceso.md` (incluye despliegue y rollback) y RN-010. Migración declarada en `.github/cd/migraciones-aprobadas.txt`.
+- Tests nuevos: `tests/integration/usuarios.administracion.int.test.ts` (reglas por HTTP, incluido el caso de dos cuentas de una inmobiliaria), `usuarios.concurrencia.int.test.ts` e `identidad.migracion.int.test.ts`.
+- Validación local (PostgreSQL 17 descartable): 27 suites y 456/456 de integración; 130 suites unitarias, dos de ellas actualizadas al contrato nuevo y repetidas; typecheck, build y `prisma validate` OK; seeds base y QA ejecutados dos veces sin duplicados; dataset demo aplicado, verificado, replanificado sin cambios y limpiado; `qa:api` 38/38.
+
+### AI-071 — D4.2A: sesiones opacas y Argon2id en el backend (#404, #406, #407)
+
+**Fecha:** 2026-12-15
+**Área:** Backend / Autenticación, Sesiones, Seguridad / Prisma; OpenAPI
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+El JWT no se podía revocar: desactivar una cuenta y reactivarla antes del vencimiento hacía valer otra vez un token viejo, y cambiar la contraseña o cerrar sesión no invalidaba nada. El token vivía en `localStorage`, al alcance de cualquier script de la página. El límite de intentos del login usaba la IP del socket, que en Cloud Run es la del proxy: diez fallos de una persona bloqueaban a todo el Club.
+
+#### Prompt / intención
+
+Reemplazar JWT y bcrypt por sesiones opacas persistidas en PostgreSQL y Argon2id, con las decisiones de arquitectura ya aprobadas y sin compatibilidad permanente. Solo backend: React y Firebase Hosting quedan para D4.2B, en la misma rama. Sin Redis, MFA, correo ni recursos nuevos de GCP; sin commits, bases remotas ni despliegues.
+
+#### Propuesta generada por IA
+
+- **Sesión:** tabla `Sesion` con el SHA-256 de una credencial de 256 bits. Sin caché: cada request consulta PostgreSQL.
+- **Carrera entre login y revocación:** Argon2id corre sin locks; después, una transacción corta bloquea y relee la cuenta y exige que nada de lo verificado haya cambiado.
+- **CSRF:** `Origin` autorizado más una cabecera propia en todo request que modifica estado, sin segunda cookie.
+- **Límites del login:** por cuenta, por origen confiable, general y de capacidad de Argon2id, en memoria.
+
+#### Validación humana
+
+El responsable definió de antemano el modelo de sesión, los plazos, la cookie, los parámetros de Argon2id, los eventos que revocan y el alcance. Los puntos que la IA resolvió por su cuenta (abajo) quedan para su revisión en el PR.
+
+#### Decisión adoptada
+
+Definido por el responsable: sesiones en PostgreSQL, cookie `__session`, 12 horas absolutas y 30 minutos de inactividad, Argon2id con 19 MiB, 2 iteraciones y 1 hilo, revocación transaccional y retención de 30 días.
+
+Resuelto en la implementación:
+
+- **Librería `argon2`:** Node 22, admitido en local, no trae Argon2 propio.
+- **Iniciar sesión cierra la sesión anterior del mismo navegador,** que de otro modo quedaría abierta sin que nadie la pueda usar ni cerrar.
+- **Dos operaciones Argon2id a la vez y diez en espera;** el resto recibe `429`.
+- **Valores de los límites:** 10 fallos por cuenta y 50 por origen cada 15 minutos, 60 generales por minuto.
+- **En Cloud Run no se aplica el límite por origen** hasta validar de dónde sale la IP del cliente detrás de Firebase Hosting.
+- **El cambio de contraseña ahora se audita,** sin detalles. Cambia lo resuelto en AI-070.
+- **Contraseñas de 6 a 128 caracteres,** de forma transitoria hasta acordar la política con el Club.
+
+Alternativas descartadas: caché de sesiones en memoria (demora la revocación); retener el lock de la cuenta durante Argon2id (ocupa conexiones mientras se calcula); token CSRF en una segunda cookie (Firebase Hosting solo reenvía `__session`); volver a calcular el hash bcrypt al iniciar sesión (es la compatibilidad que se pidió evitar).
+
+Riesgos aceptados: los contadores son por proceso; quien conozca un email puede bloquearle el login 15 minutos; la medición de Argon2id es local y no representa a Cloud Run.
+
+El frontend anterior no funciona con este backend: se despliega junto con D4.2B (AI-072).
+
+#### Evidencia / archivos relacionados
+
+- Backend: `prisma/migrations/20261216120000_sesiones/`, `src/services/sesion.service.ts`, `password.service.ts`, `auth.service.ts` y `usuarioLock.ts`, `src/middlewares/auth.middleware.ts`, `csrf.middleware.ts` y `loginRateLimit.middleware.ts`, `src/utils/sessionCookie.ts` y `loginLimits.ts`, `documents/documentacionApi.yaml`.
+- Documentación: `docs/architecture/identidad-y-acceso.md` (contrato para React, medición, despliegue y restablecimiento de credenciales).
+- Tests nuevos: `tests/integration/sesiones.int.test.ts` y `sesiones.concurrencia.int.test.ts`; `tests/unit/security/csrf.test.ts`, `session.cookie.test.ts`, `login.limites.test.ts` y `auth.jwt-rechazado.test.ts`; `tests/unit/services/password.service.test.ts`.
+- Validación local dirigida (PostgreSQL 17 descartable): 134 suites unitarias del backend y 4789/4789 tests; 88/88 de integración en sesiones, usuarios, identidad y archivos, con las suites de concurrencia repetidas tres veces; typecheck y build OK; seeds base y QA ejecutados dos veces; dataset demo aplicado y rotado sin cambiar ids; `qa:api` 38/38; imagen productiva con Node 24 calcula y verifica Argon2id. No se corrieron las suites del frontend, el resto de la integración ni pruebas contra staging.
+
+### AI-072 — D4.2B: integración del frontend con las sesiones y API en el mismo origen (#404, #406, #407)
+
+**Fecha:** 2026-12-15
+**Área:** Frontend / Autenticación y transporte; Firebase Hosting, Docker Compose, CI/CD
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+El backend de D4.2A identifica al usuario con una cookie del mismo origen. El frontend guardaba un JWT y el usuario en `localStorage`, llamaba a Cloud Run por su URL y cerraba la sesión solo en el navegador. Además, una respuesta atrasada de una cuenta podía llegar cuando ya había entrado otra.
+
+#### Prompt / intención
+
+Completar D4.2 en la misma rama para entregar un único PR: transporte, sesión, rutas, desarrollo local, Hosting, CI/CD, pruebas y documentación. Conservar la apariencia y la seguridad documental de #444, sin dependencias, servicios ni contratos nuevos, y sin desplegar.
+
+#### Propuesta generada por IA
+
+- **Sesión local como objeto:** cada cambio crea uno nuevo y cada solicitud compara el suyo al volver. No hay eventos globales ni contadores.
+- **Identidad solo desde el backend:** nada en `localStorage`. La falla de red al comprobar la sesión es un estado propio, con reintento.
+- **Remontar la aplicación al cambiar de cuenta,** en lugar de limpiar cada pantalla.
+- **`BroadcastChannel`** con dos mensajes sin datos para coordinar pestañas.
+- **Smoke del CD sin credenciales:** un logout sin cookie confirma el control CSRF y que el origen del sitio esté autorizado.
+
+#### Validación humana
+
+El responsable definió el contrato, los estados, el tratamiento de cada error, el mismo origen y los límites de alcance. Los puntos que la IA resolvió por su cuenta (abajo) quedan para su revisión en el PR.
+
+#### Decisión adoptada
+
+Resuelto en la implementación:
+
+- **Señal de actividad:** con una interacción y más de 5 minutos sin solicitudes se envía un `HEAD /personas?limit=1`, una lectura que ya existía y admiten los cuatro roles. Evita un endpoint nuevo.
+- **La URL de la API deja de configurarse.** Se quitaron `VITE_API_BASE_URL` y las variables relacionadas. `API_PROXY_TARGET` reemplaza a `VITE_PROXI_TARGET`, que no estaba documentada.
+- **Puerto 5173 fijo en desarrollo:** es el origen que autoriza el backend.
+- **Rewrite sin `pinTag`:** Hosting sigue a la revisión que tenga el tráfico, como ya hace el CD.
+
+Alternativas descartadas: un latido periódico (mantendría viva la sesión de quien se fue); sincronizar por `localStorage` (deja rastros y no hace falta); reenviar una escritura después de volver a entrar (podría duplicar operaciones o ejecutarlas con otra cuenta).
+
+Riesgos aceptados: si la sesión vence, se pierde lo escrito en un formulario; Hosting corta a los 60 segundos.
+
+Pendiente: comprobar el rewrite, la cookie y los permisos del deployer en staging. Hasta entonces no se puede cerrar #407.
+
+#### Evidencia / archivos relacionados
+
+- Frontend: `src/lib/auth/session.js`, `api.js` y `activity.js`, `src/lib/http/http.js`, `src/app/providers/AuthProvider.jsx`, `src/app/routes/ProtectedRoute.jsx`, `src/components/EstadoSesion.jsx`, `vite.config.js`.
+- Infraestructura: `firebase.json`, `docker-compose.yml`, `.github/workflows/frontend-ci.yml` y `staging-cd.yml`, `.github/scripts/cd/`.
+- Documentación: `docs/architecture/identidad-y-acceso.md` (mismo origen, sesión en el navegador y transición en staging).
+- Tests nuevos: `AuthProvider.test.jsx`, `http.test.js` y `activity.test.js`.
+- Validación local: 41 archivos y 356/356 tests del frontend; preparación 9/9; baseline de ESLint sin errores nuevos; builds genérico y de Hosting, sin URL de backend en el bundle; backend con 134 suites unitarias y 4789/4789 tests, typecheck, build y `prisma validate`; integración completa sobre PostgreSQL 17, 30 suites y 511/511 tests; seeds base y QA, y `qa:api` 38/38; tests de los scripts del CD 76/76; imágenes de runtime y de migraciones construidas, con las migraciones aplicadas, el arranque en modo producción y la comprobación de sesión del smoke. Recorrido en Chrome con login real a través del proxy de Vite, 26/26 comprobaciones: ingreso, recarga, dos pestañas, 403, sesión cerrada desde el servidor, backend caído, logout fallido y documentos, con el almacenamiento simulado. No se hizo ninguna prueba en staging.
+
+### AI-073 — Prioridades, búsqueda remota de personas y permisos del mapa (#410)
+
+- **Fecha:** 2026-12-15.
+- **Alcance:** A2-004, A1-007 y A2-003 del diagnóstico integral v1.0. Rama local para revisión independiente.
+
+#### Prompt / intención
+
+Reducir solicitudes y volumen transferido en flujos ordinarios, preservar restricciones comerciales y separar las capacidades de creación y lectura en el mapa.
+
+#### Propuesta generada por IA
+
+- Tomar la prioridad del lote de la proyección ya disponible. Para refrescar una operación, consultar el detalle del lote afectado con la misma proyección.
+- Compartir un único buscador remoto entre propietarios, copropietarios, inquilinos, clientes y compradores. Usar 300 ms, dos caracteres significativos y diez resultados. Conservar las selecciones con los datos del formulario o de la asociación existente.
+- Limitar la búsqueda del lado servidor, dentro de las vistas autorizadas, y conservar el filtro local de la pantalla de administración de personas. Usar coincidencias por términos con normalización Unicode de PostgreSQL 17.
+- Mostrar y consultar una operación del mapa con la capacidad correspondiente. Reusar la reserva autorizada al pasar al detalle del lote y mantener el descarte de respuestas tardías y la firma de las imágenes.
+
+#### Validación humana
+
+El responsable fijó alcance, parámetros iniciales, invariantes y criterios. La revisión independiente de la implementación y la aceptación permanecen pendientes.
+
+#### Decisión adoptada
+
+La ausencia de la colección de prioridad es un dato desconocido y la acción de alta queda deshabilitada. Los operadores conservan las selecciones al cambiar el término de búsqueda. La selección múltiple excluye personas ya elegidas dentro del límite recibido. El endpoint conserva el contrato de filtros, límites y conteo, y la UI continúa delegando las mutaciones y el ownership a la API. Para INMOBILIARIA y TÉCNICO, el mapa mantiene visible el estado comercial del lote vendido que el servidor entrega.
+
+#### Evidencia / archivos relacionados
+
+- Proyección compartida en el servicio de lotes y búsqueda por términos en el servicio de personas.
+- Selectores de personas, tabla de lotes, panel del mapa y pruebas de regresión.
+- Contrato OpenAPI e informe de QA en [issue-410-rendimiento-ux.md](docs/qa/issue-410-rendimiento-ux.md).
+
+Tras el merge de #449, el descarte en el selector y el mapa reutiliza la identidad efectiva de D4.2 y cubre la lectura del cuerpo de la respuesta. El reingreso con la misma cuenta, las respuestas 401 y 403 tardías y la renovación de la firma del mapa se verifican en las pruebas de frontend. Los parámetros y el alcance de la búsqueda se conservan.

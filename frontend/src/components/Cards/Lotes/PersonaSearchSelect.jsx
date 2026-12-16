@@ -1,211 +1,135 @@
-import { useState, useRef, useEffect, useMemo } from 'react';
-import { Info } from 'lucide-react';
-import { applySearch } from '../../../utils/personaSearch.js';
+import { createElement, useId, useState } from "react";
+import { Info } from "lucide-react";
+import { useAuth } from "../../../app/providers/AuthProvider.jsx";
+import usePersonaSearch from "../../../hooks/usePersonaSearch.js";
 
-/**
- * Componente reutilizable para búsqueda y selección de personas
- * 
- * @param {string} label - Etiqueta del campo
- * @param {number|string|null} value - ID de la persona seleccionada
- * @param {Function} onSelect - Callback cuando se selecciona una persona (recibe el ID)
- * @param {Array} personas - Lista de personas disponibles
- * @param {boolean} loading - Si está cargando las personas
- * @param {string} placeholder - Placeholder del input
- * @param {string} tooltipText - Texto del tooltip de ayuda
- * @param {boolean} disabled - Si el campo está deshabilitado
- * @param {string} error - Mensaje de error a mostrar
- * @param {boolean} required - Si el campo es obligatorio
- */
-export default function PersonaSearchSelect({
+function nombrePersona(p, id) {
+  return p?.razonSocial || [p?.nombre, p?.apellido].filter(Boolean).join(" ") || `Persona ${id}`;
+}
+
+function sessionKey(user) {
+  return JSON.stringify([user?.id, user?.role, user?.roles, user?.inmobiliariaId]);
+}
+
+export function PersonaFormSession({ form: Form, ...props }) {
+  const user = useAuth()?.user;
+  return createElement(Form, { ...props, key: sessionKey(user) });
+}
+
+export default function PersonaSearchSelect({ scope, ...props }) {
+  const user = useAuth()?.user;
+  return <PersonaSearchField key={JSON.stringify([sessionKey(user), scope])} authenticated={Boolean(user)} {...props} />;
+}
+
+function PersonaSearchField({
+  authenticated,
   label,
   value,
+  selected,
   onSelect,
-  personas = [],
-  loading = false,
+  excludeIds = [],
   placeholder = "Buscar por nombre, apellido o DNI",
   tooltipText = "Si no aparece en la lista, primero registrá a la persona en el módulo Personas.",
   disabled = false,
   error = null,
-  required = false,
-  noLabel = false, // cuando true: omite el field-label y renderiza solo el input
+  noLabel = false,
 }) {
-  const [busqueda, setBusqueda] = useState(null);
-  const inputRef = useRef(null);
-  const dropdownRef = useRef(null);
-  const inputElementRef = useRef(null);
-  // Generar ID único estable para el input
-  const inputIdRef = useRef(`persona-search-${label.toLowerCase().replace(/\s+/g, '-')}-${Math.random().toString(36).substr(2, 9)}`);
+  const [query, setQuery] = useState(null);
+  const [picked, setPicked] = useState(null);
+  const inputId = useId();
+  const search = usePersonaSearch(query, authenticated && !disabled);
+  const selectedId = selected?.id ?? selected?.idPersona;
+  const current = String(selectedId) === String(value) ? selected
+    : String(picked?.id) === String(value) ? picked
+      : null;
+  const displayText = value ? nombrePersona(current, value) : "";
+  const results = search.results.filter((p) => {
+    const id = Number(p?.id ?? p?.idPersona);
+    return Number.isInteger(id) && id > 0 && (p.estado ?? "OPERATIVO") === "OPERATIVO"
+      && !excludeIds.some((excluded) => String(excluded) === String(id));
+  });
 
-  // Cerrar dropdown al hacer click fuera
-  useEffect(() => {
-    function handleClickOutside(event) {
-      if (
-        inputRef.current &&
-        !inputRef.current.contains(event.target) &&
-        dropdownRef.current &&
-        !dropdownRef.current.contains(event.target)
-      ) {
-        setBusqueda(null);
-      }
-    }
-    if (busqueda !== null) {
-      document.addEventListener("mousedown", handleClickOutside);
-      return () => document.removeEventListener("mousedown", handleClickOutside);
-    }
-  }, [busqueda]);
-
-  // Obtener la persona seleccionada para mostrar en el input
-  const personaSeleccionada = useMemo(() => {
-    if (!value) return null;
-    return personas.find((p) => `${p.id ?? p.idPersona}` === `${value}`);
-  }, [personas, value]);
-
-  // Filtrar personas por búsqueda
-  const personasFiltradas = useMemo(() => {
-    if (!busqueda || !busqueda.trim()) {
-      return [];
-    }
-    return applySearch(personas, busqueda).slice(0, 10); // Limitar a 10 resultados
-  }, [personas, busqueda]);
-
-  // Obtener texto a mostrar en el input
-  const displayText = useMemo(() => {
-    if (busqueda !== null && busqueda !== undefined) {
-      return busqueda;
-    }
-    if (personaSeleccionada) {
-      const nombre = personaSeleccionada.nombre ?? "";
-      const apellido = personaSeleccionada.apellido ?? "";
-      const razonSocial = personaSeleccionada.razonSocial;
-      return razonSocial || `${nombre} ${apellido}`.trim() || `Persona ${personaSeleccionada.id}`;
-    }
-    return "";
-  }, [busqueda, personaSeleccionada]);
-
-  const handleInputChange = (e) => {
-    const inputValue = e.target.value;
-    setBusqueda(inputValue);
-    
-    // Si el usuario está escribiendo, limpiar selección si hay texto que no coincide
-    if (inputValue) {
-      if (personaSeleccionada) {
-        const nombre = personaSeleccionada.nombre ?? "";
-        const apellido = personaSeleccionada.apellido ?? "";
-        const razonSocial = personaSeleccionada.razonSocial;
-        const displayText = razonSocial || `${nombre} ${apellido}`.trim();
-        if (!displayText.toLowerCase().includes(inputValue.toLowerCase())) {
-          onSelect?.(null);
-        }
-      }
-    } else {
-      onSelect?.(null);
-    }
-  };
-
-  const handleFocus = (e) => {
-    // Al hacer focus, si hay persona seleccionada y no hay texto de búsqueda activa, activar modo búsqueda
-    if (personaSeleccionada && busqueda === null) {
-      setBusqueda("");
-      onSelect?.(null);
-      setTimeout(() => {
-        e.target.select();
-      }, 0);
-    }
-  };
-
-  const handleSelectPersona = (personaId) => {
-    onSelect?.(Number(personaId));
-    setBusqueda(null);
-    inputElementRef.current?.blur();
-  };
-
-  // Bloque de input reutilizable (usado en ambos modos: con y sin label)
   const inputBlock = (
-    <div ref={inputRef} className="propietario-search-wrapper">
+    <div
+      className="propietario-search-wrapper"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setQuery(null);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && query !== null) {
+          e.stopPropagation();
+          setQuery(null);
+        }
+      }}
+    >
       <div className="propietario-search-input-wrapper">
         <input
-          ref={inputElementRef}
-          id={inputIdRef.current}
+          id={inputId}
           className={`field-input ${error ? "is-invalid" : ""}`}
           type="text"
-          placeholder={loading ? "Cargando..." : placeholder}
-          value={displayText}
-          onChange={handleInputChange}
-          onFocus={handleFocus}
-          disabled={disabled}
+          placeholder={placeholder}
+          aria-label={noLabel ? (label || placeholder) : undefined}
+          aria-invalid={error ? true : undefined}
+          value={disabled ? displayText : (query ?? displayText)}
+          onChange={(e) => setQuery(e.target.value)}
+          onFocus={(e) => e.currentTarget.select()}
+          disabled={disabled || !authenticated}
         />
-        <svg
-          width="18"
-          height="18"
-          viewBox="0 0 24 24"
-          className="propietario-search-icon"
-        >
+        <svg width="18" height="18" viewBox="0 0 24 24" className="propietario-search-icon" aria-hidden="true">
           <circle cx="11" cy="11" r="7" stroke="#666" strokeWidth="2" fill="none" />
           <line x1="16.5" y1="16.5" x2="21" y2="21" stroke="#666" strokeWidth="2" />
         </svg>
         {tooltipText && (
-          <span
-            className="propietario-info-icon-inline"
-            data-tooltip={tooltipText}
-          >
+          <span className="propietario-info-icon-inline" data-tooltip={tooltipText}>
             <Info size={16} />
           </span>
         )}
       </div>
-      {busqueda !== null && busqueda !== undefined && busqueda !== "" && (
-        <div ref={dropdownRef} className="propietario-dropdown">
-          {personasFiltradas.length === 0 ? (
-            <div className="propietario-dropdown-empty">Sin resultados</div>
-          ) : (
-            personasFiltradas.map((p) => {
-              const id = p.id ?? p.idPersona;
-              const nombre = p.nombre ?? "";
-              const apellido = p.apellido ?? "";
-              const razonSocial = p.razonSocial;
-              const identificadorTipo = p.identificadorTipo;
-              const identificadorValor = p.identificadorValor;
-              const displayText = razonSocial || `${nombre} ${apellido}`.trim() || `Persona ${id}`;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  className="propietario-dropdown-item"
-                  onClick={() => handleSelectPersona(id)}
-                >
-                  <div className="propietario-dropdown-item-name">{displayText}</div>
-                  {identificadorValor && (
-                    <div className="propietario-dropdown-item-id">
-                      {identificadorTipo ? `${identificadorTipo} ${identificadorValor}` : identificadorValor}
-                    </div>
-                  )}
-                </button>
-              );
-            })
+      {query !== null && displayText && !disabled && (
+        <small>Seleccionado: {displayText}</small>
+      )}
+      {search.canSearch && (
+        <div className="propietario-dropdown">
+          {search.loading && <div className="propietario-dropdown-empty" role="status">Buscando…</div>}
+          {search.error && <div className="propietario-dropdown-empty" role="alert">No se pudo buscar personas.</div>}
+          {!search.loading && !search.error && results.length === 0 && (
+            <div className="propietario-dropdown-empty" role="status">Sin resultados</div>
           )}
+          {results.map((p) => {
+            const id = Number(p.id ?? p.idPersona);
+            return (
+              <button
+                key={id}
+                type="button"
+                className="propietario-dropdown-item"
+                onClick={() => {
+                  const persona = { ...p, id };
+                  if (value !== undefined) setPicked(persona);
+                  onSelect?.(id, persona);
+                  setQuery(null);
+                }}
+              >
+                <div className="propietario-dropdown-item-name">{nombrePersona(p, id)}</div>
+                {p.identificadorValor && (
+                  <div className="propietario-dropdown-item-id">
+                    {[p.identificadorTipo, p.identificadorValor].filter(Boolean).join(" ")}
+                  </div>
+                )}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>
   );
 
-  // Modo sin label: renderiza solo el input (sin field-row, sin cuadrado vacío)
-  if (noLabel) {
-    return (
-      <div className={`field-value p0 ${error ? "hasError" : ""}${disabled ? " is-readonly is-locked" : ""}`}>
-        {inputBlock}
-      </div>
-    );
-  }
+  const fieldClass = `field-value p0${disabled ? " is-readonly is-locked" : ""}`;
+  if (noLabel) return <div className={fieldClass}>{inputBlock}</div>;
 
   return (
-    <div className={`field-row ${error ? "hasError" : ""}`}>
-      <div className="field-label">
-        <label htmlFor={inputIdRef.current} style={{ cursor: disabled ? "not-allowed" : "pointer" }}>
-          {label}
-        </label>
-      </div>
-      <div className={`field-value p0${disabled ? " is-readonly is-locked" : ""}`}>
-        {inputBlock}
-      </div>
+    <div className={`field-row${error ? " hasError" : ""}`}>
+      <div className="field-label"><label htmlFor={inputId}>{label}</label></div>
+      <div className={fieldClass}>{inputBlock}</div>
     </div>
   );
 }

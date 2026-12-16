@@ -11,6 +11,9 @@ import {
 import { Inmobiliaria as PrismaInmobiliaria, EstadoVenta, EstadoReserva, EstadoPrioridad, EstadoOperativo, OwnerPrioridad } from '../generated/prisma';
 import prisma from '../config/prisma';
 import { Prisma } from '../generated/prisma';
+import type { UsuarioActor } from './auditoriaUsuario.service';
+import { revocarSesionesDeInmobiliaria } from './sesion.service';
+import { bloquearAdministracionUsuarios } from './usuarioLock';
 
 // ==============================
 // Helper: Calcular conteos operativos para inmobiliarias
@@ -292,7 +295,6 @@ export async function createInmobiliaria(req: PostInmobiliariaRequest): Promise<
             razonSocial: req.razonSocial,
             contacto: req.contacto ?? undefined,
             comxventa: req.comxventa != null ? new Prisma.Decimal(req.comxventa) : undefined,
-            user: req.userId != null ? { connect: { id: req.userId } } : undefined,
             maxPrioridadesActivas: req.maxPrioridadesActivas ?? undefined,
             createdAt: new Date(),
             // Por defecto nace OPERATIVA (aunque Prisma lo hace por default, es bueno ser explícito)
@@ -341,7 +343,6 @@ export async function updateInmobiliaria(idActual: number, updateData: PutInmobi
   if (updateData.razonSocial !== undefined) updatePayload.razonSocial = updateData.razonSocial;
   if (updateData.contacto !== undefined) updatePayload.contacto = updateData.contacto;
   if (updateData.comxventa !== undefined) updatePayload.comxventa = new Prisma.Decimal(updateData.comxventa);
-  if (updateData.userId !== undefined) updatePayload.userId = updateData.userId;
   if (updateData.maxPrioridadesActivas !== undefined) updatePayload.maxPrioridadesActivas = updateData.maxPrioridadesActivas;
 
   const [updated, metrics] = await Promise.all([
@@ -376,35 +377,40 @@ export async function updateInmobiliaria(idActual: number, updateData: PutInmobi
 // ==============================
 // Eliminar Inmobiliaria (soft delete - estadoOperativo)
 // ==============================
-export async function eliminarInmobiliaria(id: number): Promise<PutInmobiliariaResponse> {
+// La baja y el cierre de las sesiones de sus cuentas se confirman juntos. El UPDATE va antes de revocar:
+// espera a los logins en curso de esas cuentas, y así también se cierran las sesiones que creen.
+export async function eliminarInmobiliaria(id: number, actor: UsuarioActor): Promise<PutInmobiliariaResponse> {
   try {
-    const existing = await prisma.inmobiliaria.findUnique({
-      where: { id },
-    });
+    const updated = await prisma.$transaction(async (tx) => {
+      await bloquearAdministracionUsuarios(tx);
+      const existing = await tx.inmobiliaria.findUnique({
+        where: { id },
+      });
 
-    if (!existing) {
-      const error = new Error('Inmobiliaria no encontrada') as any;
-      error.statusCode = 404;
-      throw error;
-    }
+      if (!existing) {
+        const error = new Error('Inmobiliaria no encontrada') as any;
+        error.statusCode = 404;
+        throw error;
+      }
 
-    if (existing.estadoOperativo === 'ELIMINADO') {
-      const error = new Error('La inmobiliaria ya está eliminada.') as any;
-      error.statusCode = 409;
-      throw error;
-    }
+      if (existing.estadoOperativo === 'ELIMINADO') {
+        const error = new Error('La inmobiliaria ya está eliminada.') as any;
+        error.statusCode = 409;
+        throw error;
+      }
 
-    const [updated, metrics] = await Promise.all([
-      prisma.inmobiliaria.update({
+      const eliminada = await tx.inmobiliaria.update({
         where: { id },
         data: {
           estadoOperativo: 'ELIMINADO',
           fechaBaja: new Date(),
           updateAt: new Date(),
         }
-      }),
-      calcularMetricasInmobiliaria(id)
-    ]);
+      });
+      await revocarSesionesDeInmobiliaria(tx, actor, id);
+      return eliminada;
+    });
+    const metrics = await calcularMetricasInmobiliaria(id);
 
     const mapped = toInmobiliaria(updated);
     return { 

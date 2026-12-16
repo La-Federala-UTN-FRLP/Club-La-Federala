@@ -8,11 +8,11 @@
 import { useMemo, useState, useEffect, useRef } from "react";
 import { Offcanvas } from "react-bootstrap";
 import { useAuth } from "../../app/providers/AuthProvider";
-import { can, PERMISSIONS, userPermissions } from "../../lib/auth/rbac";
-import { useNavigate } from "react-router-dom";
+import { can, PERMISSIONS, userRoles } from "../../lib/auth/rbac";
 import { getLoteById } from "../../lib/api/lotes";
+import { withCurrentSession } from "../../lib/http/http";
 import { useToast } from "../../app/providers/ToastProvider";
-import { getArchivosByLote, getFileSignedUrl } from "../../lib/api/archivos";
+import { getArchivosByLote } from "../../lib/api/archivos";
 import SuccessAnimation from "../Cards/Base/SuccessAnimation.jsx";
 import LoteImageCarousel from "./LoteImageCarousel";
 import StatusBadge, { fmtEstadoLote } from "../Table/TablaLotes/cells/StatusBadge";
@@ -27,11 +27,7 @@ import { getVentaAsociadaByLoteId } from "../../lib/api/ventas";
 import { isLoteReservable } from "../../utils/loteStates";
 import "../Cards/Base/cards.css";
 
-// Helper para verificar si es inmobiliaria
-const isInmobiliaria = (user) => {
-  const perms = new Set(userPermissions(user));
-  return perms.has(PERMISSIONS.RES_ACCESS) && !perms.has(PERMISSIONS.SALE_ACCESS);
-};
+const EMPTY_TOAST = { error: () => {}, info: () => {} };
 
 // Helper para formatear valores
 const safe = (v) => {
@@ -59,7 +55,14 @@ const fmtSurface = (v) => {
   return `${n.toLocaleString("es-AR", { maximumFractionDigits: 2 })} m²`;
 };
 
-export default function LoteSidePanel({
+export default function LoteSidePanel(props) {
+  const user = useAuth()?.user ?? null;
+  const session = JSON.stringify([user?.id, userRoles(user), user?.inmobiliariaId]);
+  return <LoteSidePanelContent key={session} {...props} user={user} />;
+}
+
+function LoteSidePanelContent({
+  user,
   show,
   onHide,
   selectedLotId,
@@ -68,14 +71,17 @@ export default function LoteSidePanel({
   onLoteUpdated,
   mapHighlight = null,
 }) {
-  // TODOS LOS HOOKS DEBEN IR AQUÍ, ANTES DE CUALQUIER RETURN CONDICIONAL
-  const navigate = useNavigate();
-  const authContext = useAuth();
-  const user = authContext?.user || null;
-  const { error: showError, info: showInfo } = useToast() || { error: () => {}, info: () => {} };
+  const { error: showError, info: showInfo } = useToast() || EMPTY_TOAST;
+  const canCreateReserva = can(user, PERMISSIONS.RES_CREATE);
+  const canViewReserva = can(user, PERMISSIONS.RES_VIEW);
+  const canViewVenta = can(user, PERMISSIONS.SALE_VIEW);
+  const canEdit = can(user, PERMISSIONS.LOT_EDIT);
+  const canViewDetail = can(user, PERMISSIONS.LOT_VIEW);
+  const isInmo = user?.role === "INMOBILIARIA";
+  const inmobiliariaId = user?.inmobiliariaId;
 
   // Estado para el lote completo cargado
-  const [currentLot, setCurrentLot] = useState(null);
+  const [loadedLot, setCurrentLot] = useState(null);
   const [loading, setLoading] = useState(false);
   const [descripcionExpanded, setDescripcionExpanded] = useState(false);
   const [loteImages, setLoteImages] = useState([]);
@@ -93,44 +99,40 @@ export default function LoteSidePanel({
   // Estados para las reservas/ventas asociadas
   const [reservaAsociada, setReservaAsociada] = useState(null);
   const [ventaAsociada, setVentaAsociada] = useState(null);
-  const [loadingReservaVenta, setLoadingReservaVenta] = useState(false);
   
   // Estados para animaciones de éxito
   const [showSuccessEdit, setShowSuccessEdit] = useState(false);
   const [showSuccessReserve, setShowSuccessReserve] = useState(false);
 
-  // Lote mostrado y estado del panel "ahora", para que los handlers async detecten si siguen vigentes.
-  const selectedLotIdRef = useRef(selectedLotId);
-  const showRef = useRef(show);
-  selectedLotIdRef.current = selectedLotId;
-  showRef.current = show;
-  const isPanelShowingLot = (lotId) =>
-    showRef.current && String(selectedLotIdRef.current) === String(lotId);
-
-  // Número de la última operación de handleReserve; cambiar de lote o cerrar el panel invalida la pendiente.
-  const reserveOpSeq = useRef(0);
-
-  // Cargar lote completo cuando se selecciona o se abre el panel
+  const currentLot = show && canViewDetail && String(loadedLot?.id) === String(selectedLotId)
+    ? loadedLot
+    : null;
+  const panelGeneration = useRef(0);
+  const panelSelection = useRef(null);
+  panelSelection.current = show ? selectedLotId : null;
+  const stillShows = (id) => panelSelection.current != null && String(panelSelection.current) === String(id);
+  const mounted = useRef(false);
   useEffect(() => {
-    reserveOpSeq.current++;
-    setLoadingReservaVenta(false);
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
-    if (!selectedLotId || !show) {
-      setCurrentLot(null);
+  useEffect(() => {
+    panelGeneration.current++;
+    setCurrentLot(null);
+    setDescripcionExpanded(false);
+    setMetadataExpanded(false);
+    setShowEditCard(false);
+    setShowReserveCard(false);
+    setShowViewCard(false);
+    setShowReservaVerCard(false);
+    setShowVentaVerCard(false);
+    setShowSuccessEdit(false);
+    setShowSuccessReserve(false);
+    setLoteImages([]);
+
+    if (!selectedLotId || !show || !canViewDetail) {
       setLoading(false);
-      setDescripcionExpanded(false); // Resetear descripción cerrada
-      // Cerrar cualquier card abierto cuando se cierra el panel
-      setShowEditCard(false);
-      setShowReserveCard(false);
-      setShowViewCard(false);
-      setShowReservaVerCard(false);
-      setShowVentaVerCard(false);
-      setReservaAsociada(null);
-      setVentaAsociada(null);
-      setLoadingReservaVenta(false);
-      setShowSuccessEdit(false);
-      setShowSuccessReserve(false);
-      setLoteImages([]);
       return;
     }
 
@@ -140,7 +142,7 @@ export default function LoteSidePanel({
     const fetchLote = async () => {
       try {
         setLoading(true);
-        const resp = await getLoteById(selectedLotId);
+        const resp = await withCurrentSession(() => getLoteById(selectedLotId));
         if (!active) return;
         const lot = resp?.data ?? resp ?? null;
         setCurrentLot(lot);
@@ -148,31 +150,15 @@ export default function LoteSidePanel({
         // Cargar imágenes del lote (misma lógica que en LoteVerCard)
         if (lot?.id) {
           try {
-            const archivos = await getArchivosByLote(lot.id);
+            const archivos = await withCurrentSession(() => getArchivosByLote(lot.id));
             if (!active) return;
             const imagenes = (archivos?.data ?? archivos ?? []).filter(
               (a) => ((a.tipo || "").toUpperCase() === "IMAGEN") && a.id
             );
 
-            const obtenerSignedUrl = async (img) => {
-              try {
-                const signedUrl = await getFileSignedUrl(img.id);
-                return typeof signedUrl === "string" && signedUrl.startsWith("http")
-                  ? signedUrl
-                  : signedUrl?.signedUrl && String(signedUrl.signedUrl).startsWith("http")
-                  ? signedUrl.signedUrl
-                  : null;
-              } catch (e) {
-                console.error("Error obteniendo URL firmada para imagen de lote:", img.id, e);
-                return null;
-              }
-            };
-
-            const urls = await Promise.all(imagenes.map(obtenerSignedUrl));
-            if (!active) return;
-            setLoteImages(urls.filter(Boolean));
+            setLoteImages(imagenes.map(({ id }) => ({ id })));
           } catch (err) {
-            if (!active) return;
+            if (!active || err?.name === "AbortError") return;
             console.error("Error cargando imágenes del lote:", err);
             setLoteImages([]);
           }
@@ -180,46 +166,11 @@ export default function LoteSidePanel({
           setLoteImages([]);
         }
         
-        // Buscar reserva/venta asociada si el lote está RESERVADO o VENDIDO
-        if (lot) {
-          const estadoUpper = String(lot.estado || lot.status || "").toUpperCase();
-          
-          if (estadoUpper === "RESERVADO") {
-            try {
-              // Reserva ACTIVA del lote, filtrada en backend y ya normalizada (sin GET por id)
-              const reservaActiva = await getReservaActivaByLoteId(lot.id);
-              if (!active) return;
-              setReservaAsociada(reservaActiva);
-              setVentaAsociada(null);
-            } catch (err) {
-              if (!active) return;
-              console.error("Error buscando reserva:", err);
-              setReservaAsociada(null);
-            }
-          } else if (estadoUpper === "VENDIDO") {
-            try {
-              // Venta asociada del lote (no CANCELADA, la más reciente). El detalle lo pide VentaVerCard al abrirse.
-              const ventaDelLote = await getVentaAsociadaByLoteId(lot.id);
-              if (!active) return;
-              setVentaAsociada(ventaDelLote);
-              setReservaAsociada(null);
-            } catch (err) {
-              if (!active) return;
-              console.error("Error buscando venta:", err);
-              setVentaAsociada(null);
-            }
-          } else {
-            setReservaAsociada(null);
-            setVentaAsociada(null);
-          }
-        }
       } catch (err) {
-        if (!active) return;
+        if (!active || err?.name === "AbortError") return;
         console.error("Error obteniendo lote por id:", err);
         showError("No pude obtener el detalle del lote.");
         setCurrentLot(null);
-        setReservaAsociada(null);
-        setVentaAsociada(null);
       } finally {
         if (active) setLoading(false);
       }
@@ -227,37 +178,13 @@ export default function LoteSidePanel({
 
     fetchLote();
     return () => { active = false; };
-  }, [selectedLotId, show, showError]);
+  }, [selectedLotId, show, showError, canViewDetail]);
 
   // Usar las imágenes cargadas desde getArchivosByLote, con fallback a las del lote
   const images = useMemo(() => {
     if (loteImages.length > 0) return loteImages;
     return currentLot ? (currentLot.images || currentLot.imagenes || []) : [];
   }, [loteImages, currentLot]);
-
-  // Permisos basados en RBAC (manejar caso cuando user es null)
-  const hasReservePermission = user ? can(user, PERMISSIONS.RES_CREATE) : false;
-  const canEdit = user ? can(user, PERMISSIONS.LOT_EDIT) : false;
-  const canViewDetail = user ? can(user, PERMISSIONS.LOT_VIEW) : false;
-
-  // Verificar si es inmobiliaria
-  const isInmo = user ? isInmobiliaria(user) : false;
-
-  // Computar acciones disponibles - ESTE USEMEMO DEBE EJECUTARSE SIEMPRE
-  const availableActions = useMemo(() => {
-    if (isInmo) {
-      return {
-        reserve: hasReservePermission,
-        edit: false,
-        viewDetail: canViewDetail,
-      };
-    }
-    return {
-      reserve: hasReservePermission,
-      edit: canEdit,
-      viewDetail: canViewDetail,
-    };
-  }, [isInmo, hasReservePermission, canEdit, canViewDetail]);
 
   // Obtener datos formateados (con valores por defecto si currentLot es null)
   const estadoRaw = currentLot ? (currentLot.estado || currentLot.status || "") : "";
@@ -274,19 +201,43 @@ export default function LoteSidePanel({
     );
   }, [currentLot]);
 
-  // Determinar el estado del lote y la lógica del botón de reserva
-  const estadoLote = useMemo(() => {
-    if (!currentLot) return null;
-    return String(currentLot.estado || currentLot.status || "").toUpperCase();
-  }, [currentLot]);
+  const estadoLote = String(estadoRaw).toUpperCase();
+  const loteId = currentLot?.id;
+  const puedeReservar = canCreateReserva && isLoteReservable(estadoLote);
 
-  // Determinar si el botón debe estar deshabilitado
-  const isReserveButtonDisabled = useMemo(() => {
-    if (!currentLot) return true;
-    const estado = estadoLote;
-    // Accionable solo si hay una acción válida: reservar, ver reserva o ver venta
-    return !(isLoteReservable(estado) || estado === "RESERVADO" || estado === "VENDIDO");
-  }, [currentLot, estadoLote]);
+  useEffect(() => {
+    setReservaAsociada(null);
+    setVentaAsociada(null);
+    if (!loteId) return;
+
+    let active = true;
+    async function cargarOperacion() {
+      try {
+        if (estadoLote === "RESERVADO" && canViewReserva) {
+          const reserva = await withCurrentSession(() => getReservaActivaByLoteId(loteId));
+          if (active && reserva && (!isInmo || (inmobiliariaId != null
+            && String(reserva.inmobiliariaId) === String(inmobiliariaId)))) {
+            setReservaAsociada({ loteId, reserva });
+          }
+        }
+        if (estadoLote === "VENDIDO" && canViewVenta) {
+          const venta = await withCurrentSession(() => getVentaAsociadaByLoteId(loteId));
+          if (active && venta) setVentaAsociada({ loteId, venta });
+        }
+      } catch (error) {
+        if (active && error?.name !== "AbortError") console.error("Error buscando la operación del lote:", error);
+      }
+    }
+    cargarOperacion();
+    return () => { active = false; };
+  }, [loteId, estadoLote, canViewReserva, canViewVenta, isInmo, inmobiliariaId]);
+
+  const reserva = canViewReserva && estadoLote === "RESERVADO" && reservaAsociada?.loteId === loteId
+    ? reservaAsociada?.reserva
+    : null;
+  const venta = canViewVenta && estadoLote === "VENDIDO" && ventaAsociada?.loteId === loteId
+    ? ventaAsociada?.venta
+    : null;
 
   // Obtener metadata de prioridades/reservas/ventas para el lote actual
   const loteMetadata = useMemo(() => {
@@ -294,6 +245,8 @@ export default function LoteSidePanel({
     
     const metaByLoteId = mapHighlight.metaByLoteId || {};
     const source = mapHighlight.source;
+    if (source === "ventas" && !canViewVenta) return null;
+    if (source === "reservas" && (!canViewReserva || (isInmo && !reserva))) return null;
     
     // Buscar metadata por el ID del lote actual
     const metadata = metaByLoteId[currentLot.id];
@@ -303,100 +256,42 @@ export default function LoteSidePanel({
     }
     
     // Retornar array completo con source
-    const items = Array.isArray(metadata) ? metadata : [metadata];
+    const items = (Array.isArray(metadata) ? metadata : [metadata]).filter((item) =>
+      !isInmo || source !== "reservas" || String(item.reservaId) === String(reserva?.id)
+    );
+    if (items.length === 0) return null;
     
     return { items, source, count: items.length };
-  }, [mapHighlight, currentLot]);
+  }, [mapHighlight, currentLot, canViewVenta, canViewReserva, isInmo, reserva]);
 
-  // Texto del botón según el estado
-  const reserveButtonText = useMemo(() => {
-    if (!currentLot) return "Reservar";
-    const estado = estadoLote;
-    if (estado === "RESERVADO") return "Ver Reserva";
-    if (estado === "VENDIDO") return "Ver Venta";
-    return "Reservar";
-  }, [currentLot, estadoLote]);
+  const handleReserve = () => {
+    if (!currentLot || !puedeReservar) return;
+    setShowReserveCard(true);
+  };
 
-  // Handlers - deben ejecutarse siempre pero solo funcionarán si currentLot existe
-  const handleReserve = async () => {
-    if (!currentLot || isReserveButtonDisabled) return;
-    const estado = estadoLote;
-    const lotId = currentLot.id;
-    const seq = ++reserveOpSeq.current;
-    // La operación deja de ser vigente si cambió el lote, se cerró el panel o arrancó otra operación.
-    const isStale = () => seq !== reserveOpSeq.current || !isPanelShowingLot(lotId);
+  const handleViewReserva = () => {
+    if (reserva) setShowReservaVerCard(true);
+  };
 
-    if (estado === "RESERVADO") {
-      // Si ya tenemos la reserva, abrir el card
-      if (reservaAsociada) {
-        setShowReservaVerCard(true);
-        return;
-      }
-      
-      // Si no la tenemos, buscarla ahora con loading
-      setLoadingReservaVenta(true);
-      try {
-        const reservaActiva = await getReservaActivaByLoteId(lotId);
-        if (isStale()) return;
-
-        if (reservaActiva) {
-          setReservaAsociada(reservaActiva);
-          setShowReservaVerCard(true);
-        } else {
-          console.warn("No se encontró reserva activa para el lote", lotId);
-          showError("No se encontró la reserva activa para este lote.");
-        }
-      } catch (err) {
-        if (isStale()) return;
-        console.error("Error buscando reserva:", err);
-        showError("Error al buscar la reserva del lote.");
-      } finally {
-        // Una operación vieja no debe pisar el loading de una más nueva.
-        if (seq === reserveOpSeq.current) setLoadingReservaVenta(false);
-      }
-    } else if (estado === "VENDIDO") {
-      // Si ya tenemos la venta, abrir el card
-      if (ventaAsociada) {
-        setShowVentaVerCard(true);
-        return;
-      }
-      
-      // Si no la tenemos, buscarla ahora con loading
-      setLoadingReservaVenta(true);
-      try {
-        // VentaVerCard pide el detalle (GET /ventas/:id) cuando se abre
-        const ventaDelLote = await getVentaAsociadaByLoteId(lotId);
-        if (isStale()) return;
-
-        if (ventaDelLote) {
-          setVentaAsociada(ventaDelLote);
-          setShowVentaVerCard(true);
-        } else {
-          console.warn("No se encontró venta para el lote", lotId);
-          showError("No se encontró la venta para este lote.");
-        }
-      } catch (err) {
-        if (isStale()) return;
-        console.error("Error buscando venta:", err);
-        showError("Error al buscar la venta del lote.");
-      } finally {
-        if (seq === reserveOpSeq.current) setLoadingReservaVenta(false);
-      }
-    } else if (isLoteReservable(estado)) {
-      setShowReserveCard(true);
-    }
+  const handleViewVenta = () => {
+    if (venta) setShowVentaVerCard(true);
   };
 
   const handleEdit = () => {
-    if (!currentLot) return;
+    if (!currentLot || !canEdit) return;
     setShowEditCard(true);
   };
 
   const handleViewDetail = () => {
-    if (!currentLot) return;
+    if (!currentLot || !canViewDetail) return;
     setShowViewCard(true);
   };
-  
+
+  const operacion = puedeReservar ? { label: "Reservar", onClick: handleReserve }
+    : reserva ? { label: "Ver Reserva", onClick: handleViewReserva }
+      : venta ? { label: "Ver Venta", onClick: handleViewVenta }
+        : null;
+
   // Handlers para cerrar los cards y volver al SidePanel
   const handleCloseEditCard = () => {
     setShowEditCard(false);
@@ -420,51 +315,50 @@ export default function LoteSidePanel({
   
   // Handler para cuando se guarda/crea algo en los cards
   const handleEditSaved = (updatedLot) => {
-    if (updatedLot) {
-      setCurrentLot(updatedLot);
-      // Notificar al Layout para que actualice el estado
-      if (typeof onLoteUpdated === "function") {
-        onLoteUpdated(updatedLot);
-      }
-    }
+    if (!mounted.current) return;
+    if (updatedLot) onLoteUpdated?.(updatedLot);
+    if (!stillShows(selectedLotId)) return;
+    if (updatedLot) setCurrentLot(updatedLot);
     setShowEditCard(false);
-    // Mostrar animación de éxito
     setShowSuccessEdit(true);
     setTimeout(() => {
-      setShowSuccessEdit(false);
+      if (mounted.current && stillShows(selectedLotId)) setShowSuccessEdit(false);
     }, 1500);
   };
-  
-  const handleReserveCreated = () => {
-    // La reserva ya fue creada: cerrar la card y mostrar éxito pase lo que pase con la sincronización
-    setShowReserveCard(false);
-    setShowSuccessReserve(true);
-    setTimeout(() => {
-      setShowSuccessReserve(false);
-    }, 1500);
 
-    if (!selectedLotId) return;
+  const handleReserveCreated = () => {
+    if (!mounted.current || !selectedLotId) return;
     const lotId = selectedLotId;
+    const generation = panelGeneration.current;
+    if (stillShows(lotId)) {
+      setShowReserveCard(false);
+      setShowSuccessReserve(true);
+      setTimeout(() => {
+        if (mounted.current && generation === panelGeneration.current) setShowSuccessReserve(false);
+      }, 1500);
+    }
 
     const syncFailed = () =>
       showInfo("La reserva se creó, pero no se pudo actualizar la vista. Recargá para ver el estado actual.");
 
     // Refrescar el lote local y notificar al Layout para que el mapa refleje el nuevo estado
-    getLoteById(lotId)
+    withCurrentSession(() => getLoteById(lotId))
       .then((resp) => {
+        if (!mounted.current) return;
         const lot = resp?.data ?? resp ?? null;
         if (!lot) {
           syncFailed();
           return;
         }
         // Estado local: solo si el panel sigue mostrando ese lote.
-        if (isPanelShowingLot(lotId)) setCurrentLot(lot);
+        if (generation === panelGeneration.current && stillShows(lotId)) setCurrentLot(lot);
         // Estado global del mapa: el lote actualizado es válido aunque el usuario ya haya cambiado de lote.
         if (typeof onLoteUpdated === "function") {
           onLoteUpdated(lot);
         }
       })
       .catch((err) => {
+        if (!mounted.current || err?.name === "AbortError") return;
         console.error("Error sincronizando lote tras crear reserva:", err);
         syncFailed();
       });
@@ -791,7 +685,7 @@ export default function LoteSidePanel({
             <>
               {/* Carrusel de imágenes */}
               <div style={{ marginBottom: "24px" }}>
-                <LoteImageCarousel images={images} />
+                <LoteImageCarousel key={selectedLotId} images={images} />
               </div>
 
               {/* Mini-resumen */}
@@ -1062,134 +956,41 @@ export default function LoteSidePanel({
                 </div>
               )}
 
-              {/* Botones de acción en el footer según roles */}
               <div className="lote-side-panel__footer">
-                {isInmo ? (
-                  <>
-                    {/* Inmobiliarias: Reservar (verde) + Ver Detalle Completo (amarillo) - ambos full-width */}
-                    {availableActions.reserve && (
+                {(canEdit || operacion) && (
+                  <div className="lote-side-panel__footer-row">
+                    {canEdit && (
+                      <button
+                        type="button"
+                        className="cclf-tab thin"
+                        onClick={handleEdit}
+                        aria-label="Editar información del lote"
+                        style={{ flex: 1 }}
+                      >
+                        Editar lote
+                      </button>
+                    )}
+                    {operacion && (
                       <button
                         type="button"
                         className="cclf-tab thin reserve"
-                        onClick={handleReserve}
-                        disabled={isReserveButtonDisabled || loadingReservaVenta}
-                        aria-label={loadingReservaVenta ? "Cargando..." : reserveButtonText}
-                        aria-disabled={isReserveButtonDisabled || loadingReservaVenta}
-                        style={{ 
-                          width: "100%",
-                          opacity: isReserveButtonDisabled ? 0.5 : 1,
-                          cursor: (isReserveButtonDisabled || loadingReservaVenta) ? "not-allowed" : "pointer",
-                          position: "relative"
-                        }}
-                        onKeyDown={(e) => {
-                          if ((e.key === "Enter" || e.key === " ") && !isReserveButtonDisabled && !loadingReservaVenta) {
-                            e.preventDefault();
-                            handleReserve();
-                          }
-                        }}
+                        onClick={operacion.onClick}
+                        style={{ flex: 1 }}
                       >
-                        {loadingReservaVenta ? (
-                          <span style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "8px" }}>
-                            <span style={{
-                              display: "inline-block",
-                              width: "14px",
-                              height: "14px",
-                              border: "2px solid currentColor",
-                              borderTopColor: "transparent",
-                              borderRadius: "50%",
-                              animation: "spin 0.6s linear infinite"
-                            }}></span>
-                            Cargando...
-                          </span>
-                        ) : (
-                          reserveButtonText
-                        )}
+                        {operacion.label}
                       </button>
                     )}
-                    {availableActions.viewDetail && (
-                      <button
-                        type="button"
-                        className="cclf-tab thin"
-                        onClick={handleViewDetail}
-                        style={{ width: "100%" }}
-                      >
-                        Ver Detalle Completo
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    {/* Admin y Gestor: Editar + Reservar lado a lado, luego Ver Detalle full-width */}
-                    {/* Técnicos: Solo Editar + Ver Detalle */}
-                    <div className="lote-side-panel__footer-row">
-                      {availableActions.edit && (
-                        <button
-                          type="button"
-                          className="cclf-tab thin"
-                          onClick={handleEdit}
-                          aria-label="Editar información del lote"
-                          style={{ flex: 1 }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              handleEdit();
-                            }
-                          }}
-                        >
-                          Editar lote
-                        </button>
-                      )}
-                      {availableActions.reserve && (
-                        <button
-                          type="button"
-                          className="cclf-tab thin reserve"
-                          onClick={handleReserve}
-                          disabled={isReserveButtonDisabled || loadingReservaVenta}
-                          aria-label={loadingReservaVenta ? "Cargando..." : reserveButtonText}
-                          aria-disabled={isReserveButtonDisabled || loadingReservaVenta}
-                          style={{ 
-                            flex: 1,
-                            opacity: isReserveButtonDisabled ? 0.5 : 1,
-                            cursor: (isReserveButtonDisabled || loadingReservaVenta) ? "not-allowed" : "pointer",
-                            position: "relative"
-                          }}
-                          onKeyDown={(e) => {
-                            if ((e.key === "Enter" || e.key === " ") && !isReserveButtonDisabled && !loadingReservaVenta) {
-                              e.preventDefault();
-                              handleReserve();
-                            }
-                          }}
-                        >
-                          {loadingReservaVenta ? (
-                            <span style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "8px" }}>
-                              <span style={{
-                                display: "inline-block",
-                                width: "14px",
-                                height: "14px",
-                                border: "2px solid currentColor",
-                                borderTopColor: "transparent",
-                                borderRadius: "50%",
-                                animation: "spin 0.6s linear infinite"
-                              }}></span>
-                              Cargando...
-                            </span>
-                          ) : (
-                            reserveButtonText
-                          )}
-                        </button>
-                      )}
-                    </div>
-                    {availableActions.viewDetail && (
-                      <button
-                        type="button"
-                        className="cclf-tab thin"
-                        onClick={handleViewDetail}
-                        style={{ width: "100%" }}
-                      >
-                        Ver Detalle Completo
-                      </button>
-                    )}
-                  </>
+                  </div>
+                )}
+                {canViewDetail && (
+                  <button
+                    type="button"
+                    className="cclf-tab thin"
+                    onClick={handleViewDetail}
+                    style={{ width: "100%" }}
+                  >
+                    Ver Detalle Completo
+                  </button>
                 )}
               </div>
             </>
@@ -1198,7 +999,7 @@ export default function LoteSidePanel({
       </Offcanvas>
 
       {/* Cards como overlay encima del SidePanel */}
-      {showEditCard && currentLot && (
+      {showEditCard && currentLot && canEdit && (
         <LoteEditarCard
           open={showEditCard}
           lote={currentLot}
@@ -1210,7 +1011,7 @@ export default function LoteSidePanel({
         />
       )}
 
-      {showReserveCard && currentLot && (
+      {showReserveCard && currentLot && puedeReservar && (
         <ReservaCrearCard
           open={showReserveCard}
           onCancel={handleCloseReserveCard}
@@ -1221,19 +1022,24 @@ export default function LoteSidePanel({
         />
       )}
 
-      {showViewCard && currentLot && (
+      {showViewCard && currentLot && canViewDetail && (
         <LoteVerCard
           open={showViewCard}
           onClose={handleCloseViewCard}
-          onEdit={(lot) => {
+          onEdit={canEdit ? () => {
             setShowViewCard(false);
-            setShowEditCard(true);
-          }}
-          onReserve={(lot) => {
+            handleEdit();
+          } : undefined}
+          onReserve={puedeReservar ? () => {
             setShowViewCard(false);
-            setShowReserveCard(true);
-          }}
+            handleReserve();
+          } : undefined}
           onOpenDocument={onViewDetail}
+          reservaDelPanel={reserva ?? null}
+          onViewReserva={reserva ? () => {
+            setShowViewCard(false);
+            handleViewReserva();
+          } : undefined}
           onUpdated={(updatedLot) => {
             if (updatedLot) {
               setCurrentLot(updatedLot);
@@ -1246,24 +1052,24 @@ export default function LoteSidePanel({
         />
       )}
 
-      {showReservaVerCard && reservaAsociada && (
+      {showReservaVerCard && reserva && (
         <ReservaVerCard
           open={showReservaVerCard}
           onClose={handleCloseReservaVerCard}
-          reserva={reservaAsociada}
-          reservaId={reservaAsociada.id || reservaAsociada.idReserva}
-          reservas={reservaAsociada ? [reservaAsociada] : []}
+          reserva={reserva}
+          reservaId={reserva.id || reserva.idReserva}
+          reservas={[reserva]}
           fromSidePanel={true}
         />
       )}
 
-      {showVentaVerCard && ventaAsociada && (
+      {showVentaVerCard && venta && (
         <VentaVerCard
           open={showVentaVerCard}
           onClose={handleCloseVentaVerCard}
-          venta={ventaAsociada}
-          ventaId={ventaAsociada.id}
-          ventas={[ventaAsociada]}
+          venta={venta}
+          ventaId={venta.id}
+          ventas={[venta]}
           fromSidePanel={true}
         />
       )}

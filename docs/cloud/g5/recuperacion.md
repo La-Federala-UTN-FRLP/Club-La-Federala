@@ -184,6 +184,8 @@ git diff --name-only --diff-filter=A <commit-destino> <commit-desplegado> -- 'Ba
 - Si no hay migraciones nuevas, el rollback es compatible con el esquema.
 - Si las hay, revisar que sean aditivas y que el código anterior las tolere. El detector de `check-migrations.sh` ayuda, pero no demuestra compatibilidad.
 - `20261211130000_trazabilidad_planes_correccion_monto` (AI-063): una imagen anterior funciona sobre el esquema, pero no puede reemplazar planes (el trigger lo impide) ni aplica las reglas de D3.2A. No desactivar el trigger ni los CHECKs ni borrar columnas, tablas o correcciones para habilitarla. Estrategia y restricciones: AI-063, "Comprobaciones de cierre", punto 2; procedimiento: [8.1](#81-despliegue-coordinado-y-rollback-de-la-trazabilidad-financiera-ai-063).
+- `20261215120000_identidad_usuarios` (D4.1): **incompatible**. Elimina `Inmobiliaria.userId`, que el backend anterior lee en el login y en cada request autenticado. No mover el tráfico a una imagen anterior sobre este esquema: corregir hacia adelante o recuperar antes un esquema compatible. Detalle: [identidad-y-acceso.md](../../architecture/identidad-y-acceso.md#despliegue-y-rollback).
+- `20261216120000_sesiones` (D4.2A): el esquema es compatible (tabla nueva y dos valores de enum), pero **las contraseñas no**: una imagen anterior no puede verificar las cuentas que ya tengan un hash Argon2id. Además necesita `JWT_SECRET` y el frontend anterior. Corregir hacia adelante. Detalle: [identidad-y-acceso.md](../../architecture/identidad-y-acceso.md#transición-en-staging).
 - Hoy no hay migraciones entre los commits de las imágenes anteriores (`6db0d42`, `b671914`, `a1f458e`) y `0228d6a`.
 
 #### 8.1 Despliegue coordinado y rollback de la trazabilidad financiera (AI-063)
@@ -275,8 +277,8 @@ Una recuperación de almacenamiento no equivale a una recuperación consistente 
 
 ### 10. Verificar el sistema después de una recuperación
 
-- **API:** `/health` responde 200 con `X-Request-Id`, y `/api/lotes` sin JWT de negocio responde 401. Mismo procedimiento que el smoke test del CD (`.github/scripts/cd/smoke-backend.sh`, con ID token de audiencia `status.url`).
-- **Hosting:** `index.html` y asset principal con la URL de la API correcta (`.github/scripts/cd/verify-hosting.sh`).
+- **API:** `/health` responde 200 con `X-Request-Id`, y `/api/lotes` sin sesión responde 401. Mismo procedimiento que el smoke test del CD (`.github/scripts/cd/smoke-backend.sh`, con ID token de audiencia `status.url`).
+- **Hosting:** `index.html` y asset principal del build, y `/api` respondiendo a través del sitio (`.github/scripts/cd/verify-hosting.sh`).
 - **Jobs:** imagen esperada y comando `node dist/jobs/runExpirations.js` sin cambios. No ejecutar vencimientos a mano sobre datos restaurados sin decidirlo.
 - **Logs:** consultas de [observabilidad-finops.md](observabilidad-finops.md#consultas-de-logs-explorer-después-del-despliegue).
 - **Funcional:** QA de G4 con usuarios reales (fuera de G5).

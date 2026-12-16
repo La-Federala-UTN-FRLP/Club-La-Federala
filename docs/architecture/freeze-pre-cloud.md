@@ -19,9 +19,8 @@ Cada entrada sigue en la API porque un consumidor actual la usa o porque cambiar
 | `cantidadVentas`, `cantidadReservas` | Listado de inmobiliarias: iguales a `ventasTotales` / `reservasTotales`. | Los usa la UI de inmobiliarias. | Post-Cloud: migrar la UI; quitar en la próxima versión breaking. |
 | `alquiler` (body de lotes) | Se acepta como alias legacy de `ocupacion`. | Compatibilidad de requests; el frontend todavía lo considera como fallback de lectura. | Próxima versión breaking. |
 | `compradorId` (body de ventas) | Se acepta como alias legacy de `compradores`. | El alta de ventas del frontend todavía lo envía. | Post-Cloud: el frontend envía solo `compradores`; quitar en la próxima versión breaking. |
-| `VITE_API_BASE` | El frontend la lee solo si falta `VITE_API_BASE_URL`. | Entornos que todavía la tengan configurada. | Post-Cloud, una vez confirmada `VITE_API_BASE_URL` en el hosting definitivo. |
 | `CONFLICT` vs `CONFLICT_UNIQUE` | Un 409 de dominio usa `CONFLICT`; un P2002 de Prisma que llega al handler global usa `CONFLICT_UNIQUE` (y P2003, `CONFLICT_FK`, sin detalle del campo). | Ambos documentados en la OpenAPI; unificarlos cambia `code` para los clientes. | Próxima versión breaking (decidir un único code o un conjunto cerrado). |
-| Envoltorio de usuarios | `POST /usuarios` devuelve `data.usuario`; `PUT /usuarios/:id` devuelve `data.user`. | Contrato vigente consumido así por el frontend. | Post-Cloud (normalización usuario/user). |
+| Envoltorio de usuarios | `POST /usuarios` devuelve `data.usuario`; `PUT /usuarios/:id`, `/desactivar` y `/reactivar` devuelven `data.user`. | Contrato vigente consumido así por el frontend. | Post-Cloud (normalización usuario/user). |
 | Decimal | Entidades sin DTO (lotes, reservas, ofertas, promociones, ventas, plan recién creado) serializan los montos como string; pagos, reemplazo de plan y comisión, como number (D6). | Normalizar requiere DTOs en todas las respuestas. | Post-Cloud (DTO de Decimal). |
 | Enums de request vs response | Lotes reciben etiquetas (`Disponible`, `Lote Venta`, `En Promoción`) y devuelven el enum de Prisma (`DISPONIBLE`, `LOTE_VENTA`, …). | El frontend envía etiquetas y lee enums. | Post-Cloud (normalización de enums). |
 | Respuestas de Files | Las respuestas exitosas no llevan `success`; los listados son arrays sin envoltorio. Los errores sí usan el contrato D4. | Contrato vigente del frontend de archivos. | Próxima versión breaking. |
@@ -61,7 +60,7 @@ No es deuda del software freeze: es trabajo de la migración a Cloud. No se impl
 
 - Despliegue en Cloud Run (servicio web) con la imagen `runtime` del Dockerfile.
 - Cloud SQL, `prisma migrate deploy` en el pipeline y `DIRECT_URL` para migraciones.
-- Secret Manager para `DATABASE_URL`, `JWT_SECRET` y, con el proveedor `supabase`, `SUPABASE_SERVICE_KEY`. `GCS_BUCKET` es configuración del proveedor `gcs`.
+- Secret Manager para `DATABASE_URL` y, con el proveedor `supabase`, `SUPABASE_SERVICE_KEY`. `GCS_BUCKET` es configuración del proveedor `gcs`.
 - Firma de URLs en GCS, todavía pendiente: habilitar `iamcredentials.googleapis.com` y conceder `iam.serviceAccounts.signBlob` a `federala-web-sa` sobre sí misma. Sin eso el código no puede firmar desde Cloud Run.
 - CORS del bucket de archivos para el origen real del frontend, todavía pendiente. El bucket sigue privado.
 - Cloud Scheduler + Cloud Run Job para `node dist/jobs/runExpirations.js` (cadencia esperada: horaria).
@@ -70,8 +69,7 @@ No es deuda del software freeze: es trabajo de la migración a Cloud. No se impl
 - Probes de readiness y startup (`GET /health` es solo liveness).
 - Logging estructurado para Cloud Logging.
 - Hosting del frontend (Firebase u otro).
-- `FRONTEND_URL` definitivo y `VITE_API_BASE_URL` definitivo.
-- Fallback del frontend a `/api` relativo cuando falta `VITE_API_BASE_URL` (en un hosting sin proxy no hay backend detrás).
+- `FRONTEND_URL` definitivo.
 - Optimización del tamaño de la imagen, si las métricas lo justifican.
 
 ## Backlog post-Cloud
@@ -119,8 +117,8 @@ El código no toca Render ni Vercel: estos valores hay que verificarlos a mano e
 ### Render (backend)
 
 - `NODE_ENV=production`.
-- `JWT_SECRET` de al menos 32 caracteres (si no, el proceso no arranca).
-- `JWT_EXPIRES_IN` con unidad, por ejemplo `2h` (un número sin unidad no arranca).
+- Sin `JWT_SECRET` ni `JWT_EXPIRES_IN`: desde D4.2A no se usan. Retirarlas después de confirmar que no hará falta volver a una imagen anterior.
+- Sin `SESSION_COOKIE_INSECURE_LOCAL` (con `true` el proceso no arranca).
 - `FRONTEND_URL` = el origin exacto del frontend desplegado (sin path ni barra final).
 - `DATABASE_URL`, `SUPABASE_URL` y `SUPABASE_SERVICE_KEY` presentes. `STORAGE_PROVIDER` puede omitirse: el default es `supabase`.
 - Comando de arranque: `node dist/server.js` (o `npm start`) después de `npm ci && npm run build`; nunca `npm run dev`.
@@ -133,13 +131,13 @@ El código no toca Render ni Vercel: estos valores hay que verificarlos a mano e
 
   Si devuelve filas, la migración se detiene con un error explícito y no crea el índice: hay que resolver a mano qué prioridad sigue `ACTIVA` en cada lote. La migración no borra ni modifica datos.
 
-Si se rota `JWT_SECRET`, todos los JWT emitidos antes quedan inválidos y cada usuario tiene que volver a loguearse.
+La sesión viaja en una cookie del mismo origen: un frontend en Vercel que llame directamente al backend de Render no puede iniciar sesión. Hace falta un rewrite de `/api/**` ([identidad-y-acceso.md](identidad-y-acceso.md#contrato-http-para-react)).
 
 ### Vercel (frontend)
 
-- `VITE_API_BASE_URL=https://<backend>/api`, **con** `/api`. Sin esta variable el build usa `/api` relativo al dominio del frontend.
-- Ninguna variable legacy (`VITE_API_URL`, `VITE_AUTH_REFRESH_*`, `VITE_AUTH_ME_PATH`, `VITE_AUTH_LOGIN_PATH`).
+- Desde D4.2 el frontend solo llama a `/api` en su propio dominio. `frontend/vercel.json` no tiene ese rewrite, así que **un despliegue en Vercel no funciona** sin agregarlo antes del de la SPA. El destino vigente es Firebase Hosting.
+- Ninguna variable `VITE_API_*` ni `VITE_AUTH_*`: el código ya no las lee.
 
 ## `.env` local
 
-Los `.env` locales no están versionados y no se modifican desde el repositorio. Cada desarrollador debe revisar su `frontend/.env` / `frontend/.env.local` y borrar, si todavía están, `VITE_AUTH_REFRESH_*`, `VITE_AUTH_ME_PATH`, `VITE_AUTH_LOGIN_PATH` y `VITE_API_URL`: el código ya no las lee. Las variables vigentes están en `frontend/.env.example` y `Backend/.env.example`.
+Los `.env` locales no están versionados y no se modifican desde el repositorio. Cada desarrollador debe revisar su `frontend/.env` / `frontend/.env.local` y borrar, si todavía están, las `VITE_API_*`, `VITE_AUTH_*` y `VITE_PROXI_TARGET`: el código ya no las lee. Las variables vigentes están en `frontend/.env.example` y `Backend/.env.example`.

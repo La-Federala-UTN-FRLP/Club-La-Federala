@@ -3,8 +3,9 @@ import { Role } from "../generated/prisma";
 export interface LoginRequest {
     email: string;
     password: string;
-}   
+}
 
+/** Identidad pública: lo que devuelven POST /auth/login y GET /auth/me. */
 export interface AuthUser {
     id: number;
     email: string;
@@ -13,9 +14,4 @@ export interface AuthUser {
     createdAt: Date;
     inmobiliariaId: number | null;
     inmobiliariaNombre: string | null;
-}
-
-export interface LoginResponse {
-    user: AuthUser;
-    token: string;
 }

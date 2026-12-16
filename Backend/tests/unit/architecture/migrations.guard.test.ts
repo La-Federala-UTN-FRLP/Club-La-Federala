@@ -65,3 +65,21 @@ describe('protecciones de trazabilidad (20261211130000)', () => {
         }
     });
 });
+
+// D4.1 (AI-070): CHECKs de la cuenta. Prisma tampoco los modela.
+describe('restricciones de User (20261215120000)', () => {
+    const IDENTIDAD = '20261215120000_identidad_usuarios';
+    const CHECKS = ['User_rol_inmobiliaria_check', 'User_activacion_check'];
+
+    test('la migración crea los CHECKs y se detiene ante asociaciones inconsistentes', () => {
+        expect(migraciones).toContain(IDENTIDAD);
+        for (const nombre of CHECKS) expect(sql(IDENTIDAD)).toMatch(new RegExp(`ADD CONSTRAINT "${nombre}"`));
+        expect(sql(IDENTIDAD)).toMatch(/RAISE EXCEPTION/);
+    });
+
+    test('ninguna migración posterior los elimina', () => {
+        const prohibido = new RegExp(CHECKS.map((c) => `DROP CONSTRAINT[^;]*"${c}"`).join('|'), 'i');
+        const infractoras = migraciones.filter((m) => m > IDENTIDAD && prohibido.test(sql(m)));
+        expect(infractoras).toEqual([]);
+    });
+});

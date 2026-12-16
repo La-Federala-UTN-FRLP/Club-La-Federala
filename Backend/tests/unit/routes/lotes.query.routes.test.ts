@@ -112,6 +112,23 @@ describe('GET /api/lotes — IDs de query', () => {
     });
 });
 
+describe('GET /api/lotes — partida (#429)', () => {
+    test('llega al service como texto, con sus ceros a la izquierda y sin espacios externos', async () => {
+        const res = await get('?partida=%20062-0123%20');
+        expect(res.status).toBe(200);
+        expect(getAllLotesMock.mock.calls[0][0]).toEqual({ partida: '062-0123' });
+    });
+
+    test.each([['partida='], ['partida=%20'], ['partida=12a'], ['partida=%25'], [`partida=${'1'.repeat(31)}`], ['partida=1&partida=2']])(
+        '%s responde 400 sin llamar al service',
+        async (qs) => {
+            const res = await get(`?${qs}`);
+            expect(res.status).toBe(400);
+            expect(getAllLotesMock).not.toHaveBeenCalled();
+        },
+    );
+});
+
 describe('GET /api/lotes — claves desconocidas y valores inválidos', () => {
     test.each([['foo=bar'], ['foo[]=1'], ['foo[bar]=1'], ['estado[]=Disponible'], ['page=2&pageSize=10']])(
         'clave desconocida (%s): responde 200 y no llega al service',
@@ -138,7 +155,7 @@ describe('GET /api/lotes — claves desconocidas y valores inválidos', () => {
 });
 
 describe('GET /api/lotes — RBAC sin cambios', () => {
-    test('sin token responde 401', async () => {
+    test('sin sesión responde 401', async () => {
         const res = await request(app).get('/api/lotes?deudor=true');
         expect(res.status).toBe(401);
         expect(getAllLotesMock).not.toHaveBeenCalled();

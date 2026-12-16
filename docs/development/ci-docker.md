@@ -40,10 +40,9 @@ La inspección busca nombres de archivo típicos de secretos (`.env*`, `*.pem`, 
 
 ## Configuración ficticia del smoke test
 
-El servidor valida su entorno al arrancar (`src/config/env.ts`) y en producción exige `JWT_SECRET` de 32 caracteres o más, `FRONTEND_URL`, `DATABASE_URL` y un proveedor de storage. El arranque no se conecta a la base ni al storage: los clientes se crean al primer uso y `/health` no los toca. El contenedor web recibe:
+El servidor valida su entorno al arrancar (`src/config/env.ts`) y en producción exige `FRONTEND_URL`, `DATABASE_URL` y un proveedor de storage. El arranque no se conecta a la base ni al storage: los clientes se crean al primer uso y `/health` no los toca. El contenedor web recibe:
 
 - `PORT=8080`: Cloud Run indica el puerto por esa variable. El smoke test comprueba que el servidor la respeta y no queda escuchando en el 3000 por defecto;
-- `JWT_SECRET` aleatorio (`openssl rand -hex 32`), que solo vive en ese contenedor;
 - `FRONTEND_URL=https://frontend.example.invalid` y `DATABASE_URL` hacia `db.example.invalid`, en dominios `.invalid`, que nunca resuelven;
 - `STORAGE_PROVIDER=gcs` con `GCS_BUCKET=federala-ci-dummy`, sin credenciales: con `--network none` no podría llegar a Google aunque lo intentara.
 
@@ -85,7 +84,7 @@ URL="postgresql://federala_ci:federala_ci@fed-ci-pg:5432/federala_ci?schema=publ
 docker run --rm --network fed-ci-net -e CHECKPOINT_DISABLE=1 -e DATABASE_URL="$URL" -e DIRECT_URL="$URL" federala-ci/backend:migrate
 docker run --rm --network fed-ci-net -e DATABASE_URL="$URL" federala-ci/backend:runtime node dist/jobs/runExpirations.js
 
-docker run -d --name fed-ci-web --network none -e PORT=8080 -e JWT_SECRET="$(openssl rand -hex 32)" \
+docker run -d --name fed-ci-web --network none -e PORT=8080 \
   -e FRONTEND_URL=https://frontend.example.invalid -e DATABASE_URL=postgresql://ci:ci@db.example.invalid:5432/ci \
   -e STORAGE_PROVIDER=gcs -e GCS_BUCKET=federala-ci-dummy federala-ci/backend:runtime
 docker exec fed-ci-web node -e "fetch('http://127.0.0.1:8080/health').then(r => r.text()).then(console.log)"

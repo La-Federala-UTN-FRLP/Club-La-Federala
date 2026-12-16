@@ -1,16 +1,28 @@
 openapi: 3.0.3
 info:
   title: API Club de Campo La Federala (CCLF)
-  version: 1.0.15
+  version: 1.1.0
   description: >-
     API del backend de CCLF: lotes, promociones, reservas, ventas, pagos, prioridades, personas,
     inmobiliarias, usuarios, archivos, fracciones, ubicaciones y reportes.
 
 
-    **Autenticación.** JWT en el header `Authorization: Bearer <token>`, obtenido con
-    `POST /auth/login`. No se usan cookies. El acceso se evalúa con el
-    estado vigente del usuario en cada request: un usuario eliminado, o el usuario de una
-    inmobiliaria dada de baja (ELIMINADO), deja de operar aunque su token no haya vencido.
+    **Autenticación.** Sesión en la cookie `__session` (`HttpOnly`, `Secure`, `SameSite=Lax`,
+    `Path=/api`), que emite `POST /auth/login`. Su valor es opaco y no aparece en ninguna respuesta. La
+    sesión vence a las 12 horas, o antes si pasan 30 minutos sin actividad. La cuenta, su rol y su
+    inmobiliaria se leen en cada request: una cuenta que no está ACTIVO, o de una inmobiliaria dada de
+    baja (ELIMINADO), deja de operar enseguida. El header `Authorization` no se usa.
+
+
+    **Actividad.** Cada request autenticado renueva el plazo de inactividad, con una precisión de un
+    minuto, salvo `GET /auth/me` y los que llevan `X-Session-Activity: passive`. El frontend debe enviar
+    esa cabecera en los requests que no inicia la persona (polling, refrescos en segundo plano).
+
+
+    **CSRF.** Toda operación `POST`, `PUT`, `PATCH` o `DELETE`, incluidas login y logout, exige el header
+    `Origin` del frontend (lo agrega el navegador) y `X-CSRF-Protection: 1`. Si falta alguno responde 403
+    `CSRF_REJECTED`. La API se consume desde el mismo origen que el frontend: CORS no habilita
+    credenciales.
 
 
     **Autorización.** Cada operación declara en `x-roles` los roles admitidos por la ruta
@@ -37,7 +49,7 @@ tags:
   - name: Health
     description: Liveness del proceso.
   - name: Auth
-    description: Login con JWT Bearer.
+    description: Inicio, consulta y cierre de sesión.
   - name: Lotes
   - name: Promociones
     description: >-
@@ -109,12 +121,17 @@ paths:
       operationId: login
       summary: Iniciar sesión
       description: >-
-        Devuelve el usuario y un JWT. Credenciales inválidas, usuario inexistente y usuario de una
-        inmobiliaria dada de baja (ELIMINADO) responden el mismo 401 genérico.
+        Verifica las credenciales, emite la cookie `__session` y devuelve el usuario. Si el navegador ya
+        tenía una sesión, la cierra. Una misma cuenta puede tener varias sesiones abiertas.
 
 
-        Rate limit por cliente: 10 intentos fallidos cada 15 minutos; el siguiente responde 429.
-        Los logins exitosos no consumen cupo.
+        Credenciales inválidas, usuario inexistente, cuenta que no está ACTIVO y cuenta de una
+        inmobiliaria dada de baja responden el mismo 401 genérico.
+
+
+        Límite de intentos (429 con `Retry-After`): 10 fallidos cada 15 minutos por cuenta, 50 cada 15
+        minutos por origen cuando el servidor puede identificarlo, y 60 por minuto en total. Un login
+        correcto no consume cupo. También responde 429 si no hay capacidad para verificar la contraseña.
       security: []
       requestBody:
         required: true
@@ -124,14 +141,14 @@ paths:
             example: { email: usuario@example.com, password: clave-de-ejemplo }
       responses:
         '200':
-          description: Login correcto
+          description: Sesión iniciada
+          headers:
+            Set-Cookie:
+              description: Cookie de sesión. JavaScript no puede leerla.
+              schema: { type: string, example: __session=<opaco>; Max-Age=43200; Path=/api; HttpOnly; Secure; SameSite=Lax }
           content:
             application/json:
-              schema:
-                type: object
-                required: [data]
-                properties:
-                  data: { $ref: '#/components/schemas/LoginData' }
+              schema: { $ref: '#/components/schemas/SesionResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401':
           description: Credenciales inválidas (mismo body para todos los motivos)
@@ -139,8 +156,41 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
               example: { success: false, code: UNAUTHORIZED, message: Credenciales inválidas }
+        '403': { $ref: '#/components/responses/CsrfRejected' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Cerrar sesión
+      description: >-
+        Revoca la sesión de la cookie y la borra del navegador. Las demás sesiones de la cuenta siguen
+        abiertas. Es idempotente: también responde 204 si no había sesión o ya estaba cerrada. Con un 500
+        la sesión sigue abierta y hay que reintentar.
+      security: []
+      responses:
+        '204':
+          description: Sesión cerrada
+        '403': { $ref: '#/components/responses/CsrfRejected' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /auth/me:
+    get:
+      tags: [Auth]
+      operationId: obtenerSesion
+      summary: Usuario de la sesión actual
+      description: >-
+        Cualquier rol. Devuelve los datos vigentes de la cuenta. No renueva el plazo de inactividad. Un 500
+        no significa que la sesión haya terminado.
+      security: [{ sesion: [] }]
+      responses:
+        '200':
+          description: Sesión vigente
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SesionResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '500': { $ref: '#/components/responses/InternalError' }
 
   # ============================================================ LOTES
@@ -156,7 +206,7 @@ paths:
         titular (`inmobiliariaId`, `ownerType`, `inmobiliaria`) de las prioridades que no son de su inmobiliaria.
         `propietarioId` encuentra los lotes donde la persona es propietaria principal o copropietaria (#427).
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - { name: estado, in: query, schema: { $ref: '#/components/schemas/EstadoLoteEntrada' } }
         - { name: subestado, in: query, schema: { $ref: '#/components/schemas/SubestadoLoteEntrada' } }
@@ -164,6 +214,10 @@ paths:
         - { name: ocupacion, in: query, schema: { $ref: '#/components/schemas/Ocupacion' } }
         - { name: propietarioId, in: query, description: Propietario principal o copropietario del lote, schema: { $ref: '#/components/schemas/IdQuery' } }
         - { name: ubicacionId, in: query, schema: { $ref: '#/components/schemas/IdQuery' } }
+        - name: partida
+          in: query
+          description: Texto contenido en la partida inmobiliaria del lote (#429). Vacío responde 400.
+          schema: { type: string, minLength: 1, maxLength: 30, pattern: '^[0-9/-]+$' }
         - name: deudor
           in: query
           description: true = solo lotes con deuda; false = sin deuda. No disponible para TECNICO ni INMOBILIARIA (400).
@@ -202,8 +256,10 @@ paths:
         Copropietarios (#427): `copropietarioIds` (opcional) agrega titulares además del propietario
         principal. Sin repetidos y sin el principal (400); una persona inexistente responde 404 y no se
         crea el lote.
+
+        Partida (#429): no puede repetirse dentro del mismo `numPartido` (409); sí en otro partido.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -233,7 +289,7 @@ paths:
         Para TECNICO la respuesta omite `deuda`, ventas y reservas. Para INMOBILIARIA omite además los
         documentos de propietario, copropietarios e inquilino, y un lote NO_DISPONIBLE responde 404, igual que uno inexistente.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Lote
@@ -297,11 +353,14 @@ paths:
         copropietarios sin él; el servidor no los reescribe por su cuenta. Una persona inexistente
         responde 404 y no se aplica nada de la edición. TECNICO no puede modificarlos (403).
 
+        Partida (#429): el par `numPartido` + `partida` resultante no puede ser el de otro lote (409),
+        se cambie uno, el otro o los dos.
+
         Respuesta: el lote resultante de la transacción, con `ocupacion` y `alquilerActivo` (el
         alquiler creado, el que se conserva o null si se finalizó), para que el editor reabierto sin
         recargar informe el `alquilerActivoEsperadoId` correcto.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -335,8 +394,8 @@ paths:
         '409':
           description: >-
             El lote cambió desde que se abrió el formulario (estado, precio, alquiler activo o
-            titularidad esperados distintos de los vigentes), la transición manual no está permitida o
-            el lote tiene alquileres activos heredados. No se escribe nada de la edición.
+            titularidad esperados distintos de los vigentes), la transición manual no está permitida,
+            el lote tiene alquileres activos heredados o la partida ya es de otro lote del mismo partido. No se escribe nada de la edición.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ConflictResponse' }
@@ -356,7 +415,7 @@ paths:
         dados de baja). Si tiene alguna responde 409 y no borra nada. La ubicación del lote no bloquea
         (queda sin lote asignado). Solo ADMINISTRADOR.
       x-roles: [ADMINISTRADOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Lote eliminado
@@ -402,7 +461,7 @@ paths:
         o el precio del lote mientras se aplica (por ejemplo, otra promoción o una edición de precio
         en paralelo), responde 409 sin crear la promoción.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -436,7 +495,7 @@ paths:
         reserva o prioridad posterior, el lote ya no vuelve a En Promoción. Sin promoción activa
         responde 404.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Promoción quitada
@@ -458,7 +517,7 @@ paths:
       description: >-
         Para INMOBILIARIA, un lote NO_DISPONIBLE responde `data` null, igual que un lote inexistente.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Promoción activa, o `data` null si no hay
@@ -485,7 +544,7 @@ paths:
       summary: Listar reservas
       description: INMOBILIARIA ve solo las reservas de su inmobiliaria.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - { name: estado, in: query, schema: { $ref: '#/components/schemas/EstadoReserva' } }
         - { name: estadoOperativo, in: query, schema: { $ref: '#/components/schemas/EstadoOperativo' } }
@@ -525,7 +584,7 @@ paths:
         compiten por el mismo lote, se crea una sola reserva y la otra responde 409 sin crear
         nada.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -553,7 +612,7 @@ paths:
       summary: Obtener reserva
       description: INMOBILIARIA solo accede a reservas de su inmobiliaria (403).
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Reserva
@@ -588,7 +647,7 @@ paths:
         confirmar, que el lote siga Disponible o En Promoción, sin otra reserva vigente ni prioridad
         activa (409).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -620,7 +679,7 @@ paths:
       summary: Listar reservas de una inmobiliaria
       description: INMOBILIARIA solo puede consultar su propia inmobiliaria (403).
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Reservas de la inmobiliaria
@@ -647,7 +706,7 @@ paths:
         Marca `estadoOperativo` ELIMINADO. Solo reservas CANCELADA, EXPIRADA o RECHAZADA (409); una ya
         eliminada responde 409. INMOBILIARIA solo sobre las propias (403).
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Reserva dada de baja
@@ -669,7 +728,7 @@ paths:
       summary: Reactivar una reserva dada de baja
       description: Vuelve `estadoOperativo` a OPERATIVO (409 si no estaba eliminada). INMOBILIARIA solo sobre las propias.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Reserva reactivada
@@ -691,7 +750,7 @@ paths:
       summary: Listar ofertas de una reserva
       description: INMOBILIARIA solo sobre reservas propias (403).
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Ofertas (más reciente primero)
@@ -717,7 +776,7 @@ paths:
         admite ofertas (400). Si la reserva cambió de estado mientras tanto (expiró, se canceló, otra
         oferta o una venta la modificó), responde 409 sin registrar la oferta.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -756,7 +815,7 @@ paths:
       summary: Listar ventas
       description: Sin `estadoOperativo` devuelve solo ventas OPERATIVO.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - { name: estado, in: query, schema: { $ref: '#/components/schemas/EstadoVenta' } }
         - { name: estadoOperativo, in: query, schema: { $ref: '#/components/schemas/EstadoOperativo' } }
@@ -790,7 +849,7 @@ paths:
         vigente cambió mientras se registraba la venta, responde 409 sin crear nada. Si el lote tiene una promoción activa, la venta la
         consume y la cierra en la misma operación; el monto de la venta es el informado.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -822,7 +881,7 @@ paths:
       summary: Listar ventas de una inmobiliaria
       description: INMOBILIARIA solo puede consultar su propia inmobiliaria (403). Sin resultados responde 404.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - { name: estadoOperativo, in: query, schema: { $ref: '#/components/schemas/EstadoOperativo' } }
       responses:
@@ -844,7 +903,7 @@ paths:
       operationId: obtenerVenta
       summary: Obtener venta
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Venta
@@ -880,7 +939,7 @@ paths:
         bloquea. `estadoCobro` admite edición manual (ADMINISTRADOR y GESTOR); es un indicador que el
         próximo pago, recargo o reemplazo de plan vuelve a calcular, no el saldo financiero.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -908,7 +967,7 @@ paths:
       summary: Dar de baja una venta (baja lógica)
       description: Marca `estadoOperativo` ELIMINADO si el estado de la venta lo permite (409).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Venta dada de baja
@@ -929,7 +988,7 @@ paths:
       operationId: reactivarVenta
       summary: Reactivar una venta dada de baja
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Venta reactivada
@@ -958,7 +1017,7 @@ paths:
         no se mezclan con el estado anterior. Con más de un plan vigente no se elige ninguno: ver
         `ContextoPagos`.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Contexto de pagos
@@ -988,7 +1047,7 @@ paths:
         responde 409 sin registrarlo; el pago no se traslada a una cuota del plan nuevo. Con la financiación en revisión (`planificacion.requiereRevision`, también con más de un plan
         vigente o una cadena de versiones incompleta) responde 409 sin escrituras (M3, AI-063).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1027,7 +1086,7 @@ paths:
         también los imputados a planes reemplazados. Con la financiación en revisión (`planificacion.requiereRevision`, también con más de un plan
         vigente o una cadena de versiones incompleta) responde 409 sin escrituras (M3, AI-063).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1064,7 +1123,7 @@ paths:
         mientras se creaba el plan, o la venta se canceló, 409 sin crearlo (#399). La respuesta es el
         plan tal como queda persistido: sus montos son Decimal serializados como string.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1116,7 +1175,7 @@ paths:
         cualquier versión) solo se admite REFINANCIACION (409). INICIAL y CORRECCION_MONTO no se
         aceptan: los asignan el alta y la corrección de monto. La etiqueta no cambia el importe.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1162,7 +1221,7 @@ paths:
         rechazando el cambio de monto con plan vigente. El estado de cobro se recalcula (sin pagos:
         PENDIENTE), también si tenía un valor manual.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1198,9 +1257,11 @@ paths:
         `multipart/form-data` con el archivo en el campo `file` (PDF, JPG/JPEG, PNG o WebP; máx. 20 MB).
         BOLETO, ESCRITURA y OTRO requieren `ventaId` de una venta del mismo lote; PLANO e IMAGEN no lo
         admiten. TECNICO solo puede subir PLANO e IMAGEN (403).
-        Un lote inexistente devuelve 404 (`Lote no encontrado`) antes de escribir en storage.
+        La extensión, el MIME declarado y la firma binaria inicial deben coincidir (400 si son
+        incompatibles o el archivo está vacío o truncado para esa comprobación). Un lote inexistente
+        devuelve 404 (`Lote no encontrado`) antes de escribir en storage.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1229,7 +1290,7 @@ paths:
         INMOBILIARIA solo para ventas de su inmobiliaria (404 si no lo es). TECNICO solo recibe PLANO e
         IMAGEN. `includeDeleted` solo tiene efecto para ADMINISTRADOR y GESTOR.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - { name: tipo, in: query, schema: { $ref: '#/components/schemas/TipoArchivo' } }
         - { name: includeDeleted, in: query, schema: { type: string, enum: ['true', 'false'] } }
@@ -1258,7 +1319,7 @@ paths:
         Cada rol recibe solo los tipos que puede ver (TECNICO: PLANO e IMAGEN; INMOBILIARIA: documentos
         de lote y de ventas propias). `includeDeleted` solo tiene efecto para ADMINISTRADOR y GESTOR.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - { name: includeDeleted, in: query, schema: { type: string, enum: ['true', 'false'] } }
       responses:
@@ -1280,7 +1341,7 @@ paths:
       summary: Obtener metadata de un archivo
       description: Un archivo que el rol no puede ver responde 404 (TECNICO fuera de PLANO/IMAGEN, INMOBILIARIA fuera de sus ventas).
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Archivo (sin envoltorio)
@@ -1298,7 +1359,7 @@ paths:
       summary: Dar de baja un archivo (baja lógica)
       description: Lo marca ELIMINADO; se puede restaurar. Para borrarlo del storage usar `DELETE /files/{id}/purge`.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '204': { description: Archivo dado de baja }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -1313,12 +1374,19 @@ paths:
       tags: [Files]
       operationId: generarUrlFirmada
       summary: Generar URL firmada de descarga
-      description: Solo archivos OPERATIVO que el rol puede ver (404 si no). La URL es temporal; `expiresAt` indica su vencimiento.
+      description: >-
+        Emite una URL solo para archivos OPERATIVO que el rol puede ver (404 si no). La metadata
+        determina su vigencia en el proveedor. BOLETO, ESCRITURA y OTRO reciben 300 segundos.
+        PLANO e IMAGEN reciben 900. Un pedido posterior a la baja lógica queda denegado y las
+        URLs emitidas conservan su vigencia residual. Solicitar otra URL al necesitar una nueva transferencia.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: URL firmada
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UrlFirmada' }
@@ -1334,8 +1402,9 @@ paths:
       tags: [Files]
       operationId: restaurarArchivo
       summary: Restaurar un archivo dado de baja
+      description: Requiere que el objeto siga disponible (409 si su ausencia está confirmada).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Archivo restaurado
@@ -1346,6 +1415,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/FilesInternalError' }
   /files/{id}/purge:
     parameters:
@@ -1354,14 +1424,18 @@ paths:
       tags: [Files]
       operationId: purgarArchivo
       summary: Borrar un archivo definitivamente (storage y metadata)
+      description: >-
+        Requiere baja lógica previa. Si el archivo está OPERATIVO responde 409 sin borrar
+        el objeto ni la metadata. La ausencia confirmada del objeto permite terminar la purga.
       x-roles: [ADMINISTRADOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '204': { description: Archivo purgado }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/FilesInternalError' }
   /files/{id}/aprobaciones:
     parameters:
@@ -1374,7 +1448,7 @@ paths:
         Solo archivos PLANO (400). `COMISION` lo pueden aprobar ADMINISTRADOR, GESTOR y TECNICO;
         `MUNICIPIO`, solo ADMINISTRADOR y GESTOR (403).
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1401,9 +1475,10 @@ paths:
       summary: Sustituir el contenido de un archivo
       description: >-
         `multipart/form-data` con el archivo nuevo en el campo `file`. Solo BOLETO, ESCRITURA, OTRO o
-        PLANO; TECNICO solo PLANO (404 para tipos que no puede ver).
+        PLANO; TECNICO solo PLANO (404 para tipos que no puede ver). Aplica la misma comprobación
+        de extensión, MIME, firma binaria y tamaño que la subida. Un archivo inválido deja intacto el anterior.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1434,7 +1509,7 @@ paths:
       summary: Listar prioridades
       description: INMOBILIARIA ve solo las de su inmobiliaria.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - { name: estado, in: query, schema: { $ref: '#/components/schemas/EstadoPrioridad' } }
         - { name: estadoOperativo, in: query, schema: { $ref: '#/components/schemas/EstadoOperativo' } }
@@ -1478,7 +1553,7 @@ paths:
         responde 409 "Ya existe una prioridad ACTIVA para este lote". Si el lote cambia de estado entre
         la validación y el alta, también 409 y no se crea nada.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1506,7 +1581,7 @@ paths:
         Expira las prioridades ACTIVA cuya `fechaFin` ya pasó. Es la misma operación que ejecuta el job
         programado; sirve para forzarla sin esperar al scheduler. Idempotente.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Expiración ejecutada
@@ -1535,7 +1610,7 @@ paths:
       summary: Obtener prioridad
       description: INMOBILIARIA solo prioridades propias (403).
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Prioridad
@@ -1561,7 +1636,7 @@ paths:
         puede reasignarla: a una inmobiliaria ELIMINADO responde 409 y sin cupo, 409. Mantener la
         inmobiliaria actual de una prioridad histórica no es una reasignación.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1592,7 +1667,7 @@ paths:
         cancelación o finalización) la cerró antes, también responde 400 y no se modifica nada. Restaura el
         lote si sigue CON_PRIORIDAD. INMOBILIARIA solo propias.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Prioridad cancelada
@@ -1616,7 +1691,7 @@ paths:
         cancelación o finalización) la cerró antes, también responde 400 y no se modifica nada. Restaura el
         lote si sigue CON_PRIORIDAD. INMOBILIARIA solo propias.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Prioridad finalizada
@@ -1637,7 +1712,7 @@ paths:
       summary: Dar de baja una prioridad (baja lógica)
       description: Marca `estadoOperativo` ELIMINADO (409 si ya lo está o su estado no lo permite). INMOBILIARIA solo propias.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Prioridad dada de baja
@@ -1659,7 +1734,7 @@ paths:
       summary: Reactivar una prioridad dada de baja
       description: INMOBILIARIA solo propias. 409 si no estaba eliminada.
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Prioridad reactivada
@@ -1684,13 +1759,19 @@ paths:
         recientes primero) y `total` es siempre la cantidad total que cumple el filtro. INMOBILIARIA
         ve solo sus clientes operativos (se ignoran `view`, `includeInactive` y `estado`).
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - name: view
           in: query
           description: PROPIETARIOS incluye a los copropietarios de un lote; CLIENTES y MIS_CLIENTES los excluyen (#427).
           schema: { type: string, enum: [ALL, PROPIETARIOS, INQUILINOS, CLIENTES, MIS_CLIENTES] }
-        - { name: q, in: query, description: Búsqueda por nombre, apellido, razón social o identificador, schema: { type: string } }
+        - name: q
+          in: query
+          description: >-
+            Todos los términos deben coincidir como subcadenas de nombre, apellido, razón social,
+            identificador o contacto. Ignora mayúsculas, tildes y espacios repetidos. Admite
+            identificadores numéricos con puntos o guiones.
+          schema: { type: string }
         - { name: includeInactive, in: query, schema: { type: string, enum: ['true', 'false'] } }
         - { name: estado, in: query, schema: { $ref: '#/components/schemas/EstadoOperativo' } }
         - { name: limit, in: query, schema: { $ref: '#/components/schemas/IdQuery' } }
@@ -1723,7 +1804,7 @@ paths:
         existe") y no ser miembro de otra familia (409 "El titular indicado ya es miembro de otro grupo
         familiar").
       x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1753,7 +1834,7 @@ paths:
       operationId: obtenerPersonaPorCuil
       summary: Buscar persona por CUIL
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Persona
@@ -1773,7 +1854,7 @@ paths:
       operationId: obtenerPersona
       summary: Obtener persona
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Persona
@@ -1795,7 +1876,7 @@ paths:
         reasignación. No modifica el grupo familiar: enviar `jefeDeFamiliaId` responde 400 (se gestiona con
         `/personas/{id}/grupo-familiar/miembros`).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1824,7 +1905,7 @@ paths:
         miembros. Una asociación creada mientras corre el borrado también lo impide (409). Solo
         ADMINISTRADOR.
       x-roles: [ADMINISTRADOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Persona eliminada
@@ -1846,7 +1927,7 @@ paths:
       summary: Dar de baja una persona (baja lógica)
       description: 409 si ya está eliminada.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Persona dada de baja
@@ -1868,7 +1949,7 @@ paths:
       summary: Reactivar una persona dada de baja
       description: 409 si no estaba eliminada.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Persona reactivada
@@ -1889,7 +1970,7 @@ paths:
       operationId: obtenerGrupoFamiliar
       summary: Obtener el grupo familiar de un titular
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Grupo familiar
@@ -1920,7 +2001,7 @@ paths:
         familias anidadas). El miembro hereda la inmobiliaria del titular: si esa inmobiliaria está
         ELIMINADO responde 409 "La inmobiliaria seleccionada no está disponible para operar."
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -1960,7 +2041,7 @@ paths:
         Borrado físico del miembro, con los mismos guards que el borrado definitivo de personas: 409 si
         tiene asociaciones (lotes, alquileres, reservas, ventas o co-compras).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Miembro quitado
@@ -1985,7 +2066,7 @@ paths:
         administración consulta las dadas de baja con `estadoOperativo=ELIMINADO`. El listado devuelve
         todas las inmobiliarias del estado solicitado y `total` cuenta esas mismas filas.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - { name: estadoOperativo, in: query, schema: { $ref: '#/components/schemas/EstadoOperativo' } }
       responses:
@@ -2013,7 +2094,7 @@ paths:
       operationId: crearInmobiliaria
       summary: Crear inmobiliaria
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -2040,7 +2121,7 @@ paths:
       summary: Obtener inmobiliaria
       description: Incluye las dadas de baja (ELIMINADO), para historial y reactivación.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Inmobiliaria
@@ -2067,7 +2148,7 @@ paths:
       summary: Actualizar inmobiliaria
       description: Actualización parcial (al menos un campo). Una inmobiliaria ELIMINADO no se edita (409).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -2094,11 +2175,11 @@ paths:
       operationId: eliminarInmobiliaria
       summary: Dar de baja una inmobiliaria (baja lógica)
       description: >-
-        Pasa a ELIMINADO (409 si ya lo está). Desde ese momento: su usuario no puede iniciar sesión y
-        sus tokens dejan de operar (401), no aparece en el listado operativo y no puede asignarse a
+        Pasa a ELIMINADO (409 si ya lo está). Desde ese momento: sus usuarios no pueden iniciar sesión y
+        todas sus sesiones se cierran, sin que cambie el estado de cada cuenta; no aparece en el listado operativo y no puede asignarse a
         operaciones nuevas (409). Sus reservas, ventas, prioridades y clientes conservan la relación.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Inmobiliaria dada de baja
@@ -2118,9 +2199,11 @@ paths:
       tags: [Inmobiliarias]
       operationId: reactivarInmobiliaria
       summary: Reactivar una inmobiliaria dada de baja
-      description: Vuelve a OPERATIVO (409 si ya lo está) y recupera acceso, visibilidad operativa y asignabilidad.
+      description: >-
+        Vuelve a OPERATIVO (409 si ya lo está) y recupera visibilidad operativa y asignabilidad. Vuelven
+        a entrar sus usuarios ACTIVO; los inactivos siguen inactivos.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Inmobiliaria reactivada
@@ -2142,7 +2225,7 @@ paths:
       summary: Listar usuarios
       description: Listado completo, sin paginación. Nunca incluye la contraseña.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Usuarios
@@ -2161,9 +2244,13 @@ paths:
       tags: [Usuarios]
       operationId: crearUsuario
       summary: Crear usuario
-      description: Un GESTOR no puede crear usuarios con rol ADMINISTRADOR (403). Username o email duplicado → 409.
+      description: >-
+        Un GESTOR solo crea cuentas TECNICO o INMOBILIARIA (403). Con contraseña la cuenta nace ACTIVO;
+        sin contraseña, PENDIENTE_ACTIVACION, y no puede entrar (el mecanismo de activación todavía no
+        existe). Email ya registrado, también por una cuenta inactiva, o inmobiliaria dada de baja → 409;
+        inmobiliaria inexistente → 404; inmobiliaria incoherente con el rol → 400.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -2200,7 +2287,7 @@ paths:
       operationId: obtenerUsuario
       summary: Obtener usuario
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Usuario
@@ -2222,10 +2309,18 @@ paths:
       operationId: actualizarUsuario
       summary: Actualizar usuario
       description: >-
-        Actualización parcial (al menos un campo). Un GESTOR no puede asignar el rol ADMINISTRADOR (ni
-        a sí mismo) ni modificar a un usuario que ya es ADMINISTRADOR (403).
+        Actualización parcial (al menos un campo). Un GESTOR solo modifica cuentas TECNICO o
+        INMOBILIARIA y solo asigna esos roles (403). Al pasar a INMOBILIARIA hay que informar
+        inmobiliariaId (400 si falta); al dejar ese rol la cuenta se desvincula sola. Cambiar la
+        inmobiliaria no transfiere registros comerciales. 409: email ya registrado, inmobiliaria dada de
+        baja, contraseña para una cuenta que nunca se activó, o cambio de rol del último ADMINISTRADOR
+        operativo. El estado no se cambia por esta operación.
+
+
+        Cambiar contraseña, rol, email o inmobiliaria cierra todas las sesiones de la cuenta, también la
+        propia si es la de quien hace el cambio. Cambiar solo `username` no.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -2236,18 +2331,7 @@ paths:
           description: Usuario actualizado
           content:
             application/json:
-              schema:
-                type: object
-                required: [success, message, data]
-                properties:
-                  success: { type: boolean, enum: [true] }
-                  message: { type: string, example: Usuario actualizado exitosamente }
-                  data:
-                    type: object
-                    required: [user, message]
-                    properties:
-                      user: { $ref: '#/components/schemas/Usuario' }
-                      message: { type: string }
+              schema: { $ref: '#/components/schemas/UsuarioMutacionResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -2255,23 +2339,56 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '500': { $ref: '#/components/responses/InternalError' }
-    delete:
+  /usuarios/{id}/desactivar:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    patch:
       tags: [Usuarios]
-      operationId: eliminarUsuario
-      summary: Eliminar usuario
-      description: Solo ADMINISTRADOR. Es la única revocación de acceso de una cuenta.
-      x-roles: [ADMINISTRADOR]
-      security: [{ bearerAuth: [] }]
+      operationId: desactivarUsuario
+      summary: Desactivar usuario
+      description: >-
+        La cuenta pasa a INACTIVO: no puede iniciar sesión y todas las que tenía abiertas se cierran. Conserva
+        su identidad, su email y sus registros; no existe el borrado de usuarios. Un GESTOR solo
+        desactiva cuentas TECNICO o INMOBILIARIA (403). 409 si ya está inactiva o si es el último
+        ADMINISTRADOR operativo.
+      x-roles: [ADMINISTRADOR, GESTOR]
+      security: [{ sesion: [] }]
       responses:
         '200':
-          description: Usuario eliminado
+          description: Usuario desactivado
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/MensajeResponse' }
+              schema: { $ref: '#/components/schemas/UsuarioMutacionResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /usuarios/{id}/reactivar:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    patch:
+      tags: [Usuarios]
+      operationId: reactivarUsuario
+      summary: Reactivar usuario
+      description: >-
+        Vuelve a ACTIVO si la cuenta había completado su activación; si no, a PENDIENTE_ACTIVACION. No
+        recupera sesiones: hay que iniciar una nueva. Un
+        GESTOR solo reactiva cuentas TECNICO o INMOBILIARIA (403). 409 si no está inactiva.
+      x-roles: [ADMINISTRADOR, GESTOR]
+      security: [{ sesion: [] }]
+      responses:
+        '200':
+          description: Usuario reactivado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UsuarioMutacionResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '500': { $ref: '#/components/responses/InternalError' }
 
   # ============================================================ FRACCIONES
@@ -2282,7 +2399,7 @@ paths:
       summary: Listar fracciones
       description: Devuelve hasta 10 fracciones (el dominio tiene como máximo 8), con sus lotes. `total` cuenta todas.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Fracciones
@@ -2305,7 +2422,7 @@ paths:
       summary: Crear fracción
       description: El número de fracción es único (409).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -2331,7 +2448,7 @@ paths:
       operationId: obtenerFraccion
       summary: Obtener fracción
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Fracción
@@ -2354,7 +2471,7 @@ paths:
       operationId: actualizarFraccion
       summary: Actualizar fracción
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -2379,7 +2496,7 @@ paths:
       summary: Eliminar fracción
       description: Borrado físico; no se permite si tiene lotes asociados (400). Solo ADMINISTRADOR.
       x-roles: [ADMINISTRADOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Fracción eliminada
@@ -2400,7 +2517,7 @@ paths:
       summary: Listar ubicaciones
       description: Listado completo, sin paginación; `total` es la cantidad devuelta.
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Ubicaciones
@@ -2425,7 +2542,7 @@ paths:
       operationId: obtenerUbicacion
       summary: Obtener ubicación
       x-roles: [ADMINISTRADOR, GESTOR, TECNICO]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       responses:
         '200':
           description: Ubicación
@@ -2459,7 +2576,7 @@ paths:
         número de lote (los lotes sin número, al final). Los precios son siempre USD: la respuesta
         no incluye moneda.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - $ref: '#/components/parameters/ReporteFraccion'
         - $ref: '#/components/parameters/ReporteEstadoLote'
@@ -2504,12 +2621,12 @@ paths:
       summary: Exportar reporte de inventario a Excel
       description: >-
         Mismos filtros, validaciones y filas que `GET /reportes/inventario`. Hojas: "Inventario" (ID de
-        lote, Fracción, N.º de lote, Estado, Subestado constructivo, Precio (USD)), "Totales" (ofrecibles,
-        por estado, por fracción y por subestado) y "Parámetros". Archivo
+        lote, Fracción, N.º de lote, N.º de partida, Estado, Subestado constructivo, Precio (USD)), "Totales"
+        (ofrecibles, por estado, por fracción y por subestado) y "Parámetros". Archivo
         `reporte-inventario_corte-YYYY-MM-DD.xlsx` (ejemplo `inventario` del header
         `Content-Disposition`).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - $ref: '#/components/parameters/ReporteFraccion'
         - $ref: '#/components/parameters/ReporteEstadoLote'
@@ -2534,7 +2651,7 @@ paths:
         dadas de baja lógica. Cada venta cuenta en su moneda pactada (`Venta.moneda`, AI-067): las
         tarjetas suman solo USD y cada otra moneda va aparte en `otrasMonedas`, sin convertir.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - $ref: '#/components/parameters/ReporteDesde'
         - $ref: '#/components/parameters/ReporteHasta'
@@ -2582,7 +2699,7 @@ paths:
         `reporte-ventas_YYYY-MM-DD_a_YYYY-MM-DD_corte-YYYY-MM-DD.xlsx` (desde, hasta y corte; ejemplo
         `ventas` del header `Content-Disposition`).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - $ref: '#/components/parameters/ReporteDesde'
         - $ref: '#/components/parameters/ReporteHasta'
@@ -2607,7 +2724,7 @@ paths:
         atraso: 1-30, 31-60 y +60. A diferencia del inventario y de ventas, la fila no trae
         `fraccionId`: solo `fraccion` (el número visible).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - $ref: '#/components/parameters/ReporteMoneda'
         - $ref: '#/components/parameters/ReporteFraccion'
@@ -2651,7 +2768,7 @@ paths:
         `reporte-cuotas-vencidas_<MONEDA>_corte-YYYY-MM-DD.xlsx` (ejemplo `cuotasVencidas` del header
         `Content-Disposition`).
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       parameters:
         - $ref: '#/components/parameters/ReporteMoneda'
         - $ref: '#/components/parameters/ReporteFraccion'
@@ -2694,7 +2811,7 @@ paths:
         superarlo responde 429 con `Retry-After` hasta las 00:00 de Argentina. El contador vive en
         memoria de cada instancia.
       x-roles: [ADMINISTRADOR, GESTOR]
-      security: [{ bearerAuth: [] }]
+      security: [{ sesion: [] }]
       requestBody:
         required: true
         content:
@@ -2744,11 +2861,11 @@ paths:
 
 components:
   securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
-      description: Token obtenido con POST /auth/login, enviado como `Authorization Bearer`.
+    sesion:
+      type: apiKey
+      in: cookie
+      name: __session
+      description: Cookie que emite POST /auth/login. Las operaciones que modifican datos exigen además las cabeceras CSRF.
 
   parameters:
     Id:
@@ -2836,19 +2953,28 @@ components:
             negocio:
               value: { success: false, code: BAD_REQUEST, message: El lote no está disponible para reservar. }
     Unauthorized:
-      description: Token ausente, inválido o vencido, o identidad que ya no opera (usuario eliminado o inmobiliaria dada de baja).
+      description: >-
+        No hay una sesión válida. No informa el motivo: cookie ausente, sesión vencida o revocada, o cuenta
+        que no puede operar.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/AuthErrorResponse' }
-          example: { success: false, code: UNAUTHORIZED, message: Token inválido, error: Token inválido }
+          example: { success: false, code: UNAUTHORIZED, message: No hay una sesión válida. Iniciá sesión nuevamente., error: No hay una sesión válida. Iniciá sesión nuevamente. }
     Forbidden:
       description: >-
         Rol no admitido por la ruta (incluye el campo legacy `error`) o regla de autorización de la
-        operación (tenant, rol sobre un recurso).
+        operación (tenant, rol sobre un recurso). Las operaciones que modifican datos responden 403
+        `CSRF_REJECTED` si faltan las cabeceras CSRF.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/AuthErrorResponse' }
           example: { success: false, code: FORBIDDEN, message: No tienes permisos para esta acción, error: No tienes permisos para esta acción }
+    CsrfRejected:
+      description: Falta el `Origin` del frontend o la cabecera `X-CSRF-Protection`.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example: { success: false, code: CSRF_REJECTED, message: La solicitud no proviene de un origen autorizado. }
     NotFound:
       description: Recurso inexistente (o ruta inexistente → "Ruta no encontrada").
       content:
@@ -2871,11 +2997,16 @@ components:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
           example: { success: false, code: PAYLOAD_TOO_LARGE, message: El cuerpo de la solicitud supera el tamaño máximo permitido (1mb). }
     TooManyRequests:
-      description: Demasiados intentos fallidos de login (10 cada 15 minutos por cliente).
+      description: Demasiados intentos de login. El mensaje es el mismo para todos los límites.
       headers:
+        Retry-After:
+          description: Segundos hasta poder reintentar.
+          schema: { type: integer }
         RateLimit-Policy:
+          description: Solo cuando se aplica el límite por origen.
           schema: { type: string }
         RateLimit:
+          description: Solo cuando se aplica el límite por origen.
           schema: { type: string }
       content:
         application/json:
@@ -2900,7 +3031,7 @@ components:
         (fecha de corte, fecha y hora de generación en Buenos Aires y filtros usados; "Todas"/"Todos"
         si no se filtró). Montos como número con formato de su moneda (`"USD" #,##0.00`, `"ARS"
         #,##0.00`; ARS y USD nunca se suman), fechas como fecha de Excel (`dd/mm/yyyy`) y nulos como
-        celda vacía. Con validación fallida, sin token o sin rol la respuesta es el JSON de error, no
+        celda vacía. Con validación fallida, sin sesión o sin rol la respuesta es el JSON de error, no
         un archivo.
       headers:
         Content-Disposition:
@@ -3048,7 +3179,7 @@ components:
         devolvió una salida que no pasó la validación. Solo lo devuelve `POST /reportes/resumen`
         (CCLF-37), siempre con status 502. Los reportes y sus exportaciones no dependen de la IA y
         nunca lo devuelven. Ejemplo de body en `#/components/examples/AiUnavailable`.
-      enum: [BAD_REQUEST, VALIDATION_ERROR, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, CONFLICT, CONFLICT_UNIQUE, CONFLICT_FK, PAYLOAD_TOO_LARGE, TOO_MANY_REQUESTS, AI_UNAVAILABLE, INTERNAL_ERROR]
+      enum: [BAD_REQUEST, VALIDATION_ERROR, UNAUTHORIZED, FORBIDDEN, CSRF_REJECTED, NOT_FOUND, CONFLICT, CONFLICT_UNIQUE, CONFLICT_FK, PAYLOAD_TOO_LARGE, TOO_MANY_REQUESTS, AI_UNAVAILABLE, INTERNAL_ERROR]
     ErrorResponse:
       type: object
       required: [success, code, message]
@@ -3166,23 +3297,28 @@ components:
       required: [email, password]
       properties:
         email: { type: string, format: email, description: Se normaliza (trim y minúsculas) }
-        password: { type: string, minLength: 6 }
-    LoginData:
+        password: { type: string, minLength: 6, maxLength: 128, description: Se usa exacta }
+    SesionResponse:
       type: object
-      required: [user, token]
+      required: [success, data]
       properties:
-        token: { type: string, description: JWT para el header Authorization Bearer }
-        user:
+        success: { type: boolean, enum: [true] }
+        data:
           type: object
-          required: [id, username, email, role, createdAt, inmobiliariaId, inmobiliariaNombre]
+          required: [user]
           properties:
-            id: { type: integer }
-            username: { type: string }
-            email: { type: string }
-            role: { $ref: '#/components/schemas/Rol' }
-            createdAt: { type: string, format: date-time }
-            inmobiliariaId: { type: integer, nullable: true }
-            inmobiliariaNombre: { type: string, nullable: true }
+            user: { $ref: '#/components/schemas/UsuarioAutenticado' }
+    UsuarioAutenticado:
+      type: object
+      required: [id, username, email, role, createdAt, inmobiliariaId, inmobiliariaNombre]
+      properties:
+        id: { type: integer }
+        username: { type: string }
+        email: { type: string }
+        role: { $ref: '#/components/schemas/Rol' }
+        createdAt: { type: string, format: date-time }
+        inmobiliariaId: { type: integer, nullable: true }
+        inmobiliariaNombre: { type: string, nullable: true }
 
     # ------------------------------------------------------------ Lotes
     CopropietarioIdsEntrada:
@@ -3205,13 +3341,24 @@ components:
         razonSocial: { type: string, nullable: true }
         identificadorTipo: { type: string, nullable: true }
         identificadorValor: { type: string, nullable: true }
+    PartidaEntrada:
+      type: string
+      nullable: true
+      maxLength: 30
+      pattern: '^[0-9/-]*$'
+      example: 062-012345-6
+      description: >-
+        Partida inmobiliaria de ARBA (#429). Opcional: solo dígitos, guiones y barras. Vacía o null = sin
+        partida (en la actualización, la borra). No se repite dentro de un mismo `numPartido` (409); se
+        compara el texto tal como se guarda.
     LoteCrear:
       type: object
       required: [numero, fraccionId, subestado, tipo, propietarioId]
       properties:
         numero: { $ref: '#/components/schemas/NumeroEntrada' }
         fraccionId: { $ref: '#/components/schemas/IdEntrada' }
-        numPartido: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], description: Default 62 }
+        numPartido: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], description: Número de partido (no la partida). Default 62 }
+        partida: { $ref: '#/components/schemas/PartidaEntrada' }
         superficie: { $ref: '#/components/schemas/NumeroEntrada' }
         estado:
           type: string
@@ -3240,6 +3387,7 @@ components:
         numero: { $ref: '#/components/schemas/NumeroEntrada' }
         fraccionId: { $ref: '#/components/schemas/IdEntrada' }
         numPartido: { $ref: '#/components/schemas/NumeroEntrada' }
+        partida: { $ref: '#/components/schemas/PartidaEntrada' }
         superficie: { $ref: '#/components/schemas/NumeroEntrada' }
         estado: { $ref: '#/components/schemas/EstadoLoteEntrada' }
         subestado: { $ref: '#/components/schemas/SubestadoLoteEntrada' }
@@ -3299,7 +3447,8 @@ components:
         frente: { allOf: [{ $ref: '#/components/schemas/Decimal' }], nullable: true }
         superficie: { allOf: [{ $ref: '#/components/schemas/Decimal' }], nullable: true }
         precio: { allOf: [{ $ref: '#/components/schemas/Decimal' }], nullable: true }
-        numPartido: { type: integer }
+        numPartido: { type: integer, description: Número de partido (no la partida) }
+        partida: { type: string, nullable: true, description: Partida inmobiliaria de ARBA (#429); null si no se cargó }
         alquiler: { type: boolean, nullable: true }
         deuda: { type: boolean, nullable: true }
         nombreEspacioComun: { type: string, nullable: true }
@@ -3311,6 +3460,25 @@ components:
           type: array
           description: Titulares además del propietario principal (#427), ordenados por id. Nunca incluye al principal.
           items: { $ref: '#/components/schemas/PersonaDelLote' }
+        prioridad:
+          type: array
+          maxItems: 1
+          description: >-
+            Prioridad ACTIVA informada en el listado y el detalle. Una lista vacía indica que no hay
+            prioridad activa. Para INMOBILIARIA, una prioridad ajena o del Club solo informa el id.
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: { type: integer }
+              ownerType: { type: string, enum: [CCLF, INMOBILIARIA] }
+              inmobiliariaId: { type: integer, nullable: true }
+              inmobiliaria:
+                type: object
+                nullable: true
+                properties:
+                  id: { type: integer }
+                  nombre: { type: string }
         inquilinoId: { type: integer, nullable: true }
         ocupacion: { $ref: '#/components/schemas/Ocupacion' }
         alquilerActivo:
@@ -4010,7 +4178,7 @@ components:
       properties:
         signedUrl: { type: string, format: uri }
         signedURL: { type: string, format: uri, deprecated: true, description: Legacy; repite signedUrl }
-        expiresAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time, description: Límite conservador calculado antes de firmar }
 
     # ------------------------------------------------------------ Prioridades
     PrioridadCrear:
@@ -4206,6 +4374,7 @@ components:
     # ------------------------------------------------------------ Inmobiliarias
     InmobiliariaCrear:
       type: object
+      description: Las cuentas de acceso se vinculan desde /usuarios (inmobiliariaId); enviar userId responde 400.
       required: [nombre, razonSocial]
       properties:
         nombre: { type: string, minLength: 1, maxLength: 100 }
@@ -4215,18 +4384,17 @@ components:
           allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
           nullable: true
           description: Comisión por venta (0 a 100); null equivale a 0.
-        userId: { $ref: '#/components/schemas/IdEntrada' }
         maxPrioridadesActivas: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], nullable: true }
         estado: { allOf: [{ $ref: '#/components/schemas/EstadoOperativo' }], description: Default OPERATIVO }
     InmobiliariaActualizar:
       type: object
+      description: Las cuentas de acceso se vinculan desde /usuarios (inmobiliariaId); enviar userId responde 400.
       minProperties: 1
       properties:
         nombre: { type: string, minLength: 1, maxLength: 100 }
         razonSocial: { type: string, minLength: 1, maxLength: 150 }
         contacto: { type: string, maxLength: 100 }
         comxventa: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], nullable: true }
-        userId: { $ref: '#/components/schemas/IdEntrada' }
         maxPrioridadesActivas: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], nullable: true }
         estado: { $ref: '#/components/schemas/EstadoOperativo' }
         fechaBaja: { type: string, format: date-time, nullable: true }
@@ -4271,30 +4439,56 @@ components:
     # ------------------------------------------------------------ Usuarios
     UsuarioCrear:
       type: object
-      required: [username, password, rol, email]
+      required: [username, rol, email]
       properties:
-        username: { type: string, minLength: 1, maxLength: 30 }
-        password: { type: string, minLength: 6 }
+        username: { type: string, minLength: 1, maxLength: 30, description: Nombre visible; puede repetirse }
+        password: { type: string, minLength: 6, maxLength: 128, description: Sin contraseña la cuenta nace PENDIENTE_ACTIVACION }
         rol: { $ref: '#/components/schemas/Rol' }
-        email: { type: string, format: email, maxLength: 100 }
+        email: { type: string, format: email, maxLength: 100, description: Identificador de acceso único (se normaliza) }
+        inmobiliariaId:
+          allOf: [{ $ref: '#/components/schemas/IdEntrada' }]
+          nullable: true
+          description: Obligatorio para INMOBILIARIA; inválido para los demás roles.
     UsuarioActualizar:
       type: object
       minProperties: 1
       properties:
         username: { type: string, minLength: 1, maxLength: 30 }
-        password: { type: string, minLength: 6 }
+        password: { type: string, minLength: 6, maxLength: 128 }
         rol: { $ref: '#/components/schemas/Rol' }
         email: { type: string, format: email, maxLength: 100 }
+        inmobiliariaId: { allOf: [{ $ref: '#/components/schemas/IdEntrada' }], nullable: true }
+    UsuarioMutacionResponse:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        message: { type: string }
+        data:
+          type: object
+          required: [user, message]
+          properties:
+            user: { $ref: '#/components/schemas/Usuario' }
+            message: { type: string }
     Usuario:
       type: object
       description: Nunca incluye la contraseña.
-      required: [id, username, email, role, createdAt]
+      required: [id, username, email, role, estado, createdAt, inmobiliaria]
       properties:
         id: { type: integer }
         username: { type: string }
         email: { type: string }
         role: { $ref: '#/components/schemas/Rol' }
+        estado: { type: string, enum: [PENDIENTE_ACTIVACION, ACTIVO, INACTIVO] }
         createdAt: { type: string, format: date-time }
+        inmobiliaria:
+          type: object
+          nullable: true
+          description: Inmobiliaria a la que accede la cuenta; null si el rol no es INMOBILIARIA.
+          required: [id, nombre]
+          properties:
+            id: { type: integer }
+            nombre: { type: string }
 
     # ------------------------------------------------------------ Fracciones y ubicaciones
     FraccionCrear:
@@ -4410,10 +4604,11 @@ components:
         cantidad: { type: integer }
     InventarioFila:
       type: object
-      required: [loteId, numero, fraccionId, fraccion, estado, subestado, precio, enlace]
+      required: [loteId, numero, partida, fraccionId, fraccion, estado, subestado, precio, enlace]
       properties:
         loteId: { type: integer }
         numero: { type: integer, nullable: true, description: Lote.numero (opcional en el schema). }
+        partida: { type: string, nullable: true, description: Partida inmobiliaria del lote (#429); null si no se cargó. }
         fraccionId: { type: integer }
         fraccion: { type: integer, description: Número visible de la fracción (Fraccion.numero). }
         estado: { $ref: '#/components/schemas/EstadoLote' }

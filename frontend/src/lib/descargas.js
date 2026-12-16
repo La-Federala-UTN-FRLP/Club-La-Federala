@@ -1,9 +1,9 @@
 // src/lib/descargas.js
 // Descarga de un archivo que ya está en memoria, sin dependencias de React.
 //
-// Un endpoint protegido no se puede abrir en una pestaña nueva: el token viaja en la cabecera
-// Authorization y el navegador no la agrega por su cuenta. Así que el archivo se pide por fetch,
-// llega como Blob y se baja materializándolo en una URL y pulsando un <a download> por código.
+// Los archivos que genera la API (por ejemplo, los Excel) se piden por fetch y no con un enlace directo:
+// así un error o una sesión vencida se informan en la pantalla. Llegan como Blob y se bajan
+// materializándolos en una URL y pulsando un <a download> por código.
 
 // Cuánto esperar antes de revocar la URL del Blob.
 const MS_ANTES_DE_REVOCAR = 1000;

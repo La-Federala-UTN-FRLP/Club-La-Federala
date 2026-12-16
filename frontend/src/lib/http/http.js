@@ -1,57 +1,78 @@
 // src/lib/http/http.js
-// Cliente HTTP con Authorization Bearer (sin cookies).
-// - El backend no tiene refresh de sesión: un 401 significa token ausente, vencido o inválido.
-// - Ante un 401 se limpia la sesión y se redirige a /login.
+// Único transporte hacia nuestra API, siempre por rutas relativas del mismo origen (`/api`).
+// - La sesión viaja en una cookie HttpOnly que agrega el navegador: acá no hay credenciales.
+// - Toda solicitud que modifica estado lleva la cabecera CSRF. El navegador agrega `Origin`.
+// - Un 401 cierra la sesión local, y solo si es la misma con la que salió la solicitud. Un 403 no la cierra.
 // - Solo el status decide: el texto del body nunca se interpreta como "sesión expirada"
 //   (un mensaje de dominio como "…EXPIRADA…" o "Se expiraron…" no cierra la sesión).
 
-import { getAccessToken, clearTokens } from "../auth/token";
+import { expireSession, getSession, noteActivity } from "../auth/session";
 
-// ---------------------------------------------------------------------
-// Base de API:
-// - En desarrollo, si la env apunta a localhost preferimos '/api' para pasar
-//   por el proxy de Vite (evita CORS y puertos hardcodeados).
-// - En producción usamos la absoluta si está definida. Si no, caemos a '/api'.
-// - Si querés forzar absoluta en dev, poné VITE_API_FORCE_ABSOLUTE=true.
-// ---------------------------------------------------------------------
-const RAW_BASE = (import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_BASE || "").trim().replace(/\/+$/, "");
-const FORCE_ABS = import.meta.env.VITE_API_FORCE_ABSOLUTE === "true";
-const isLocalAbs = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(?:\/|$)/i.test(RAW_BASE);
-const API_BASE = (import.meta.env.DEV && isLocalAbs && !FORCE_ABS) ? "/api" : (RAW_BASE || "/api");
+const API_BASE = "/api";
+const SAFE_METHODS = new Set(["GET", "HEAD"]);
 
-// --- arma URL absoluta (acepta path absoluto o relativo)
-function absUrl(path) {
-  const isAbs = typeof path === "string" && /^https?:\/\//i.test(path);
-  return isAbs ? path : `${API_BASE}${path}`;
+function assertCurrentSession(session) {
+  if (session !== getSession()) throw new DOMException("La sesión cambió durante la solicitud", "AbortError");
 }
 
-// --- hace fetch con headers JSON + Authorization opcional
-async function doFetch(url, { method, headers, body, access, ...rest }) {
+/**
+ * Conserva la identidad efectiva hasta que termine la lectura, incluido el cuerpo si se consume
+ * dentro de request. Un cambio de sesión invalida los datos incluso al reingresar con la misma cuenta.
+ */
+export async function withCurrentSession(request) {
+  const session = getSession();
+  try {
+    return await request();
+  } finally {
+    assertCurrentSession(session);
+  }
+}
+
+/**
+ * fetch a nuestra API sin interpretar el status. Para el resto de la app está `http()`; esto lo usan
+ * directamente login, logout y la comprobación de identidad, donde un 401 no es "se venció la sesión".
+ *
+ * Si la sesión cambió mientras la solicitud estaba en curso, rechaza con AbortError.
+ *
+ * @param {string} path - Ruta dentro de la API ("/lotes"). Una URL absoluta se rechaza.
+ * @param {object} [opts] - Opciones de fetch; `body` es un objeto JSON o un FormData.
+ * @param {boolean} [opts.passive] - Solicitud que no inició el usuario (polling, refrescos en segundo
+ *   plano): el backend la autentica sin contarla como actividad.
+ */
+export async function apiFetch(path, { method = "GET", headers, body, passive = false, ...rest } = {}) {
+  // Las cabeceras propias y la cookie no salen de nuestra API (por ejemplo, hacia una URL firmada).
+  if (!/^\/(?!\/)/.test(path)) throw new Error(`Ruta de API inválida: ${path}`);
+
+  const session = getSession();
   // El navegador debe agregar el boundary de multipart; el JSON conserva su contrato.
   const isMultipart = body instanceof FormData;
-  const baseHeaders = {
-    ...(!isMultipart ? { "Content-Type": "application/json" } : {}),
-    ...(headers || {}),
-    ...(access ? { Authorization: `Bearer ${access}` } : {}),
-  };
-  return fetch(url, {
-    method,
-    headers: baseHeaders,
-    body: body != null ? (isMultipart ? body : JSON.stringify(body)) : undefined,
+  const res = await fetch(`${API_BASE}${path}`, {
     ...rest,
+    method,
+    credentials: "same-origin",
+    headers: {
+      ...(!isMultipart ? { "Content-Type": "application/json" } : {}),
+      ...headers,
+      ...(!SAFE_METHODS.has(method.toUpperCase()) ? { "X-CSRF-Protection": "1" } : {}),
+      ...(passive ? { "X-Session-Activity": "passive" } : {}),
+    },
+    body: body != null ? (isMultipart ? body : JSON.stringify(body)) : undefined,
   });
+
+  assertCurrentSession(session);
+  if (res.ok && !passive) noteActivity();
+  return res;
 }
 
 // ---------------------------------------------------------------------
-// http() → devuelve el Response. Un 401 cierra la sesión (limpia tokens y va a /login).
+// http() → devuelve el Response. Un 401 cierra la sesión local; AuthProvider lleva al login.
 // ---------------------------------------------------------------------
 export async function http(path, opts = {}) {
-  const url = absUrl(path);
-  const res = await doFetch(url, { ...opts, access: getAccessToken() });
+  const session = getSession();
+  const res = await apiFetch(path, opts);
 
   if (res.status === 401) {
-    clearTokens();
-    window.location.href = '/login';
+    if (!opts.signal?.aborted) expireSession(session);
     const err = new Error("Sesión expirada o inválida. Iniciá sesión de nuevo.");
     err.status = 401;
     throw err;
@@ -88,6 +109,3 @@ export async function getList(path, opts) {
   const json = await httpJson(path, opts);
   return normalizeApiListResponse(json);
 }
-
-// Export util por si algún módulo necesita construir rutas absolutas
-export const buildApiUrl = absUrl;

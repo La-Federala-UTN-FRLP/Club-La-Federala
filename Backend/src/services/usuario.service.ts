@@ -1,143 +1,281 @@
 import prisma from '../config/prisma';
-import type { User as PrismaUser } from "../generated/prisma";
-import type { Usuario, Rol, UserData, PostUsuarioRequest, PostUsuarioResponse, PutUsuarioRequest, PutUsuarioResponse, DeleteUsuarioRequest, DeleteUsuarioResponse } from '../types/interfacesCCLF';
-import type { $Enums, Prisma } from "../generated/prisma"
-import bcrypt from 'bcrypt'
-import { toLowerCase } from 'zod';
+import type { Rol, UserData, PostUsuarioRequest, PostUsuarioResponse, PutUsuarioRequest, PutUsuarioResponse } from '../types/interfacesCCLF';
+import { AccionAuditoriaUsuario, EstadoUsuario, Prisma } from '../generated/prisma';
+import { assertInmobiliariaOperativa } from '../utils/inmobiliaria.utils';
+import { bloquearAdministracionUsuarios, bloquearInmobiliariaParaVincular } from './usuarioLock';
+import { registrarEvento, type UsuarioActor } from './auditoriaUsuario.service';
+import { hashPassword } from './password.service';
+import { revocarSesionesDeUsuario } from './sesion.service';
 
+// Lo único que sale de este servicio: una selección explícita, para que un campo sensible nuevo del
+// modelo (la contraseña hoy, otros secretos mañana) no llegue a la API por omisión.
+const USUARIO_PUBLICO = {
+    id: true,
+    username: true,
+    email: true,
+    role: true,
+    estado: true,
+    createdAt: true,
+    inmobiliaria: { select: { id: true, nombre: true } },
+} satisfies Prisma.UserSelect;
 
-// mapeo de PrismaUser a Usuario
-const toUsuario = (u: PrismaUser): Usuario => ({
-    idUsuario: u.id,
-    username: u.username,
-    password: u.password,     
-    rol: u.role as unknown as Rol,
-    email: u.email,
-});
+// Lo que se necesita del usuario objetivo para decidir.
+const USUARIO_A_DECIDIR = {
+    id: true,
+    role: true,
+    email: true,
+    estado: true,
+    activadoAt: true,
+    inmobiliariaId: true,
+} satisfies Prisma.UserSelect;
+type UsuarioADecidir = Prisma.UserGetPayload<{ select: typeof USUARIO_A_DECIDIR }>;
+
+function errorHttp(statusCode: number, message: string): Error {
+    return Object.assign(new Error(message), { statusCode });
+}
+
+// ==============================
+// Consultas
+// ==============================
 
 // obtener todos los usuarios (listado completo: no hay paginación y un tope fijo ocultaba usuarios)
 export async function getAllUsers(): Promise<UserData[]> {
-    const usuarios = await prisma.user.findMany({
-        orderBy: { id: 'asc' },
-        omit: { password: true }
-    });
-    return usuarios;
+    return prisma.user.findMany({ orderBy: { id: 'asc' }, select: USUARIO_PUBLICO });
 }
 
 export async function getUsuarioById(id: number): Promise<UserData> {
-    const usuario = await prisma.user.findUnique({
-        where: { id },
-        omit: { password: true }
-    });
-
-    if (!usuario) {
-        const error = new  Error('Usuario no encontrado');
-        (error as any).statusCode = 404;
-        throw error;
-    }
-
+    const usuario = await prisma.user.findUnique({ where: { id }, select: USUARIO_PUBLICO });
+    if (!usuario) throw errorHttp(404, 'Usuario no encontrado');
     return usuario;
-
 }
 
+// ==============================
+// Autorización
+// ==============================
+// La ruta deja pasar a ADMINISTRADOR y GESTOR. ADMINISTRADOR administra cualquier cuenta; GESTOR,
+// solo las de estos roles: ni las que ya tienen otro rol, ni asignando otro rol.
+const ROLES_QUE_ADMINISTRA_GESTOR: readonly Rol[] = ['TECNICO', 'INMOBILIARIA'];
 
-// Quién administra usuarios: la ruta deja pasar a ADMINISTRADOR y GESTOR, pero solo
-// ADMINISTRADOR administra privilegios de ADMINISTRADOR (otorgarlos o tocar a quien los tiene).
-export type UsuarioActor = { role: string };
-
-function forbidUsuario(message: string): never {
-    const error = new Error(message) as any;
-    error.statusCode = 403;
-    throw error;
+/**
+ * Rol vigente del actor, releído con el lock tomado: entre la autenticación y la operación, otra
+ * administración pudo degradarlo o desactivarlo.
+ */
+async function leerRolVigenteDelActor(tx: Prisma.TransactionClient, actor: UsuarioActor): Promise<Rol> {
+    const vigente = await tx.user.findUnique({ where: { id: actor.id }, select: { role: true, estado: true } });
+    if (vigente?.estado !== 'ACTIVO' || (vigente.role !== 'ADMINISTRADOR' && vigente.role !== 'GESTOR')) {
+        throw errorHttp(403, 'No tienes permisos para esta acción');
+    }
+    return vigente.role;
 }
 
-function assertPuedeAsignarRol(actor: UsuarioActor, rolSolicitado: Rol | undefined): void {
-    if (actor.role !== 'ADMINISTRADOR' && rolSolicitado === 'ADMINISTRADOR') {
-        forbidUsuario('Solo un ADMINISTRADOR puede asignar el rol ADMINISTRADOR');
+function assertPuedeAsignarRol(rolActor: Rol, rolSolicitado: Rol): void {
+    if (rolActor !== 'ADMINISTRADOR' && !ROLES_QUE_ADMINISTRA_GESTOR.includes(rolSolicitado)) {
+        throw errorHttp(403, `Solo un ADMINISTRADOR puede asignar el rol ${rolSolicitado}`);
     }
 }
 
-// Para no-ADMINISTRADOR: el objetivo debe existir y no ser ADMINISTRADOR.
-async function assertPuedeModificarUsuario(actor: UsuarioActor, idObjetivo: number): Promise<void> {
-    if (actor.role === 'ADMINISTRADOR') return;
-    const objetivo = await prisma.user.findUnique({ where: { id: idObjetivo }, select: { role: true } });
-    if (!objetivo) {
-        const error = new Error('Usuario no encontrado') as any;
-        error.statusCode = 404;
-        throw error;
-    }
-    if (objetivo.role === 'ADMINISTRADOR') {
-        forbidUsuario('Solo un ADMINISTRADOR puede modificar a otro ADMINISTRADOR');
+function assertPuedeAdministrar(rolActor: Rol, objetivo: { role: Rol }): void {
+    if (rolActor !== 'ADMINISTRADOR' && !ROLES_QUE_ADMINISTRA_GESTOR.includes(objetivo.role)) {
+        throw errorHttp(403, `Solo un ADMINISTRADOR puede administrar una cuenta ${objetivo.role}`);
     }
 }
 
-// crear usuario
-export async function createUser(req: PostUsuarioRequest, actor: UsuarioActor): Promise<PostUsuarioResponse> {
-    assertPuedeAsignarRol(actor, req.rol);
+// ==============================
+// Reglas de la cuenta
+// ==============================
 
-    // 1. Verificar si existe
-    const exists = await prisma.user.findUnique({ where: { email: req.email }});
-    if (exists) {
-        const error = new Error('Email ya registrado') as any;
-        error.statusCode = 409;
-        throw error;
+/**
+ * Inmobiliaria que corresponde al rol: obligatoria para INMOBILIARIA e incompatible con los demás.
+ * `actual` es la que ya tenía la cuenta; al dejar de ser INMOBILIARIA se desvincula sola.
+ */
+function resolverInmobiliaria(rol: Rol, solicitada: number | null | undefined, actual: number | null): number | null {
+    if (rol !== 'INMOBILIARIA') {
+        if (solicitada != null) throw errorHttp(400, 'Solo un usuario con rol INMOBILIARIA puede tener una inmobiliaria asociada');
+        return null;
     }
-    // 2. Hashear password
-    const hashedPassword = await bcrypt.hash(req.password, 10);
-  
-    // 3. Crear usuario
-    const created = await prisma.user.create({
-        data: {
-            username: (req.username).trim(),
-            password: hashedPassword,
-            role: req.rol as unknown as $Enums.Role,
-            email: (req.email).toLowerCase().trim(),
-        },
-        omit: {password: true}
+    const inmobiliariaId = solicitada === undefined ? actual : solicitada;
+    if (inmobiliariaId == null) throw errorHttp(400, 'Un usuario con rol INMOBILIARIA debe tener una inmobiliaria asociada');
+    return inmobiliariaId;
+}
+
+async function assertInmobiliariaVinculable(tx: Prisma.TransactionClient, inmobiliariaId: number): Promise<void> {
+    const inmobiliaria = await bloquearInmobiliariaParaVincular(tx, inmobiliariaId);
+    if (!inmobiliaria) throw errorHttp(404, 'Inmobiliaria no encontrada');
+    assertInmobiliariaOperativa(inmobiliaria);
+}
+
+// El email identifica a la cuenta también cuando está inactiva: no se reutiliza para otra identidad.
+async function assertEmailDisponible(tx: Prisma.TransactionClient, email: string): Promise<void> {
+    if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
+        throw errorHttp(409, 'Email ya registrado');
+    }
+}
+
+const ADMINISTRADOR_OPERATIVO = { role: 'ADMINISTRADOR', estado: 'ACTIVO', activadoAt: { not: null } } satisfies Prisma.UserWhereInput;
+
+const esAdministradorOperativo = (u: Pick<UsuarioADecidir, 'role' | 'estado' | 'activadoAt'>): boolean =>
+    u.role === 'ADMINISTRADOR' && u.estado === 'ACTIVO' && u.activadoAt !== null;
+
+/**
+ * Debe llamarse con el lock de administración tomado y antes de escribir, en toda operación que cambie
+ * el rol o el estado de una cuenta. Solo actúa si el cambio le quita a la cuenta la condición de
+ * administrador operativo: una base todavía sin administradores no bloquea nada.
+ */
+async function assertQuedaAdministradorOperativo(
+    tx: Prisma.TransactionClient,
+    objetivo: UsuarioADecidir,
+    cambio: { role?: Rol; estado?: EstadoUsuario },
+): Promise<void> {
+    if (!esAdministradorOperativo(objetivo) || esAdministradorOperativo({ ...objetivo, ...cambio })) return;
+    const otros = await tx.user.count({ where: { ...ADMINISTRADOR_OPERATIVO, id: { not: objetivo.id } } });
+    if (otros === 0) throw errorHttp(409, 'Debe quedar al menos un ADMINISTRADOR activo en el sistema');
+}
+
+// ==============================
+// Administración
+// ==============================
+
+/** Toda escritura de cuentas pasa por acá: serializa, y autoriza con el rol vigente del actor. */
+function administrar<T>(actor: UsuarioActor, operacion: (tx: Prisma.TransactionClient, rolActor: Rol) => Promise<T>): Promise<T> {
+    return prisma.$transaction(async (tx) => {
+        await bloquearAdministracionUsuarios(tx);
+        return operacion(tx, await leerRolVigenteDelActor(tx, actor));
     });
-    return { usuario: created , message: 'Usuario creado con éxito' };
 }
 
-// actualizar usuario
-export async function updateUser( idActual: number, req: PutUsuarioRequest, actor: UsuarioActor ): Promise<PutUsuarioResponse> {
-   assertPuedeAsignarRol(actor, req.rol);
-   await assertPuedeModificarUsuario(actor, idActual);
-   try {
-       // Solo los campos del contrato de actualización: cualquier otra propiedad del input
-       // (id, relaciones, etc.) no llega a Prisma. El rol público (rol) se persiste como role.
-       const updateData: Prisma.UserUpdateInput = {};
-       if (req.username !== undefined) updateData.username = req.username.trim();
-       if (req.email !== undefined) updateData.email = req.email.toLowerCase().trim();
-       if (req.password) updateData.password = await bcrypt.hash(req.password, 10);
-       if (req.rol !== undefined) updateData.role = req.rol as unknown as $Enums.Role;
-       const updated= await prisma.user.update({
-           where: { id: idActual },
-           data: updateData,
-           omit: { password: true }
-       });
-       return { user: updated, message: "El usuario se actualizo con exito"};
-   } catch (e: any) {
-       if (e.code === 'P2025') {
-           const error = new Error('Usuario no encontrado') as any;
-           error.statusCode = 404;
-           throw error;
-       }
-       throw e;
-   }
+async function leerObjetivo(tx: Prisma.TransactionClient, rolActor: Rol, id: number): Promise<UsuarioADecidir> {
+    const objetivo = await tx.user.findUnique({ where: { id }, select: USUARIO_A_DECIDIR });
+    if (!objetivo) throw errorHttp(404, 'Usuario no encontrado');
+    assertPuedeAdministrar(rolActor, objetivo);
+    return objetivo;
 }
 
-// eliminar usuario
-export async function deleteUser( req: DeleteUsuarioRequest ): Promise<DeleteUsuarioResponse> {
-    try {
-        await prisma.user.delete({ where: { id: req.idUsuario } });
-        return { message: 'Usuario eliminado con éxito' };
-    } catch (e: any) {
-       if (e.code === 'P2025') {
-           const error = new Error('Usuario no encontrado') as any;
-           error.statusCode = 404;
-           throw error;
-       }
-       throw e;
-    }
+/**
+ * Crear usuario. Transitorio hasta que existan los enlaces de activación: con contraseña, la cuenta
+ * nace ACTIVO (el flujo que ya se usaba para probar); sin contraseña, nace PENDIENTE_ACTIVACION y no
+ * puede entrar ni hay todavía forma de activarla.
+ */
+export async function createUser(req: PostUsuarioRequest, actor: UsuarioActor): Promise<PostUsuarioResponse> {
+    const email = req.email.toLowerCase().trim();
+    // Fuera de la transacción: el hash es lento a propósito y no debe retener el lock.
+    const password = req.password ? await hashPassword(req.password) : null;
+
+    const usuario = await administrar(actor, async (tx, rolActor) => {
+        assertPuedeAsignarRol(rolActor, req.rol);
+        const inmobiliariaId = resolverInmobiliaria(req.rol, req.inmobiliariaId, null);
+        await assertEmailDisponible(tx, email);
+        if (inmobiliariaId !== null) await assertInmobiliariaVinculable(tx, inmobiliariaId);
+
+        const creado = await tx.user.create({
+            data: {
+                username: req.username.trim(),
+                email,
+                role: req.rol,
+                inmobiliariaId,
+                password,
+                estado: password === null ? 'PENDIENTE_ACTIVACION' : 'ACTIVO',
+                activadoAt: password === null ? null : new Date(),
+            },
+            select: USUARIO_PUBLICO,
+        });
+        await registrarEvento(tx, actor, creado.id, 'CREACION', { rol: creado.role, estado: creado.estado, inmobiliariaId });
+        return creado;
+    });
+    return { usuario, message: 'Usuario creado con éxito' };
 }
 
+/**
+ * Actualizar usuario. Solo los campos del contrato llegan a Prisma (el rol público `rol` se persiste
+ * como role). El estado no se cambia por acá: tiene sus propias operaciones.
+ *
+ * Cambiar contraseña, rol, email o inmobiliaria cierra todas las sesiones de la cuenta, también si es la
+ * de quien hace el cambio. Cambiar solo el nombre visible, no.
+ */
+export async function updateUser(id: number, req: PutUsuarioRequest, actor: UsuarioActor): Promise<PutUsuarioResponse> {
+    const password = req.password ? await hashPassword(req.password) : undefined;
+
+    const user = await administrar(actor, async (tx, rolActor) => {
+        if (req.rol !== undefined) assertPuedeAsignarRol(rolActor, req.rol);
+        const objetivo = await leerObjetivo(tx, rolActor, id);
+
+        const role = req.rol ?? objetivo.role;
+        const email = req.email?.toLowerCase().trim() ?? objetivo.email;
+        const inmobiliariaId = resolverInmobiliaria(role, req.inmobiliariaId, objetivo.inmobiliariaId);
+
+        // Fijar una contraseña no puede ser una forma de activar la cuenta sin su mecanismo.
+        if (password !== undefined && objetivo.activadoAt === null) {
+            throw errorHttp(409, 'La cuenta todavía no completó su activación: no se le puede asignar una contraseña');
+        }
+        if (email !== objetivo.email) await assertEmailDisponible(tx, email);
+        // Solo al vincular: conservar la asociación con una inmobiliaria dada de baja es válido.
+        if (inmobiliariaId !== null && inmobiliariaId !== objetivo.inmobiliariaId) await assertInmobiliariaVinculable(tx, inmobiliariaId);
+        await assertQuedaAdministradorOperativo(tx, objetivo, { role });
+
+        const actualizado = await tx.user.update({
+            where: { id },
+            data: {
+                role,
+                email,
+                inmobiliariaId,
+                ...(req.username !== undefined && { username: req.username.trim() }),
+                ...(password !== undefined && { password }),
+            },
+            select: USUARIO_PUBLICO,
+        });
+
+        const cambios: AccionAuditoriaUsuario[] = [];
+        const registrarCambio = async (accion: AccionAuditoriaUsuario, anterior: string | number | null, nuevo: string | number | null) => {
+            if (anterior === nuevo) return;
+            await registrarEvento(tx, actor, id, accion, { anterior, nuevo });
+            cambios.push(accion);
+        };
+        await registrarCambio('CAMBIO_ROL', objetivo.role, role);
+        await registrarCambio('CAMBIO_EMAIL', objetivo.email, email);
+        await registrarCambio('CAMBIO_INMOBILIARIA', objetivo.inmobiliariaId, inmobiliariaId);
+        if (password !== undefined) {
+            await registrarEvento(tx, actor, id, 'CAMBIO_PASSWORD');
+            cambios.push('CAMBIO_PASSWORD');
+        }
+        if (cambios.length > 0) await revocarSesionesDeUsuario(tx, actor, id, cambios);
+        return actualizado;
+    });
+    return { user, message: 'El usuario se actualizo con exito' };
+}
+
+async function cambiarEstado(
+    tx: Prisma.TransactionClient,
+    actor: UsuarioActor,
+    objetivo: UsuarioADecidir,
+    estado: EstadoUsuario,
+    accion: AccionAuditoriaUsuario,
+): Promise<UserData> {
+    const user = await tx.user.update({ where: { id: objetivo.id }, data: { estado }, select: USUARIO_PUBLICO });
+    await registrarEvento(tx, actor, objetivo.id, accion, { anterior: objetivo.estado, nuevo: estado });
+    return user;
+}
+
+/** Desactivar: la cuenta deja de entrar, sus sesiones se cierran y conserva identidad, relaciones e historial. */
+export async function desactivarUsuario(id: number, actor: UsuarioActor): Promise<PutUsuarioResponse> {
+    const user = await administrar(actor, async (tx, rolActor) => {
+        const objetivo = await leerObjetivo(tx, rolActor, id);
+        if (objetivo.estado === 'INACTIVO') throw errorHttp(409, 'El usuario ya está inactivo');
+        await assertQuedaAdministradorOperativo(tx, objetivo, { estado: 'INACTIVO' });
+        const desactivado = await cambiarEstado(tx, actor, objetivo, 'INACTIVO', 'DESACTIVACION');
+        await revocarSesionesDeUsuario(tx, actor, id, ['DESACTIVACION']);
+        return desactivado;
+    });
+    return { user, message: 'Usuario desactivado con éxito' };
+}
+
+/**
+ * Reactivar: vuelve a ACTIVO si alguna vez completó la activación; si no, a PENDIENTE_ACTIVACION. No
+ * recupera sesiones: hay que iniciar una nueva.
+ */
+export async function reactivarUsuario(id: number, actor: UsuarioActor): Promise<PutUsuarioResponse> {
+    const user = await administrar(actor, async (tx, rolActor) => {
+        const objetivo = await leerObjetivo(tx, rolActor, id);
+        if (objetivo.estado !== 'INACTIVO') throw errorHttp(409, 'El usuario no está inactivo');
+        return cambiarEstado(tx, actor, objetivo, objetivo.activadoAt === null ? 'PENDIENTE_ACTIVACION' : 'ACTIVO', 'REACTIVACION');
+    });
+    return { user, message: 'Usuario reactivado con éxito' };
+}

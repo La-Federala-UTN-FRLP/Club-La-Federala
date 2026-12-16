@@ -4,6 +4,7 @@ import {
     classifyGcsDeleteError,
     isStorageConflict,
     StorageConflictError,
+    OBJECT_LIFECYCLE_TIMEOUT_MS,
     type ObjectStorage,
 } from './object-storage';
 
@@ -15,6 +16,7 @@ import {
  */
 export class GcsStorageProvider implements ObjectStorage {
     private client: Storage | null = null;
+    private lifecycleClient: Storage | null = null;
 
     constructor(private readonly bucketName: string) {}
 
@@ -57,9 +59,27 @@ export class GcsStorageProvider implements ObjectStorage {
         }
     }
 
+    private lifecycleFile(path: string) {
+        this.lifecycleClient ??= new Storage({
+            timeout: OBJECT_LIFECYCLE_TIMEOUT_MS,
+            retryOptions: { autoRetry: false },
+        });
+        return this.lifecycleClient.bucket(this.bucketName).file(path);
+    }
+
+    async hasObject(path: string): Promise<boolean> {
+        try {
+            await this.lifecycleFile(path).getMetadata();
+            return true;
+        } catch (error) {
+            if (classifyGcsDeleteError(error) === 'missing-object') return false;
+            throw asStorageError(error, 'Error checking object');
+        }
+    }
+
     async deleteObject(path: string): Promise<void> {
         try {
-            await this.file(path).delete();
+            await this.lifecycleFile(path).delete();
         } catch (error) {
             if (classifyGcsDeleteError(error) === 'missing-object') return;
             throw asStorageError(error, 'Error deleting object');

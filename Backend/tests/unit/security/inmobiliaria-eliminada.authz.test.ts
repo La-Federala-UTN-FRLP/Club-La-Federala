@@ -6,39 +6,44 @@
 // reactivarse.
 //
 // Contrato:
-// - login → 401 con el mismo body que unas credenciales inválidas (anti-enumeración), sin token,
-//   y la comparación bcrypt se hace igual;
-// - token emitido antes de la baja → 401 "Token inválido" genérico (authenticate relee la identidad
-//   de la DB en cada request: sin blacklist ni revocaciones);
-// - reactivar → el mismo usuario y el mismo token vuelven a funcionar;
+// - login → 401 con el mismo body que unas credenciales inválidas (anti-enumeración), sin cookie, y
+//   la contraseña se verifica igual;
+// - request con una sesión anterior → 401 genérico. La baja además revoca las sesiones, y reactivar no
+//   las recupera: eso se prueba con PostgreSQL en tests/integration/sesiones.int.test.ts;
+// - reactivar → el usuario puede volver a iniciar sesión;
 // - GET /api/inmobiliarias sin filtro (lo usan los selects operativos) → solo OPERATIVO;
 //   la administración la encuentra con ?estadoOperativo=ELIMINADO o por id, y la reactiva.
 // Los casos OPERATIVO son el control: no deben bloquearse.
-jest.mock('../../../src/config/prisma', () => ({
-    __esModule: true,
-    default: {
+jest.mock('../../../src/config/prisma', () => {
+    const cliente: any = {
         user: { findUnique: jest.fn() },
+        sesion: { create: jest.fn() },
         inmobiliaria: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
         venta: { groupBy: jest.fn(), count: jest.fn() },
         reserva: { groupBy: jest.fn(), count: jest.fn() },
         prioridad: { groupBy: jest.fn(), count: jest.fn() },
-    },
-}));
+        $queryRaw: jest.fn(),
+    };
+    cliente.$transaction = (fn: (tx: unknown) => unknown) => fn(cliente);
+    return { __esModule: true, default: cliente };
+});
 
 jest.mock('../../../src/services/lote.service', () => ({
     getAllLotes: jest.fn(),
 }));
 
-import bcrypt from 'bcrypt';
 import request from 'supertest';
 import app from '../../../src/app';
 import prismaReal from '../../../src/config/prisma';
 import { getAllLotes } from '../../../src/services/lote.service';
-import { bearer, signTestToken, useTestWebEnv } from '../../support/http';
+import * as passwordService from '../../../src/services/password.service';
+import { loginLimits } from '../../../src/utils/loginLimits';
+import { CSRF, sessionHeader, useTestWebEnv } from '../../support/http';
 
 type Mock = jest.Mock;
 const prisma = prismaReal as unknown as {
     user: { findUnique: Mock };
+    sesion: { create: Mock };
     inmobiliaria: { findMany: Mock; count: Mock; findUnique: Mock; update: Mock };
     venta: { groupBy: Mock; count: Mock };
     reserva: { groupBy: Mock; count: Mock };
@@ -55,13 +60,12 @@ const OTRA_INMOBILIARIA = 8;
 const EMAIL = 'inmo@example.com';
 const PASSWORD = 'Secreta123';
 const CREDENCIALES_INVALIDAS = { success: false, code: 'UNAUTHORIZED', message: 'Credenciales inválidas' };
-const TOKEN_INVALIDO = { success: false, code: 'UNAUTHORIZED', message: 'Token inválido', error: 'Token inválido' };
 
 type EstadoOperativo = 'OPERATIVO' | 'ELIMINADO';
 
 let passwordHash: string;
-beforeAll(() => {
-    passwordHash = bcrypt.hashSync(PASSWORD, 4);
+beforeAll(async () => {
+    passwordHash = await passwordService.hashPassword(PASSWORD);
 });
 
 // "DB" de la suite: el estado de la inmobiliaria del usuario cambia entre requests.
@@ -79,7 +83,6 @@ function inmobiliariaRow(id: number, estadoOperativo: EstadoOperativo) {
         fechaBaja: estadoOperativo === 'ELIMINADO' ? new Date('2026-05-01T00:00:00Z') : null,
         createdAt: new Date('2026-01-01T00:00:00Z'),
         updateAt: null,
-        userId: id === TENANT ? USER_ID : null,
     };
 }
 
@@ -91,15 +94,17 @@ function usuarioInmobiliaria() {
         email: EMAIL,
         password: passwordHash,
         role: 'INMOBILIARIA',
+        estado: 'ACTIVO',
         inmobiliaria: inmobiliariaRow(TENANT, estadoInmobiliaria),
     };
 }
 
-const ADMIN_USER = { id: ADMIN_ID, email: 'admin@example.com', role: 'ADMINISTRADOR', inmobiliaria: null };
+const ADMIN_USER = { id: ADMIN_ID, email: 'admin@example.com', role: 'ADMINISTRADOR', estado: 'ACTIVO', inmobiliaria: null };
 
 let consoleSpies: jest.SpyInstance[] = [];
 beforeEach(() => {
     jest.clearAllMocks();
+    loginLimits.reset();
     estadoInmobiliaria = 'OPERATIVO';
     getAllLotesMock.mockResolvedValue({ lotes: [], total: 0 });
 
@@ -138,19 +143,19 @@ afterEach(() => {
     jest.restoreAllMocks();
 });
 
-const login = (password = PASSWORD, email = EMAIL) => request(app).post('/api/auth/login').send({ email, password });
-const TOKEN_PREVIO = bearer(signTestToken({ sub: USER_ID, email: EMAIL, role: 'INMOBILIARIA', inmobiliariaId: TENANT }));
-const ADMIN = bearer(signTestToken({ sub: ADMIN_ID, email: ADMIN_USER.email, role: 'ADMINISTRADOR' }));
+const login = (password = PASSWORD, email = EMAIL) => request(app).post('/api/auth/login').set(CSRF).send({ email, password });
+const SESION_PREVIA = sessionHeader(USER_ID);
+const ADMIN = sessionHeader(ADMIN_ID);
 
 describe('POST /api/auth/login', () => {
-    test('inmobiliaria ELIMINADO: rechazo sin token', async () => {
+    test('inmobiliaria ELIMINADO: rechazo sin cookie ni sesión', async () => {
         estadoInmobiliaria = 'ELIMINADO';
 
         const res = await login();
 
         expect(res.status).toBe(401);
-        expect(res.body?.data?.token).toBeUndefined();
-        expect(res.body?.token).toBeUndefined();
+        expect(res.headers['set-cookie']).toBeUndefined();
+        expect(prisma.sesion.create).not.toHaveBeenCalled();
     });
 
     test('inmobiliaria ELIMINADO: mismo body que password incorrecta o usuario inexistente', async () => {
@@ -166,21 +171,21 @@ describe('POST /api/auth/login', () => {
         }
     });
 
-    test('inmobiliaria ELIMINADO: la comparación bcrypt se hace igual (sin atajo por el estado)', async () => {
+    test('inmobiliaria ELIMINADO: la contraseña se verifica igual (sin atajo por el estado)', async () => {
         estadoInmobiliaria = 'ELIMINADO';
-        const compare = jest.spyOn(bcrypt, 'compare');
+        const verificar = jest.spyOn(passwordService, 'verificarPassword');
 
         await login();
 
-        expect(compare).toHaveBeenCalledTimes(1);
-        expect(compare).toHaveBeenCalledWith(PASSWORD, passwordHash);
+        expect(verificar).toHaveBeenCalledTimes(1);
+        expect(verificar).toHaveBeenCalledWith(PASSWORD, passwordHash);
     });
 
-    test('control — inmobiliaria OPERATIVO: 200 con token', async () => {
+    test('control — inmobiliaria OPERATIVO: 200 con cookie de sesión', async () => {
         const res = await login();
 
         expect(res.status).toBe(200);
-        expect(typeof res.body.data.token).toBe('string');
+        expect(res.headers['set-cookie'][0]).toMatch(/^__session=[A-Za-z0-9_-]{43};/);
     });
 
     test('reactivada: el mismo usuario vuelve a entrar', async () => {
@@ -191,38 +196,26 @@ describe('POST /api/auth/login', () => {
 
         const res = await login();
         expect(res.status).toBe(200);
-        expect(typeof res.body.data.token).toBe('string');
+        expect(res.headers['set-cookie'][0]).toMatch(/^__session=[A-Za-z0-9_-]{43};/);
     });
 });
 
-describe('request autenticado con un token emitido antes de la baja', () => {
+describe('request autenticado con una sesión anterior a la baja', () => {
     test('inmobiliaria ELIMINADO: GET /api/lotes rechazado y sin llegar al service', async () => {
         estadoInmobiliaria = 'ELIMINADO';
 
-        const res = await request(app).get('/api/lotes').set(TOKEN_PREVIO);
+        const res = await request(app).get('/api/lotes').set(SESION_PREVIA);
 
         expect(res.status).toBe(401);
-        expect(res.body).toEqual(TOKEN_INVALIDO);
+        expect(res.body.code).toBe('UNAUTHORIZED');
         expect(getAllLotesMock).not.toHaveBeenCalled();
     });
 
     test('control — inmobiliaria OPERATIVO: GET /api/lotes 200', async () => {
-        const res = await request(app).get('/api/lotes').set(TOKEN_PREVIO);
+        const res = await request(app).get('/api/lotes').set(SESION_PREVIA);
 
         expect(res.status).toBe(200);
         expect(getAllLotesMock).toHaveBeenCalledTimes(1);
-    });
-
-    test('mismo token: OPERATIVO → baja → reactivación (la DB decide en cada request)', async () => {
-        expect((await request(app).get('/api/lotes').set(TOKEN_PREVIO)).status).toBe(200);
-
-        await request(app).patch(`/api/inmobiliarias/${TENANT}/eliminar`).set(ADMIN).expect(200);
-        expect(estadoInmobiliaria).toBe('ELIMINADO');
-        expect((await request(app).get('/api/lotes').set(TOKEN_PREVIO)).status).toBe(401);
-
-        await request(app).patch(`/api/inmobiliarias/${TENANT}/reactivar`).set(ADMIN).expect(200);
-        expect(estadoInmobiliaria).toBe('OPERATIVO');
-        expect((await request(app).get('/api/lotes').set(TOKEN_PREVIO)).status).toBe(200);
     });
 });
 

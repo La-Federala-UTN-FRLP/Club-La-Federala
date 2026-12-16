@@ -1,19 +1,22 @@
-// Administración de usuarios: GESTOR no escala a ADMINISTRADOR ni elimina usuarios
+// Administración de usuarios: GESTOR solo administra TECNICO e INMOBILIARIA y no escala privilegios
 // (app real + service real, Prisma mockeado).
 //
 // authorize('ADMINISTRADOR', 'GESTOR') no alcanza: dentro de la misma ruta hay operaciones
 // permitidas y prohibidas según el actor, el usuario objetivo y el rol pedido.
-jest.mock('../../../src/config/prisma', () => ({
-    user: {
-        findUnique: jest.fn(),
-        create: jest.fn(),
-        update: jest.fn(),
-        delete: jest.fn(),
-    },
-}));
+jest.mock('../../../src/config/prisma', () => {
+    const cliente: any = {
+        user: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn(), count: jest.fn() },
+        auditoriaUsuario: { create: jest.fn() },
+        sesion: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        $executeRaw: jest.fn(),
+        $queryRaw: jest.fn(),
+    };
+    cliente.$transaction = jest.fn((fn: (tx: unknown) => unknown) => fn(cliente));
+    return { __esModule: true, default: cliente };
+});
 
-jest.mock('bcrypt', () => ({
-    hash: jest.fn().mockResolvedValue('hashed'),
+jest.mock('../../../src/services/password.service', () => ({
+    hashPassword: jest.fn().mockResolvedValue('hashed'),
 }));
 
 import request from 'supertest';
@@ -22,16 +25,20 @@ import prismaReal from '../../../src/config/prisma';
 import { authHeader, useTestWebEnv } from '../../support/http';
 
 const prisma = prismaReal as unknown as {
-    user: Record<'findUnique' | 'create' | 'update' | 'delete', jest.Mock>;
+    user: Record<'findUnique' | 'create' | 'update' | 'count', jest.Mock>;
+    auditoriaUsuario: { create: jest.Mock };
+    $queryRaw: jest.Mock;
 };
 
 useTestWebEnv();
 
-// Usuarios existentes en el escenario (el actor GESTOR es el id 1 del token).
-const USUARIOS: Record<number, { id: number; username: string; email: string; role: string }> = {
-    1: { id: 1, username: 'gestor', email: 'gestor@mail.com', role: 'GESTOR' },
-    2: { id: 2, username: 'admin', email: 'admin@mail.com', role: 'ADMINISTRADOR' },
-    3: { id: 3, username: 'tecnico', email: 'tecnico@mail.com', role: 'TECNICO' },
+// Usuarios existentes en el escenario (el actor GESTOR es el id 1).
+const ACTIVA = { estado: 'ACTIVO', activadoAt: new Date('2026-01-01'), inmobiliariaId: null };
+const USUARIOS: Record<number, { id: number; username: string; email: string; role: string } & typeof ACTIVA> = {
+    1: { id: 1, username: 'gestor', email: 'gestor@mail.com', role: 'GESTOR', ...ACTIVA },
+    2: { id: 2, username: 'admin', email: 'admin@mail.com', role: 'ADMINISTRADOR', ...ACTIVA },
+    3: { id: 3, username: 'tecnico', email: 'tecnico@mail.com', role: 'TECNICO', ...ACTIVA },
+    4: { id: 4, username: 'gestor-2', email: 'gestor2@mail.com', role: 'GESTOR', ...ACTIVA },
 };
 
 beforeEach(() => {
@@ -43,7 +50,7 @@ beforeEach(() => {
     prisma.user.update.mockImplementation(({ where, data }: { where: { id: number }; data: object }) =>
         Promise.resolve({ ...USUARIOS[where.id], ...data }),
     );
-    prisma.user.delete.mockResolvedValue({});
+    prisma.$queryRaw.mockResolvedValue([{ estadoOperativo: 'OPERATIVO' }]);
 });
 
 afterEach(() => {
@@ -53,13 +60,13 @@ afterEach(() => {
 const ADMIN = authHeader('ADMINISTRADOR', undefined, 2);
 const GESTOR = authHeader('GESTOR', undefined, 1);
 
-const alta = (rol: string) => ({ username: `nuevo-${rol.toLowerCase()}`, password: 'clave-segura', email: `${rol.toLowerCase()}@mail.com`, rol });
+const alta = (rol: string) => ({ username: `nuevo-${rol.toLowerCase()}`, password: 'clave-segura', email: `${rol.toLowerCase()}@mail.com`, rol, ...(rol === 'INMOBILIARIA' && { inmobiliariaId: 4 }) });
 
 describe('ADMINISTRADOR administra cualquier usuario', () => {
-    test('crear ADMINISTRADOR → 201', async () => {
-        const res = await request(app).post('/api/usuarios').set(ADMIN).send(alta('ADMINISTRADOR'));
+    test.each(['ADMINISTRADOR', 'GESTOR', 'TECNICO', 'INMOBILIARIA'])('crear %s → 201', async (rol) => {
+        const res = await request(app).post('/api/usuarios').set(ADMIN).send(alta(rol));
         expect(res.status).toBe(201);
-        expect(prisma.user.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ role: 'ADMINISTRADOR' }) }));
+        expect(prisma.user.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ role: rol }) }));
     });
 
     test('editar un ADMINISTRADOR existente → 200', async () => {
@@ -71,59 +78,61 @@ describe('ADMINISTRADOR administra cualquier usuario', () => {
     test('promover un usuario a ADMINISTRADOR → 200', async () => {
         const res = await request(app).put('/api/usuarios/3').set(ADMIN).send({ rol: 'ADMINISTRADOR' });
         expect(res.status).toBe(200);
-        expect(prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: { role: 'ADMINISTRADOR' } }));
+        expect(prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ role: 'ADMINISTRADOR' }) }));
     });
 
-    test('eliminar usuario → 200', async () => {
-        const res = await request(app).delete('/api/usuarios/3').set(ADMIN);
+    test('desactivar a un GESTOR → 200', async () => {
+        const res = await request(app).patch('/api/usuarios/1/desactivar').set(ADMIN);
         expect(res.status).toBe(200);
-        expect(prisma.user.delete).toHaveBeenCalledWith({ where: { id: 3 } });
+        expect(prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: { estado: 'INACTIVO' } }));
     });
 });
 
-describe('GESTOR administra usuarios comunes', () => {
-    test.each(['GESTOR', 'TECNICO', 'INMOBILIARIA'])('crear usuario %s → 201', async (rol) => {
+describe('GESTOR administra solo cuentas TECNICO e INMOBILIARIA', () => {
+    test.each(['TECNICO', 'INMOBILIARIA'])('crear usuario %s → 201', async (rol) => {
         const res = await request(app).post('/api/usuarios').set(GESTOR).send(alta(rol));
         expect(res.status).toBe(201);
         expect(prisma.user.create).toHaveBeenCalledTimes(1);
     });
 
-    test('editar usuario común → 200', async () => {
-        const res = await request(app).put('/api/usuarios/3').set(GESTOR).send({ username: 'tecnico-2' });
-        expect(res.status).toBe(200);
-        expect(prisma.user.update).toHaveBeenCalledTimes(1);
+    test('editar y desactivar un TECNICO → 200', async () => {
+        expect((await request(app).put('/api/usuarios/3').set(GESTOR).send({ username: 'tecnico-2' })).status).toBe(200);
+        expect((await request(app).patch('/api/usuarios/3/desactivar').set(GESTOR)).status).toBe(200);
+        expect(prisma.user.update).toHaveBeenCalledTimes(2);
     });
 
-    test('cambiar rol de un usuario común a otro rol no privilegiado → 200', async () => {
-        const res = await request(app).put('/api/usuarios/3').set(GESTOR).send({ rol: 'GESTOR' });
+    test('cambiar un TECNICO a INMOBILIARIA → 200', async () => {
+        const res = await request(app).put('/api/usuarios/3').set(GESTOR).send({ rol: 'INMOBILIARIA', inmobiliariaId: 4 });
         expect(res.status).toBe(200);
-        expect(prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: { role: 'GESTOR' } }));
     });
 
     test('editar usuario inexistente → 404', async () => {
         const res = await request(app).put('/api/usuarios/99').set(GESTOR).send({ username: 'x' });
         expect(res.status).toBe(404);
-        expect(prisma.user.update).not.toHaveBeenCalled();
     });
 });
 
 describe('GESTOR no escala privilegios → 403 sin escrituras', () => {
-    test('crear un ADMINISTRADOR', async () => {
-        const res = await request(app).post('/api/usuarios').set(GESTOR).send(alta('ADMINISTRADOR'));
-        expect(res.status).toBe(403);
+    const PRIVILEGIADAS = [2, 4]; // un ADMINISTRADOR y otro GESTOR
+
+    function sinEscrituras() {
         expect(prisma.user.create).not.toHaveBeenCalled();
+        expect(prisma.user.update).not.toHaveBeenCalled();
+        expect(prisma.auditoriaUsuario.create).not.toHaveBeenCalled();
+    }
+
+    test.each(['ADMINISTRADOR', 'GESTOR'])('crear un %s', async (rol) => {
+        expect((await request(app).post('/api/usuarios').set(GESTOR).send(alta(rol))).status).toBe(403);
+        sinEscrituras();
     });
 
-    test('promover otro usuario a ADMINISTRADOR', async () => {
-        const res = await request(app).put('/api/usuarios/3').set(GESTOR).send({ rol: 'ADMINISTRADOR' });
-        expect(res.status).toBe(403);
-        expect(prisma.user.update).not.toHaveBeenCalled();
-    });
-
-    test('auto-promoverse a ADMINISTRADOR', async () => {
-        const res = await request(app).put('/api/usuarios/1').set(GESTOR).send({ rol: 'ADMINISTRADOR' });
-        expect(res.status).toBe(403);
-        expect(prisma.user.update).not.toHaveBeenCalled();
+    test.each([
+        ['otro usuario a ADMINISTRADOR', 3, 'ADMINISTRADOR'],
+        ['otro usuario a GESTOR', 3, 'GESTOR'],
+        ['a sí mismo a ADMINISTRADOR', 1, 'ADMINISTRADOR'],
+    ])('promover %s', async (_caso, id, rol) => {
+        expect((await request(app).put(`/api/usuarios/${id}`).set(GESTOR).send({ rol })).status).toBe(403);
+        sinEscrituras();
     });
 
     test.each([
@@ -131,15 +140,35 @@ describe('GESTOR no escala privilegios → 403 sin escrituras', () => {
         ['email', { email: 'tomado@mail.com' }],
         ['password', { password: 'nueva-clave' }],
         ['rol (degradar)', { rol: 'TECNICO' }],
-    ])('modificar un ADMINISTRADOR existente (%s)', async (_campo, body) => {
-        const res = await request(app).put('/api/usuarios/2').set(GESTOR).send(body);
-        expect(res.status).toBe(403);
-        expect(prisma.user.update).not.toHaveBeenCalled();
+    ])('modificar una cuenta ADMINISTRADOR o GESTOR (%s)', async (_campo, body) => {
+        for (const id of PRIVILEGIADAS) {
+            expect((await request(app).put(`/api/usuarios/${id}`).set(GESTOR).send(body)).status).toBe(403);
+        }
+        sinEscrituras();
     });
 
-    test('eliminar un usuario', async () => {
-        const res = await request(app).delete('/api/usuarios/3').set(GESTOR);
-        expect(res.status).toBe(403);
-        expect(prisma.user.delete).not.toHaveBeenCalled();
+    test.each(['desactivar', 'reactivar'])('%s una cuenta ADMINISTRADOR o GESTOR', async (accion) => {
+        for (const id of PRIVILEGIADAS) {
+            expect((await request(app).patch(`/api/usuarios/${id}/${accion}`).set(GESTOR)).status).toBe(403);
+        }
+        sinEscrituras();
     });
+});
+
+test.each(['TECNICO', 'INMOBILIARIA'])('%s no administra cuentas → 403', async (rol) => {
+    const yo = authHeader(rol, rol === 'INMOBILIARIA' ? 4 : undefined);
+    const respuestas = [
+        await request(app).get('/api/usuarios').set(yo),
+        await request(app).post('/api/usuarios').set(yo).send(alta('TECNICO')),
+        await request(app).put('/api/usuarios/3').set(yo).send({ username: 'x' }),
+        await request(app).patch('/api/usuarios/3/desactivar').set(yo),
+        await request(app).patch('/api/usuarios/3/reactivar').set(yo),
+    ];
+    expect(respuestas.map((r) => r.status)).toEqual([403, 403, 403, 403, 403]);
+});
+
+test('no existe el borrado físico: DELETE /api/usuarios/:id → 404 de ruta', async () => {
+    const res = await request(app).delete('/api/usuarios/3').set(ADMIN);
+    expect(res.status).toBe(404);
+    expect(res.body.message).toBe('Ruta no encontrada');
 });

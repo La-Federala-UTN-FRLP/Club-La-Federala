@@ -5,14 +5,14 @@ El sistema es una aplicación web con frontend React/Vite, API HTTP Express en T
 ## Módulos principales
 
 - Frontend: rutas, autenticación, RBAC de UI, páginas y componentes reutilizables.
-- API: autenticación, lotes, reservas, ventas/pagos, personas, inmobiliarias, prioridades, archivos, fracciones y ubicaciones (solo lectura). 78 operaciones `/api` más `GET /health`.
+- API: autenticación, lotes, reservas, ventas/pagos, personas, inmobiliarias, prioridades, archivos, fracciones y ubicaciones (solo lectura). 89 operaciones `/api` más `GET /health`.
 - Persistencia: Prisma sobre PostgreSQL.
 - Archivos: integración backend con Supabase.
 
 ```mermaid
 flowchart LR
   U[Usuario] --> FE[React + Vite]
-  FE -->|HTTP /api + JWT| API[Express + TypeScript]
+  FE -->|HTTP /api + cookie de sesión| API[Express + TypeScript]
   API --> ORM[Prisma]
   ORM --> DB[(PostgreSQL)]
   API --> FS[Supabase Storage]
@@ -27,7 +27,7 @@ flowchart LR
 - Liveness: `GET /health` → `200 {"status":"ok"}`. Cierre ordenado ante `SIGTERM`/`SIGINT` (drain HTTP, Prisma).
 - Backend separado en rutas, controladores, servicios, validaciones y middleware.
 - Frontend separado en páginas, componentes, `lib/api`, hooks y utilidades.
-- Autenticación Bearer JWT (sin cookies, sin refresh); rol e inmobiliaria se releen de la DB en cada request. Autorización por rol en el backend, reflejada en la UI.
+- Autenticación con sesiones opacas en PostgreSQL, en una cookie `HttpOnly`, y contraseñas con Argon2id; rol e inmobiliaria se releen de la DB en cada request. Autorización por rol en el backend, reflejada en la UI. Detalle: [identidad-y-acceso.md](identidad-y-acceso.md).
 - Contrato de errores único `{ success: false, code, message, errors? }`.
 - Eliminación lógica para preservar trazabilidad.
 

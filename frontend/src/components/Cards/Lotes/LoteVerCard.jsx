@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import "../Base/cards.css";
 import LoteEditarCard from "./LoteEditarCard.jsx";
+import ImagenDocumental from "../Documentos/ImagenDocumental";
 import DocumentoVerCard from "../Documentos/DocumentoVerCard.jsx";
 import NiceSelect from "../../Base/NiceSelect.jsx";
-import { getArchivosByLote, getFileSignedUrl } from "../../../lib/api/archivos.js";
+import { getArchivosByLote } from "../../../lib/api/archivos.js";
 import { getReservaActivaByLoteId } from "../../../lib/api/reservas.js";
 import { getLoteById } from "../../../lib/api/lotes.js";
 import { useAuth } from "../../../app/providers/AuthProvider.jsx";
+import { can, PERMISSIONS } from "../../../lib/auth/rbac.js";
 import { canSeeDeuda } from "../../../lib/auth/rbac.ui.js";
 import { ChevronLeft, ChevronRight, Image as ImageIcon } from "lucide-react";
 import { getLoteIdFormatted } from "../../Table/TablaLotes/utils/getters.js";
@@ -45,12 +47,16 @@ export default function LoteVerCard({
   onClose,
   onEdit,
   onReserve,
+  onViewReserva = onReserve,
   onUpdated,
   lote,
   loteId,
   lotes,
+  reservaDelPanel,
 }) {
   const { user } = useAuth();
+  const canViewReserva = can(user, PERMISSIONS.RES_VIEW);
+  const canEdit = can(user, PERMISSIONS.LOT_EDIT);
   const resolvedLot = useMemo(() => {
     if (lote) return lote;
     if (loteId != null && Array.isArray(lotes)) {
@@ -115,7 +121,7 @@ export default function LoteVerCard({
 
   // Cargar reserva activa si el lote está reservado
   useEffect(() => {
-    if (!open || !currentLot?.id) {
+    if (!open || !currentLot?.id || !canViewReserva || reservaDelPanel !== undefined) {
       setReservaActiva(null);
       return;
     }
@@ -137,7 +143,7 @@ export default function LoteVerCard({
     } else {
       setReservaActiva(null);
     }
-  }, [open, currentLot?.id, currentLot?.estado]);
+  }, [open, currentLot?.id, currentLot?.estado, canViewReserva, user, reservaDelPanel]);
 
   useEffect(() => {
     if (!open) {
@@ -298,7 +304,8 @@ export default function LoteVerCard({
 
   const leftPairs = [
     ["ID", loteDisplayId],
-      ["NUMERO PARTIDA", safe(lot?.numPartido ?? lot?.numeroPartida)],
+      ["N° DE PARTIDO", safe(lot?.numPartido)],
+      ["N° DE PARTIDA", safe(lot?.partida)],
       ["FRACCIÓN", fraccion],
       ["TIPO", titleCase(lot?.tipo)],
       ["ESTADO", getEstadoValue(lot?.estado ?? lot?.status)],
@@ -335,54 +342,24 @@ export default function LoteVerCard({
     [user?.role]
   );
 
-  const [imageUrls, setImageUrls] = useState([]);
+  const [loteImages, setLoteImages] = useState([]);
 
   useEffect(() => {
-    if (!open || !lot?.id) {
-      setImageUrls([]);
-      return;
-    }
+    setLoteImages([]);
+    if (!open || !lot?.id) return;
+    let active = true;
 
     (async () => {
-      try {
-        const imagenesConOrden = Array.isArray(lot?.images) && lot.images.length > 0
-          ? lot.images.filter(img => img?.id && img?.url)
-          : null;
-        
-        const archivos = await getArchivosByLote(lot.id);
-        const imagenes = archivos.filter(a => (a.tipo || "").toUpperCase() === "IMAGEN" && a.id);
-        
-        const obtenerSignedUrl = async (img) => {
-          const signedUrl = await getFileSignedUrl(img.id);
-          return signedUrl?.startsWith('http') ? signedUrl : null;
-        };
-        
-        if (imagenesConOrden?.length > 0) {
-          const ordenIds = imagenesConOrden.map(img => img.id);
-          const imagenesMap = new Map(imagenes.map(img => [img.id, img]));
-          
-          const urlsOrdenadas = await Promise.all(
-            ordenIds.map(id => {
-              const img = imagenesMap.get(id);
-              return img ? obtenerSignedUrl(img) : null;
-            })
-          );
-          
-          setImageUrls(urlsOrdenadas.filter(Boolean));
-        } else {
-          const urls = await Promise.all(imagenes.map(obtenerSignedUrl));
-          setImageUrls(urls.filter(Boolean));
-        }
-      } catch (err) {
-        console.error("Error cargando imágenes:", err);
-        setImageUrls([]);
-      }
+      const archivos = await getArchivosByLote(lot.id);
+      if (!active) return;
+      const imagenes = archivos.filter(a => (a.tipo || "").toUpperCase() === "IMAGEN" && a.id);
+      const ids = new Set(imagenes.map(({ id }) => id));
+      const orden = Array.isArray(lot.images) ? lot.images : [];
+      const ordenadas = orden.map(img => img?.id).filter(id => ids.delete(id));
+      setLoteImages([...ordenadas, ...ids]);
     })();
-  }, [open, lot?.id, lot?.images]);
-
-  const imageSources = useMemo(() => {
-    return imageUrls.filter(Boolean);
-  }, [imageUrls]);
+    return () => { active = false; };
+  }, [open, lot?.id, lot?.images, user?.id]);
 
   const descriptionText = safe(lot?.descripcion ?? lot?.description);
 
@@ -391,9 +368,9 @@ export default function LoteVerCard({
     setCurrentImage(0);
   }, [lot?.id, open]);
 
-  const hasImages = imageSources.length > 0;
-  const images = hasImages ? imageSources : [];
-  const showCarouselControls = imageSources.length > 1;
+  const hasImages = loteImages.length > 0;
+  const images = hasImages ? loteImages : [];
+  const showCarouselControls = loteImages.length > 1;
 
   const handlePrev = () =>
     setCurrentImage((idx) =>
@@ -417,17 +394,18 @@ export default function LoteVerCard({
   // Determinar si se puede ver la reserva (solo si es de la inmobiliaria del usuario)
   // IMPORTANTE: Estos hooks deben estar ANTES del return condicional para cumplir con las reglas de hooks
   const puedeVerReserva = useMemo(() => {
-    if (!reservaActiva) return false;
+    const reservaVisible = reservaDelPanel === undefined ? reservaActiva : reservaDelPanel;
+    if (!canViewReserva || !reservaVisible) return false;
     if (user?.role === 'ADMINISTRADOR' || user?.role === 'GESTOR') return true;
-    if (user?.role === 'INMOBILIARIA' && reservaActiva.inmobiliariaId === user.inmobiliariaId) return true;
+    if (user?.role === 'INMOBILIARIA' && String(reservaVisible.inmobiliariaId) === String(user.inmobiliariaId)) return true;
     return false;
-  }, [reservaActiva, user]);
+  }, [reservaActiva, reservaDelPanel, user, canViewReserva]);
 
   // Determinar si se puede reservar (solo INMOBILIARIA en lotes DISPONIBLE)
   const puedeReservar = useMemo(() => {
-    if (user?.role !== 'INMOBILIARIA') return false;
+    if (user?.role !== 'INMOBILIARIA' || !can(user, PERMISSIONS.RES_CREATE)) return false;
     return isLoteReservable(currentLot?.estado);
-  }, [user?.role, currentLot?.estado]);
+  }, [user, currentLot?.estado]);
 
   // Early return DESPUÉS de todos los hooks
   if (!open || !lot) return null;
@@ -453,7 +431,7 @@ export default function LoteVerCard({
 
           <div className="cclf-card__actions lote-header-actions">
             {/* Botón "Editar Lote": NO se muestra para INMOBILIARIA */}
-            {user?.role !== 'INMOBILIARIA' && (
+            {canEdit && (
               <button
                 type="button"
                 className="cclf-tab thin"
@@ -470,17 +448,17 @@ export default function LoteVerCard({
               </button>
             )}
             {/* Botón "Ver Reserva": solo si la reserva es de la inmobiliaria del usuario */}
-            {puedeVerReserva && (
+            {puedeVerReserva && onViewReserva && (
               <button
                 type="button"
                 className="cclf-tab thin reserve"
-                onClick={() => currentLot && onReserve?.(currentLot)}
+                onClick={() => currentLot && onViewReserva(currentLot)}
               >
                 Ver Reserva
               </button>
             )}
             {/* Botón "Reservar": solo si el lote está disponible y el usuario es INMOBILIARIA */}
-            {puedeReservar && (
+            {puedeReservar && onReserve && (
               <button
                 type="button"
                 className="cclf-tab thin reserve"
@@ -556,8 +534,9 @@ export default function LoteVerCard({
               <div className="lote-carousel">
                 {hasImages ? (
                   <>
-                    <img
-                      src={images[currentImage]}
+                    <ImagenDocumental
+                      key={images[currentImage]}
+                      fileId={images[currentImage]}
                       alt={`Imagen ${currentImage + 1}`}
                       className="lote-carousel__image"
                     />

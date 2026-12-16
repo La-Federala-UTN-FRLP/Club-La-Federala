@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import "../../../styles/tokens.css";
 import "../Base/cards.css";
 import "./documentos.css";
@@ -14,6 +14,7 @@ import {
   actualizarAprobacion,
 } from "../../../lib/api/archivos";
 import { useAuth } from "../../../app/providers/AuthProvider";
+import { getSession } from "../../../lib/auth/session";
 import NiceSelect from "../../Base/NiceSelect.jsx";
 
 const APROBACION_ESTADOS = [
@@ -52,8 +53,15 @@ function formatDate(dateStr) {
   });
 }
 
-export default function DocumentoVerCard({
-  open,
+export default function DocumentoVerCard(props) {
+  const { user } = useAuth();
+  if (!props.open || !user) return null;
+  const key = JSON.stringify([user.id ?? user.email, props.tipoDocumento, props.loteId, props.ventaId]);
+  return <DocumentoAbierto key={key} {...props} role={String(user.role ?? "").toUpperCase()} />;
+}
+
+function DocumentoAbierto({
+  role,
   onClose,
   onVolverAtras,
   tipoDocumento,
@@ -64,8 +72,6 @@ export default function DocumentoVerCard({
   canUpload = false,
   canDelete = false,
 }) {
-  const { user } = useAuth();
-  const role = (user?.role ?? "").toString().toUpperCase();
   const showDeletedToggle = ["ADMINISTRADOR", "GESTOR"].includes(role);
   const canRestore = showDeletedToggle;
   const canPurge = role === "ADMINISTRADOR";
@@ -77,6 +83,26 @@ export default function DocumentoVerCard({
   const [loading, setLoading] = useState(false);
   const [loadingUrl, setLoadingUrl] = useState(false);
   const previewBlobRef = useRef(null);
+  const previewRequest = useRef(null);
+  const scope = useRef(null);
+
+  const clearPreview = useCallback(() => {
+    previewRequest.current?.abort();
+    previewRequest.current = null;
+    if (previewBlobRef.current) {
+      URL.revokeObjectURL(previewBlobRef.current);
+      previewBlobRef.current = null;
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    scope.current = controller;
+    return () => {
+      controller.abort();
+      clearPreview();
+    };
+  }, [clearPreview]);
   const [uploading, setUploading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -136,6 +162,10 @@ export default function DocumentoVerCard({
   const includeDeleted = viewMode === "ELIMINADOS";
 
   const fetchArchivos = useCallback(async () => {
+    const controller = scope.current;
+    const session = getSession();
+    const isCurrent = () => !controller.signal.aborted && session === getSession();
+    if (!isCurrent()) return [];
     if (esDocVenta && !ventaId) return [];
     if (!esDocVenta && !loteId) return [];
     setLoading(true);
@@ -148,6 +178,7 @@ export default function DocumentoVerCard({
         const all = await getArchivosByLote(loteId, includeDeleted);
         raw = all.filter((a) => a.tipo === tipoBackend);
       }
+      if (!isCurrent()) return [];
       const filtered = raw.filter((a) =>
         viewMode === "ACTIVOS"
           ? a.estadoOperativo === "OPERATIVO"
@@ -157,126 +188,81 @@ export default function DocumentoVerCard({
       setArchivos(filtered);
       return filtered;
     } catch (err) {
+      if (!isCurrent()) return [];
       console.error("Error cargando archivos:", err);
       setError("Error al cargar los documentos");
       setArchivos([]);
       return [];
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [esDocVenta, ventaId, loteId, tipoBackend, viewMode]);
 
   const handleViewModeChange = useCallback(
     (newMode) => {
       if (newMode === viewMode) return;
-      if (previewBlobRef.current) {
-        URL.revokeObjectURL(previewBlobRef.current);
-        previewBlobRef.current = null;
-      }
+      clearPreview();
+      setLoadingUrl(false);
       setViewMode(newMode);
       setSelectedId(null);
       setPreviewUrl("");
       setError("");
       closeConfirm();
     },
-    [viewMode, closeConfirm]
+    [viewMode, closeConfirm, clearPreview]
   );
 
-  const loadingFileIdRef = useRef(null);
   const loadPreviewUrl = useCallback(async (fileId, filename) => {
+    if (scope.current.signal.aborted) return;
+    clearPreview();
+    setPreviewUrl("");
     if (!fileId) {
-      if (previewBlobRef.current) {
-        URL.revokeObjectURL(previewBlobRef.current);
-        previewBlobRef.current = null;
-      }
-      setPreviewUrl("");
-      loadingFileIdRef.current = null;
+      setLoadingUrl(false);
       return;
     }
-    loadingFileIdRef.current = fileId;
+
+    const controller = new AbortController();
+    previewRequest.current = controller;
+    const { signal } = controller;
+    const session = getSession();
+    const isCurrent = () => !signal.aborted && session === getSession();
     setLoadingUrl(true);
     setError("");
-    if (previewBlobRef.current) {
-      URL.revokeObjectURL(previewBlobRef.current);
-      previewBlobRef.current = null;
-    }
     try {
-      const signedUrl = await getFileSignedUrl(fileId);
-      if (loadingFileIdRef.current !== fileId) return;
-      if (!signedUrl) {
-        setPreviewUrl("");
-        setError("No se pudo obtener la URL del documento");
-        return;
-      }
-      const res = await fetch(signedUrl);
-      if (loadingFileIdRef.current !== fileId) return;
-      if (!res.ok) throw new Error("Error al cargar vista previa");
+      const { url } = await getFileSignedUrl(fileId, { signal });
+      if (!isCurrent()) return;
+      const res = await fetch(url, { signal, credentials: "omit", referrerPolicy: "no-referrer" });
+      if (!res.ok) throw new Error("No se pudo cargar la vista previa.");
       const blob = await res.blob();
-      if (loadingFileIdRef.current !== fileId) return;
-      const isPdf = (filename || "").toLowerCase().endsWith(".pdf");
-      const mime = isPdf ? "application/pdf" : (blob.type || "image/jpeg");
-      const blobWithType = blob.type !== mime ? new Blob([blob], { type: mime }) : blob;
-      const objectUrl = URL.createObjectURL(blobWithType);
+      if (!isCurrent()) return;
+      const extension = filename?.split(".").at(-1)?.toLowerCase();
+      const mime = {
+        pdf: "application/pdf",
+        png: "image/png",
+        webp: "image/webp",
+        jpg: "image/jpeg",
+        jpeg: "image/jpeg",
+      }[extension] || blob.type;
+      const objectUrl = URL.createObjectURL(blob.slice(0, blob.size, mime));
       previewBlobRef.current = objectUrl;
       setPreviewUrl(objectUrl);
-    } catch {
-      if (loadingFileIdRef.current !== fileId) return;
-      setPreviewUrl("");
-      setError("Error al obtener la URL del documento");
+    } catch (err) {
+      if (isCurrent()) setError(err?.status ? err.message : "No se pudo cargar la vista previa.");
     } finally {
-      if (loadingFileIdRef.current === fileId) {
-        loadingFileIdRef.current = null;
-        setLoadingUrl(false);
-      }
+      if (isCurrent()) setLoadingUrl(false);
     }
-  }, []);
+  }, [clearPreview]);
 
   useEffect(() => {
-    if (!open || !(esDocVenta ? ventaId : loteId)) return;
+    let active = true;
     (async () => {
-      const list = await fetchArchivos();
-      if (list && list.length > 0) {
-        const first = list[0];
-        setSelectedId(first.id);
-        const canLoadPreview =
-          viewMode === "ACTIVOS" &&
-          first &&
-          first.estadoOperativo === "OPERATIVO";
-        if (canLoadPreview) {
-          loadPreviewUrl(first.id, first.filename);
-        } else {
-          setPreviewUrl("");
-        }
-      } else {
-        setSelectedId(null);
-        setPreviewUrl("");
-      }
+      const [first] = await fetchArchivos();
+      if (!active || scope.current.signal.aborted) return;
+      setSelectedId(first?.id ?? null);
+      loadPreviewUrl(first?.estadoOperativo === "OPERATIVO" ? first.id : null, first?.filename);
     })();
-  }, [open, loteId, ventaId, tipoDocumento, viewMode, fetchArchivos, loadPreviewUrl]);
-
-  useEffect(() => {
-    if (!open) {
-      if (previewBlobRef.current) {
-        URL.revokeObjectURL(previewBlobRef.current);
-        previewBlobRef.current = null;
-      }
-      setArchivos([]);
-      setSelectedId(null);
-      setPreviewUrl("");
-      setViewMode("ACTIVOS");
-      setError("");
-      setUploading(false);
-      setDeleting(false);
-      closeConfirm();
-      setSustituyendo(false);
-      setRestoring(false);
-      setPurging(false);
-      setSavingAprob(null);
-      setExpandedApproval(null);
-      setAprobComision({ estado: "", observacion: "" });
-      setAprobMunicipio({ estado: "", observacion: "" });
-    }
-  }, [open, closeConfirm]);
+    return () => { active = false; };
+  }, [fetchArchivos, loadPreviewUrl]);
 
   // Etapa 5.5: sync local state when selectedFile changes
   useEffect(() => {
@@ -321,10 +307,7 @@ export default function DocumentoVerCard({
     setError("");
     try {
       await restoreArchivo(selectedId);
-      if (previewBlobRef.current) {
-        URL.revokeObjectURL(previewBlobRef.current);
-        previewBlobRef.current = null;
-      }
+      clearPreview();
       setViewMode("ACTIVOS");
       setSelectedId(null);
       setPreviewUrl("");
@@ -334,10 +317,10 @@ export default function DocumentoVerCard({
     } finally {
       setRestoring(false);
     }
-  }, [selectedId]);
+  }, [selectedId, clearPreview]);
 
   const handlePurgeConfirm = async () => {
-    if (!selectedId) return;
+    if (!canPurge || viewMode !== "ELIMINADOS" || !selectedId) return;
     setPurging(true);
     setError("");
     try {
@@ -430,7 +413,7 @@ export default function DocumentoVerCard({
         loadPreviewUrl(first.id, first.filename);
       } else {
         setSelectedId(null);
-        setPreviewUrl("");
+        loadPreviewUrl(null);
       }
     } catch (err) {
       setError(err?.message || "Error al eliminar el documento");
@@ -441,26 +424,26 @@ export default function DocumentoVerCard({
 
   const handleDescargar = async () => {
     if (!selectedId) return;
+    const { signal } = scope.current;
+    const session = getSession();
     const selected = archivos.find((a) => a.id === selectedId);
     try {
-      const signedUrl = await getFileSignedUrl(selectedId);
-      if (!signedUrl) {
-        setError("No se pudo obtener la URL para descargar");
-        return;
-      }
+      const { url } = await getFileSignedUrl(selectedId, { signal });
+      if (signal.aborted || session !== getSession()) return;
       const link = document.createElement("a");
-      link.href = signedUrl;
+      link.href = url;
       link.download = selected?.filename || "documento";
       link.target = "_blank";
+      link.rel = "noopener noreferrer";
       document.body.appendChild(link);
       link.click();
-      document.body.removeChild(link);
-    } catch {
-      setError("Error al descargar el documento");
+      link.remove();
+    } catch (err) {
+      if (!signal.aborted && session === getSession()) {
+        setError(err?.status ? err.message : "No se pudo obtener acceso para descargar el documento.");
+      }
     }
   };
-
-  if (!open) return null;
 
   const selectedFile = archivos.find((a) => a.id === selectedId);
   const isPdf = selectedFile?.filename?.toLowerCase().endsWith(".pdf");

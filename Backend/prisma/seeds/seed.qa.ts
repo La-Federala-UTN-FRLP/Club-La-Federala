@@ -16,7 +16,6 @@
 import path from "path";
 import { execSync } from "child_process";
 import dotenv from "dotenv";
-import bcrypt from "bcrypt";
 import {
   PrismaClient,
   Prisma,
@@ -26,6 +25,7 @@ import {
   NombreCalle,
   EstadoReserva,
   EstadoOperativo,
+  EstadoUsuario,
   OwnerPrioridad,
   EstadoPrioridad,
   EstadoVenta,
@@ -44,6 +44,7 @@ import {
   MedioPago,
 } from "../../src/generated/prisma";
 import { openDevSeedClient } from "../../scripts/guards/localDatabase";
+import { hashPassword } from "../../src/services/password.service";
 
 const BACKEND_DIR = path.resolve(__dirname, "../..");
 dotenv.config({ path: path.join(BACKEND_DIR, ".env.qa"), override: true, quiet: true });
@@ -79,8 +80,6 @@ function requiredPassword(key: string): string {
   if (!value || value.startsWith("<")) abort(`falta ${key} en Backend/.env.qa.`);
   return value;
 }
-
-const hashPassword = (plain: string) => bcrypt.hash(plain, 10);
 
 // Tabla final "dato clave → ID → caso de la guía".
 const resumen: Array<{ dato: string; id: number | string; casos: string }> = [];
@@ -130,28 +129,31 @@ const QA_USERS: Record<QaUserKey, { email: string; username: string; role: Role;
   INMO_A: { email: "qa.inmo.a@federala.test", username: "qa_inmo_a", role: Role.INMOBILIARIA, passwordEnv: "QA_PASS_INMO_A", casos: "LOT-03, PER-02/10, RES-*, PRI-*, DOC-11, ADM-16, GEN-10/12" },
   INMO_B: { email: "qa.inmo.b@federala.test", username: "qa_inmo_b", role: Role.INMOBILIARIA, passwordEnv: "QA_PASS_INMO_B", casos: "ACC-13, INM-09, datos ajenos para A" },
   TECNICO: { email: "qa.tecnico@federala.test", username: "qa_tecnico", role: Role.TECNICO, passwordEnv: "QA_PASS_TECNICO", casos: "LOT-04, LOT-41, PER-12, INM-14, ADM-16, GEN-10" },
-  AUX_ELIMINADO: { email: "qa.aux.eliminado@federala.test", username: "qa_aux_eliminado", role: Role.GESTOR, passwordEnv: "QA_PASS_AUX_ELIMINADO", casos: "ACC-14, ADM-08 (se elimina y se recrea)" },
+  AUX_ELIMINADO: { email: "qa.aux.eliminado@federala.test", username: "qa_aux_eliminado", role: Role.GESTOR, passwordEnv: "QA_PASS_AUX_ELIMINADO", casos: "ACC-14, ADM-08 (se desactiva y se reactiva)" },
   AUX_RATELIMIT: { email: "qa.aux.ratelimit@federala.test", username: "qa_aux_ratelimit", role: Role.GESTOR, passwordEnv: "QA_PASS_AUX_RATELIMIT", casos: "ACC-15 (cambio de rol), ACC-05/06" },
 };
 
-async function upsertUser(key: QaUserKey) {
+async function upsertUser(key: QaUserKey, inmobiliariaId: number | null) {
   const def = QA_USERS[key];
   const password = await hashPassword(requiredPassword(def.passwordEnv));
+  // Cuenta con contraseña establecida: activada. La inmobiliaria va solo con el rol INMOBILIARIA.
+  const data = { username: def.username, role: def.role, password, inmobiliariaId, estado: EstadoUsuario.ACTIVO, activadoAt: new Date() };
   const user = await prisma.user.upsert({
     where: { email: def.email },
-    update: { username: def.username, role: def.role, password },
-    create: { email: def.email, username: def.username, role: def.role, password },
+    // Contraseña nueva: las sesiones abiertas con la anterior se cierran.
+    update: { ...data, sesiones: { updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } } } },
+    create: { email: def.email, ...data },
   });
   registrar(`User ${key} (${def.email})`, user.id, def.casos);
   return user;
 }
 
-async function upsertInmobiliaria(userId: number, nombre: string, casos: string) {
-  const inmob = await prisma.inmobiliaria.upsert({
-    where: { userId },
-    update: { nombre, razonSocial: `${nombre} SRL`, estadoOperativo: EstadoOperativo.OPERATIVO, fechaBaja: null, maxPrioridadesActivas: 5 },
-    create: { userId, nombre, razonSocial: `${nombre} SRL`, contacto: "0000-000000", comxventa: 3, maxPrioridadesActivas: 5 },
-  });
+async function upsertInmobiliaria(nombre: string, casos: string) {
+  const data = { nombre, razonSocial: `${nombre} SRL`, estadoOperativo: EstadoOperativo.OPERATIVO, fechaBaja: null, maxPrioridadesActivas: 5 };
+  const existente = await prisma.inmobiliaria.findFirst({ where: { nombre } });
+  const inmob = existente
+    ? await prisma.inmobiliaria.update({ where: { id: existente.id }, data })
+    : await prisma.inmobiliaria.create({ data: { ...data, contacto: "0000-000000", comxventa: 3 } });
   registrar(`Inmobiliaria ${nombre}`, inmob.id, casos);
   return inmob;
 }
@@ -499,13 +501,14 @@ async function main() {
   }
   await assertBaseSeeds();
 
-  // --- Cuentas ---
+  // --- Cuentas (las inmobiliarias primero: sus usuarios se crean ya vinculados) ---
+  const inmoA = await upsertInmobiliaria("QA Inmobiliaria A", "Tenant A");
+  const inmoB = await upsertInmobiliaria("QA Inmobiliaria B", "Tenant B (ajeno para A); ACC-13/INM-09");
+  const inmobiliariaDe: Partial<Record<QaUserKey, number>> = { INMO_A: inmoA.id, INMO_B: inmoB.id };
   const users = {} as Record<QaUserKey, { id: number }>;
   for (const key of Object.keys(QA_USERS) as QaUserKey[]) {
-    users[key] = await upsertUser(key);
+    users[key] = await upsertUser(key, inmobiliariaDe[key] ?? null);
   }
-  const inmoA = await upsertInmobiliaria(users.INMO_A.id, "QA Inmobiliaria A", "Tenant A");
-  const inmoB = await upsertInmobiliaria(users.INMO_B.id, "QA Inmobiliaria B", "Tenant B (ajeno para A); ACC-13/INM-09");
   const A = { id: inmoA.id, nombre: inmoA.nombre };
   const B = { id: inmoB.id, nombre: inmoB.nombre };
 

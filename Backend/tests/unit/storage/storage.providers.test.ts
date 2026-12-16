@@ -7,10 +7,12 @@ import { getObjectStorage, resetObjectStorageForTests } from '../../../src/stora
 const supabaseUpload = jest.fn();
 const supabaseSigned = jest.fn();
 const supabaseRemove = jest.fn();
+const supabaseInfo = jest.fn();
 const supabaseFrom = jest.fn(() => ({
     upload: supabaseUpload,
     createSignedUrl: supabaseSigned,
     remove: supabaseRemove,
+    info: supabaseInfo,
 }));
 
 jest.mock('@supabase/supabase-js', () => ({
@@ -20,7 +22,8 @@ jest.mock('@supabase/supabase-js', () => ({
 const gcsSave = jest.fn();
 const gcsSigned = jest.fn();
 const gcsDelete = jest.fn();
-const gcsFile = jest.fn(() => ({ save: gcsSave, getSignedUrl: gcsSigned, delete: gcsDelete }));
+const gcsMetadata = jest.fn();
+const gcsFile = jest.fn(() => ({ save: gcsSave, getSignedUrl: gcsSigned, delete: gcsDelete, getMetadata: gcsMetadata }));
 const gcsBucket = jest.fn(() => ({ file: gcsFile }));
 
 jest.mock('@google-cloud/storage', () => ({
@@ -30,7 +33,6 @@ jest.mock('@google-cloud/storage', () => ({
 const baseEnv = {
     NODE_ENV: 'test',
     DATABASE_URL: 'postgresql://user:pass@localhost:5432/federala',
-    JWT_SECRET: 'unit-test-jwt-secret',
 };
 
 const supabaseEnv = {
@@ -57,6 +59,8 @@ beforeEach(() => {
     gcsSave.mockReset().mockResolvedValue(undefined);
     gcsSigned.mockReset().mockResolvedValue(['https://storage.googleapis.com/b/o?X-Goog-Signature=abc']);
     gcsDelete.mockReset().mockResolvedValue([{}]);
+    gcsMetadata.mockReset().mockResolvedValue([{}]);
+    supabaseInfo.mockReset().mockResolvedValue({ data: {}, error: null });
 });
 
 afterAll(() => {
@@ -82,11 +86,11 @@ describe('SupabaseStorageProvider', () => {
         expect(Storage).not.toHaveBeenCalled();
     });
 
-    test('firma una URL de lectura con la expiración pedida', async () => {
-        const url = await storage().getSignedReadUrl('lote-1/PLANO/a.pdf', 3600);
+    test.each([300, 900])('firma una URL de lectura por %i segundos', async (ttl) => {
+        const url = await storage().getSignedReadUrl('lote-1/PLANO/a.pdf', ttl);
 
         expect(url).toBe('https://example.supabase.co/firmada');
-        expect(supabaseSigned).toHaveBeenCalledWith('lote-1/PLANO/a.pdf', 3600, { download: false });
+        expect(supabaseSigned).toHaveBeenCalledWith('lote-1/PLANO/a.pdf', ttl, { download: false });
     });
 
     test('propaga el error del SDK al firmar', async () => {
@@ -100,6 +104,14 @@ describe('SupabaseStorageProvider', () => {
 
         supabaseUpload.mockResolvedValue({ error: { message: 'network down' } });
         await expect(storage().putObject('p', body, 'application/octet-stream')).rejects.toThrow('network down');
+    });
+
+    test('consulta presencia y solo interpreta una ausencia inequívoca como false', async () => {
+        await expect(storage().hasObject('p')).resolves.toBe(true);
+        supabaseInfo.mockResolvedValue({ error: { message: 'Object not found', statusCode: 404 } });
+        await expect(storage().hasObject('p')).resolves.toBe(false);
+        supabaseInfo.mockResolvedValue({ error: { message: 'Bucket not found', statusCode: 404 } });
+        await expect(storage().hasObject('p')).rejects.toMatchObject({ name: 'StorageOperationError' });
     });
 
     test('eliminar distingue objeto ausente, bucket ausente, 404 ambiguo y permisos', async () => {
@@ -171,21 +183,30 @@ describe('GcsStorageProvider', () => {
         await expect(storage().putObject('p', body, 'application/octet-stream')).rejects.toThrow('quota exceeded');
     });
 
-    test('firma V4 de lectura por 3600 segundos', async () => {
+    test.each([300, 900])('firma V4 de lectura por %i segundos', async (ttl) => {
         const before = Date.now();
-        const url = await storage().getSignedReadUrl('lote-1/PLANO/a.pdf', 3600);
+        const url = await storage().getSignedReadUrl('lote-1/PLANO/a.pdf', ttl);
 
         expect(url).toBe('https://storage.googleapis.com/b/o?X-Goog-Signature=abc');
         const config = gcsSigned.mock.calls[0][0];
         expect(config.version).toBe('v4');
         expect(config.action).toBe('read');
-        expect(config.expires).toBeGreaterThanOrEqual(before + 3600 * 1000);
-        expect(config.expires).toBeLessThanOrEqual(Date.now() + 3600 * 1000);
+        expect(config.expires).toBeGreaterThanOrEqual(before + ttl * 1000);
+        expect(config.expires).toBeLessThanOrEqual(Date.now() + ttl * 1000);
     });
 
     test('propaga el error del SDK al firmar', async () => {
         gcsSigned.mockRejectedValue(new Error('iam.serviceAccounts.signBlob denied'));
         await expect(storage().getSignedReadUrl('p', 3600)).rejects.toThrow('signBlob');
+    });
+
+    test('consulta metadata sin reintentos y distingue el objeto ausente', async () => {
+        await expect(storage().hasObject('p')).resolves.toBe(true);
+        expect(Storage).toHaveBeenCalledWith({ timeout: 10_000, retryOptions: { autoRetry: false } });
+        gcsMetadata.mockRejectedValue({ code: 404, errors: [{ message: 'No such object: p' }] });
+        await expect(storage().hasObject('p')).resolves.toBe(false);
+        gcsMetadata.mockRejectedValue({ code: 404, errors: [{ message: 'Not Found' }] });
+        await expect(storage().hasObject('p')).rejects.toMatchObject({ name: 'StorageOperationError' });
     });
 
     test('borra el objeto, acepta uno ya ausente y rechaza bucket, 404 ambiguo y permisos', async () => {

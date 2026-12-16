@@ -16,7 +16,9 @@ const PERSONAS = [
 
 vi.mock("../../../lib/api/lotes.js", () => ({ updateLote: vi.fn(), getLoteById: vi.fn() }));
 vi.mock("../../../lib/api/ventas.js", () => ({ getVentaAsociadaByLoteId: vi.fn().mockResolvedValue(null) }));
-vi.mock("../../../lib/api/personas.js", () => ({ getAllPersonas: vi.fn(async () => ({ personas: PERSONAS })) }));
+vi.mock("../../../lib/api/personas.js", () => ({ getAllPersonas: vi.fn(async ({ q }) => ({
+  personas: PERSONAS.filter((p) => [p.nombre, p.apellido].join(' ').toLowerCase().includes(q.toLowerCase())),
+})) }));
 vi.mock("../../../lib/api/archivos.js", () => ({
   uploadArchivo: vi.fn(),
   getArchivosByLote: vi.fn().mockResolvedValue([]),
@@ -100,11 +102,11 @@ describe("LoteEditarCard — copropietarios (#427)", () => {
     const buscador = within(bloqueCopropietarios()).getByPlaceholderText("Agregar otro copropietario…");
 
     await u.type(buscador, "Principal");
-    expect(within(bloqueCopropietarios()).getByText("Sin resultados")).toBeInTheDocument();
+    expect(await within(bloqueCopropietarios()).findByText("Sin resultados")).toBeInTheDocument();
 
     await u.clear(buscador);
     await u.type(buscador, "Ceci");
-    await u.click(within(bloqueCopropietarios()).getByRole("button", { name: /Ceci Nueva/ }));
+    await u.click(await within(bloqueCopropietarios()).findByRole("button", { name: /Ceci Nueva/ }));
     await guardar(u);
     expect(await payloadEnviado()).toEqual({ copropietarioIds: [7, 8, 9], ...VIO });
   });
@@ -115,7 +117,7 @@ describe("LoteEditarCard — copropietarios (#427)", () => {
     const principal = await personasCargadas();
     await u.clear(principal);
     await u.type(principal, "Ana");
-    await u.click(screen.getByRole("button", { name: /Ana Copro/ }));
+    await u.click(await screen.findByRole("button", { name: /Ana Copro/ }));
 
     expect(within(bloqueCopropietarios()).queryByText("Ana Copro")).not.toBeInTheDocument();
     await guardar(u);

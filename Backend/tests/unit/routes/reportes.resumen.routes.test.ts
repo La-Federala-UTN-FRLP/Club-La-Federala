@@ -22,7 +22,7 @@ import request from 'supertest';
 import { ApiError, type GenerateContentParameters } from '@google/genai';
 import app from '../../../src/app';
 import prisma from '../../../src/config/prisma';
-import { authHeader, useTestWebEnv } from '../../support/http';
+import { authHeader, CSRF, useTestWebEnv } from '../../support/http';
 import { DATOS_INVENTARIO, type PrismaInventarioFake } from '../../support/fakes/loteInventario.fake';
 import { DATOS_VENTAS, PERIODO_NOVIEMBRE, type PrismaVentasFake } from '../../support/fakes/ventaReporte.fake';
 import { AHORA_CORTE, DATOS_CUOTAS, fijarAhora, type PrismaCuotasFake } from '../../support/fakes/cuotaVencida.fake';
@@ -353,8 +353,8 @@ describe('REP-A7 — Vertex AI caído o con timeout', () => {
 });
 
 describe('autenticación, roles y body', () => {
-    test('sin token → 401', async () => {
-        const res = await request(app).post(URL).send(BODY);
+    test('sin sesión → 401', async () => {
+        const res = await request(app).post(URL).set(CSRF).send(BODY);
         expect(res.status).toBe(401);
         expect(res.body).toMatchObject({ success: false, code: 'UNAUTHORIZED' });
         expect(mockGenerateContent).not.toHaveBeenCalled();
@@ -433,7 +433,6 @@ describe('límite de 20 resúmenes por usuario por día', () => {
 
     test('al cambiar el día de Buenos Aires se reinicia', async () => {
         modeloQueResume();
-        // Mismo usuario (sub 7004); el token se vuelve a firmar con cada reloj porque vence en 1 h.
         const usuario = () => authHeader('ADMINISTRADOR', undefined, 7004);
         for (let i = 0; i < RESUMEN_LIMITE_DIARIO; i++) await pedir(usuario());
         // 25/11 02:59:59Z sigue siendo 24/11 en Buenos Aires.

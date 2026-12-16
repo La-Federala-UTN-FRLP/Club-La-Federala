@@ -21,6 +21,25 @@ enum Role {
   TECNICO
 }
 
+// Ciclo de vida de una cuenta (D4.1, AI-070). Solo ACTIVO puede iniciar sesión y operar.
+enum EstadoUsuario {
+  PENDIENTE_ACTIVACION
+  ACTIVO
+  INACTIVO
+}
+
+enum AccionAuditoriaUsuario {
+  CREACION
+  CAMBIO_ROL
+  CAMBIO_EMAIL
+  CAMBIO_INMOBILIARIA
+  DESACTIVACION
+  REACTIVACION
+  // D4.2A: contraseña fijada por la administración y sesiones cerradas por un cambio administrativo
+  CAMBIO_PASSWORD
+  REVOCACION_SESIONES
+}
+
 enum TipoLote {
   LOTE_VENTA
   ESPACIO_COMUN
@@ -183,17 +202,67 @@ enum MedioPago {
 // Modelos de dominio
 // ===================
 
-// Usuario
+// Usuario: identidad autenticable (D4.1, AI-070). `email` es el identificador de acceso, único y
+// normalizado; `username` es el nombre visible y puede repetirse.
+//
+// CHECK manuales (migración 20261215120000_identidad_usuarios; Prisma 6 no los expresa en el schema):
+// - "User_rol_inmobiliaria_check": role = INMOBILIARIA si y solo si hay inmobiliariaId;
+// - "User_activacion_check": ACTIVO exige activadoAt y password; PENDIENTE_ACTIVACION exige activadoAt nulo.
 model User {
-  id           Int           @id @default(autoincrement())
-  username     String        @unique
-  password     String
-  role         Role
-  email        String        @unique
-  createdAt    DateTime      @default(now())
-  persona      Persona?
-  inmobiliaria Inmobiliaria?
-  uplodedFiles Archivos[]
+  id             Int           @id @default(autoincrement())
+  username       String
+  // Nula mientras la cuenta no completó su activación
+  password       String?
+  role           Role
+  email          String        @unique
+  estado         EstadoUsuario @default(PENDIENTE_ACTIVACION)
+  // Cuándo completó la activación; nula si nunca la completó. Se conserva al desactivar la cuenta
+  activadoAt     DateTime?
+  // Inmobiliaria a la que accede el usuario (solo rol INMOBILIARIA). Se administra desde usuario.service
+  inmobiliariaId Int?
+  inmobiliaria   Inmobiliaria? @relation(fields: [inmobiliariaId], references: [id], onDelete: Restrict)
+  createdAt      DateTime      @default(now())
+  persona        Persona?
+  uplodedFiles   Archivos[]
+  sesiones       Sesion[]
+
+  auditoriaComoActor    AuditoriaUsuario[] @relation("AuditoriaActor")
+  auditoriaComoObjetivo AuditoriaUsuario[] @relation("AuditoriaObjetivo")
+
+  @@index([inmobiliariaId])
+}
+
+// Eventos administrativos de cuentas (D4.1, AI-070). Se escriben en la misma transacción que el cambio.
+// `detalles` guarda solo valores anteriores y nuevos: nunca contraseñas, hashes ni tokens.
+model AuditoriaUsuario {
+  id           Int                    @id @default(autoincrement())
+  actorId      Int
+  actor        User                   @relation("AuditoriaActor", fields: [actorId], references: [id], onDelete: Restrict)
+  targetUserId Int
+  targetUser   User                   @relation("AuditoriaObjetivo", fields: [targetUserId], references: [id], onDelete: Restrict)
+  accion       AccionAuditoriaUsuario
+  detalles     Json?
+  createdAt    DateTime               @default(now())
+
+  @@index([targetUserId, createdAt])
+  @@index([actorId])
+}
+
+// Sesión de acceso (D4.2A). Vigente: sin revokedAt, antes de expiresAt y con actividad reciente.
+// Las reglas y los plazos están en src/services/sesion.service.ts. Nunca guarda la credencial: solo su hash.
+model Sesion {
+  id             Int       @id @default(autoincrement())
+  userId         Int
+  // Cascade: una sesión no es historial y no debe impedir borrar una cuenta de demostración
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash      String    @unique
+  createdAt      DateTime  @default(now())
+  lastActivityAt DateTime  @default(now())
+  expiresAt      DateTime
+  revokedAt      DateTime?
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 // Persona
@@ -317,7 +386,8 @@ model Lote {
   subestado   SubestadoLote @default(NO_CONSTRUIDO)
   fondo       Decimal?      @db.Decimal(8, 2)
   frente      Decimal?      @db.Decimal(8, 2)
-  numPartido  Int           @default(62)
+  numPartido  Int           @default(62) // Número de PARTIDO (PDO), no la partida
+  partida     String? // Partida inmobiliaria de ARBA (#429): texto, conserva ceros a la izquierda y guiones
   superficie  Decimal?      @db.Decimal(10, 2)
 
   alquiler           Boolean?
@@ -354,6 +424,9 @@ model Lote {
   updateAt  DateTime?
   Venta     Venta[]
   archivos  Archivos[]
+
+  // La partida se numera dentro de cada partido (#429): el par no se repite. Sin partida (NULL) no choca.
+  @@unique([numPartido, partida])
 }
 
 model Ubicacion {
@@ -540,8 +613,8 @@ model Inmobiliaria {
   prioridades Prioridad[]
   clientes    Persona[] // Personas que son clientes de esta inmobiliaria
 
-  userId Int?  @unique
-  user   User? @relation(fields: [userId], references: [id])
+  // Cuentas que acceden en nombre de la inmobiliaria (cero, una o varias)
+  usuarios User[]
 
   @@index([estadoOperativo])
 }

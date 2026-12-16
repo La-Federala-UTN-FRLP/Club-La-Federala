@@ -1,4 +1,5 @@
 import { http } from '../http/http';
+import { getSession } from '../auth/session';
 
 const PRIMARY = "/files";
 
@@ -256,22 +257,35 @@ export async function actualizarAprobacion(fileId, { target, estado, observacion
   }
 }
 
-/**
- * Obtiene la URL firmada (signed URL) de un archivo usando su ID
- * @param {number|string} fileId - ID del archivo
- * @returns {Promise<string|null>} URL firmada o null si hay error
- */
-export async function getFileSignedUrl(fileId) {
-  if (!fileId) return null;
-  try {
-    const urlRes = await http(`${PRIMARY}/${fileId}/url`, {
-      method: "POST",
-      body: {},
-    });
-    const urlData = await urlRes.json().catch(() => ({}));
-    if (!urlRes.ok) return null;
-    return urlData?.signedURL || urlData?.signedUrl || null;
-  } catch {
-    return null;
+const URL_MARGIN_MS = 5_000;
+
+export function signedUrlIsFresh({ expiresAt }) {
+  return Date.parse(expiresAt) > Date.now() + URL_MARGIN_MS;
+}
+
+/** Emite una credencial para el uso inmediato. Cada llamada consulta la autorización vigente. */
+export async function getFileSignedUrl(fileId, { signal } = {}) {
+  const session = getSession();
+  if (!session.active || signal?.aborted) throw new DOMException("Solicitud cancelada", "AbortError");
+  const response = await http(`${PRIMARY}/${fileId}/url`, { method: "POST", body: {}, signal });
+  const data = await response.json().catch(() => ({}));
+  if (signal?.aborted || session !== getSession()) {
+    throw new DOMException("Solicitud cancelada", "AbortError");
   }
+
+  const messages = {
+    403: "No tenés permiso para acceder al archivo.",
+    404: "El archivo ya no está disponible.",
+  };
+  if (!response.ok) {
+    throw Object.assign(new Error(messages[response.status] || "No se pudo obtener acceso al archivo."), {
+      status: response.status,
+    });
+  }
+
+  const credential = { url: data.signedUrl || data.signedURL, expiresAt: data.expiresAt };
+  if (!/^https?:\/\//i.test(credential.url || "") || !signedUrlIsFresh(credential)) {
+    throw new Error("No se recibió una URL vigente para el archivo.");
+  }
+  return credential;
 }

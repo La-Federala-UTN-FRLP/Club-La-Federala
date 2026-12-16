@@ -27,7 +27,7 @@ prev_rev=$(jq -r '.[0].revisionName' <<<"$serving")
 prev_api=$(jq -r '.spec.template.spec.containers[0].image' <<<"$svc")
 web_sa=$(jq -r '.spec.template.spec.serviceAccountName' <<<"$svc")
 # Audiencia del ID token del smoke test: la URL principal del servicio real (status.url), también para
-# la URL con traffic tag. SERVICE_URL (la que usa el frontend) debe ser una de las URLs del servicio.
+# la URL con traffic tag. SERVICE_URL (la del smoke tras promover) debe ser una de las URLs del servicio.
 status_url=$(jq -r '.status.url' <<<"$svc")
 [[ "$status_url" =~ ^https://[a-z0-9-]+\.[a-z0-9.-]+\.run\.app$ ]] || fail "status.url inesperada: '$status_url'"
 jq -e --arg u "$SERVICE_URL" '(.metadata.annotations["run.googleapis.com/urls"] // "[]") | fromjson | index($u) != null' <<<"$svc" >/dev/null \

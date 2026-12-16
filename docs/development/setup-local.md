@@ -17,12 +17,11 @@ cd ../frontend && npm install
 
 Copiar `Backend/.env.example` → `Backend/.env` (gitignored). No commitear secretos.
 
-**WebEnv** (dev / `npm start`): `NODE_ENV`, `DATABASE_URL`, `JWT_SECRET`; en `production` también `FRONTEND_URL`. El proveedor de storage es `STORAGE_PROVIDER` (`supabase` por defecto, o `gcs`). Con `supabase` hacen falta `SUPABASE_URL` y `SUPABASE_SERVICE_KEY`. Con `gcs` hace falta `GCS_BUCKET` y las variables `SUPABASE_*` pueden omitirse; el proceso usa Application Default Credentials, no una clave JSON. Opcionales con default: `PORT`, `JWT_EXPIRES_IN`, `SUPABASE_BUCKET` (solo proveedor `supabase`, default `lotes-files`). El entorno local sigue en `supabase`.
+**WebEnv** (dev / `npm start`): `NODE_ENV`, `DATABASE_URL`; en `production` también `FRONTEND_URL`. El proveedor de storage es `STORAGE_PROVIDER` (`supabase` por defecto, o `gcs`). Con `supabase` hacen falta `SUPABASE_URL` y `SUPABASE_SERVICE_KEY`. Con `gcs` hace falta `GCS_BUCKET` y las variables `SUPABASE_*` pueden omitirse; el proceso usa Application Default Credentials, no una clave JSON. Opcionales con default: `PORT`, `SESSION_COOKIE_INSECURE_LOCAL`, `SUPABASE_BUCKET` (solo proveedor `supabase`, default `lotes-files`). El entorno local sigue en `supabase`.
 
 Se validan al arrancar (fail-fast):
 
-- `JWT_SECRET`: en `production`, al menos 32 caracteres. En local alcanza con cualquier valor no vacío; no hace falta un secreto productivo.
-- `JWT_EXPIRES_IN`: con unidad (`2h`, `30m`, `1d`). `3600` sin unidad se rechaza.
+- `SESSION_COOKIE_INSECURE_LOCAL`: `true` en local, para que el navegador acepte la cookie de sesión por HTTP. En `production` el proceso no arranca con `true`.
 - `FRONTEND_URL`: un único origin, requerido en `production`.
 
 **JobEnv** (expiraciones): solo `DATABASE_URL`.
@@ -31,16 +30,14 @@ Se validan al arrancar (fail-fast):
 
 `FRONTEND_URL` es un único origin CORS (no CSV). En local: `http://localhost:5173`. Detalle en `docs/architecture/backend.md`.
 
-**Frontend** (`frontend/.env.example`):
+**Frontend** (`frontend/.env.example`, todas opcionales): el frontend siempre llama a `/api` en su propio origen y Vite lo reenvía al backend.
 
-- `VITE_API_BASE_URL`: base de la API **incluyendo `/api`** (nombre canónico). En development con localhost se usa el proxy de Vite.
-- `VITE_API_FORCE_ABSOLUTE`: `true` para usar la URL tal cual también en development. Opcional.
-- `VITE_AUTH_TOKEN_KEY`: clave de localStorage del token (default `lf_token`). Opcional.
+- `API_PROXY_TARGET`: backend al que reenvía el servidor de desarrollo. Por defecto, `http://localhost:3000`.
 - `VITE_RBAC_DISABLE_UI`: `true` desactiva el gating visual por rol, solo para maquetar. No usar fuera de desarrollo; el backend sigue autorizando.
-- `VITE_API_BASE`: compatibilidad, se lee solo si falta `VITE_API_BASE_URL`. No usarla en configuraciones nuevas.
-- `VITE_API_URL` no existe: no usarla.
 
-Revisar el `.env` / `.env.local` local del frontend (no versionado): si todavía tiene `VITE_AUTH_REFRESH_*`, `VITE_AUTH_ME_PATH`, `VITE_AUTH_LOGIN_PATH` o `VITE_API_URL`, borrarlas. El código ya no las lee.
+Borrar del `.env` o `.env.local` del frontend (no versionados) las variables que ya no se leen: `VITE_API_BASE_URL`, `VITE_API_BASE`, `VITE_API_FORCE_ABSOLUTE`, `VITE_API_URL`, `VITE_AUTH_*` y `VITE_PROXI_TARGET`.
+
+El servidor de desarrollo usa siempre el puerto 5173 y no arranca si está ocupado: es el único origen local que el backend autoriza. Entrar por `http://localhost:5173`, no por `127.0.0.1`.
 
 ## Ejecución
 
@@ -72,8 +69,6 @@ El `.env` de la raíz no se versiona. Crealo con este contenido y reemplazá los
 ```dotenv
 NODE_ENV=development
 PORT=3000
-JWT_SECRET=<cualquier valor no vacío en local>
-JWT_EXPIRES_IN=2h
 
 # Base de desarrollo (servicio db, PostgreSQL 17). El nombre lleva "dev": los seeds rechazan bases sin marca.
 POSTGRES_USER=federala
@@ -214,7 +209,7 @@ $env:DIRECT_URL = $env:DATABASE_URL
 $env:SEED_EXPECT_DB = "federala_dev"; npm run seed:core
 ```
 
-`seed:core` busca cada cuenta por email. Si ya existe con el ID esperado, actualiza usuario, rol y contraseña; si existe con otro ID, aborta sin cambiarla. La contraseña nueva es aleatoria **en cada ejecución**, a propósito: así una base local cargada antes con las contraseñas fijas que estaban versionadas deja de aceptarlas. No afecta las cuentas de `seed:qa` (otros emails), y `seed:qa -- --base` también rota esas 8 cuentas cada vez que corre. Ningún flujo del repositorio usa sus contraseñas.
+`seed:core` busca cada cuenta por email. Si ya existe con el ID esperado, actualiza usuario, rol, inmobiliaria y contraseña, y la deja activa; si existe con otro ID, aborta sin cambiarla. La contraseña nueva es aleatoria **en cada ejecución**, a propósito: así una base local cargada antes con las contraseñas fijas que estaban versionadas deja de aceptarlas. No afecta las cuentas de `seed:qa` (otros emails), y `seed:qa -- --base` también rota esas 8 cuentas cada vez que corre. Ningún flujo del repositorio usa sus contraseñas.
 
 Para iniciar sesión en local, usá las cuentas de `seed:qa`, cuyas contraseñas están solo en `Backend/.env.qa`.
 
@@ -253,5 +248,7 @@ Borrar el volumen anterior es irreversible. Hacelo solo cuando hayas comprobado 
 ## Problemas comunes
 
 - Revisar URLs de PostgreSQL si Prisma no conecta.
-- Revisar `VITE_API_BASE_URL`, `FRONTEND_URL` y puertos 5173/3000 si falla la API.
+- Si falla la API, revisar `API_PROXY_TARGET` y los puertos 5173/3000.
+- Si toda escritura, incluido el login, responde `403 CSRF_REJECTED`: se está entrando por un origen distinto de `http://localhost:5173`.
+- Si el login responde bien pero la siguiente solicitud da `401`: el navegador descartó la cookie. Falta `SESSION_COOKIE_INSECURE_LOCAL=true` en `Backend/.env`.
 - El proceso web ya no dispara expiraciones; si hace falta correrlas, usar el job one-shot (no contra producción para pruebas).

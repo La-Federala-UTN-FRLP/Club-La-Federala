@@ -1,22 +1,28 @@
-// Botón de logout. Limpio tokens y mando a /login.
-// Ahora se ve espantoso, dsp cuando mejoremos toda la UI lo mejoramos
+// Botón de logout. Espera la confirmación del backend: si falla, la sesión sigue abierta y se avisa.
+// Al confirmarse, ProtectedRoute lleva a /login.
 
-import React from "react";
-import { useNavigate } from "react-router-dom";
-import { useAuth } from "../app/providers/AuthProvider"; 
+import { useState } from "react";
+import { useAuth } from "../app/providers/AuthProvider";
+import { useToast } from "../app/providers/ToastProvider";
 
-export default function LogoutButton({ className = "", children = "Salir" }) {
+export default function LogoutButton({ className = "", style, children = "Salir" }) {
   const { logout } = useAuth();
-  const navigate = useNavigate();
+  const { error } = useToast();
+  const [closing, setClosing] = useState(false);
 
   async function handleClick() {
-    // Cierro sesión y navego a /login
-    logout();
-    navigate("/login", { replace: true });
+    setClosing(true);
+    try {
+      await logout();
+    } catch {
+      error("No se pudo cerrar la sesión: sigue abierta. Intentá de nuevo.");
+    } finally {
+      setClosing(false);
+    }
   }
 
   return (
-    <button type="button" onClick={handleClick} className={className}>
+    <button type="button" onClick={handleClick} disabled={closing} className={className} style={style}>
       {children}
     </button>
   );

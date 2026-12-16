@@ -6,7 +6,7 @@ import NiceSelect from "../../Base/NiceSelect.jsx";
 import { Info } from "lucide-react";
 import { updateVenta, getVentaById } from "../../../lib/api/ventas.js";
 import { getAllInmobiliarias } from "../../../lib/api/inmobiliarias.js";
-import { getAllPersonas } from "../../../lib/api/personas.js";
+import { PersonaFormSession } from "../Lotes/PersonaSearchSelect.jsx";
 import CompradoresMultiSelect from "./CompradoresMultiSelect.jsx";
 import { canEditByEstadoOperativo, isEliminado } from "../../../utils/estadoOperativo";
 import { 
@@ -41,7 +41,11 @@ const INITIAL_ERRORS = {
 
 /* ========================================================================== */
 
-export default function VentaEditarCard({
+export default function VentaEditarCard(props) {
+  return <PersonaFormSession form={VentaEditarForm} {...props} />;
+}
+
+function VentaEditarForm({
   open,
   venta,                   // opcional: si viene completa, se usa
   ventaId,                 // opcional: si viene id, se hace GET
@@ -223,7 +227,6 @@ export default function VentaEditarCard({
   const [showSuccess, setShowSuccess] = useState(false);
 
   // Etapa 4: compradores múltiples
-  const [personas, setPersonas] = useState([]);
   const [compradoresEdit, setCompradoresEdit] = useState([]);
 
   // Nuevos campos condicionales (Etapa 1)
@@ -268,18 +271,6 @@ export default function VentaEditarCard({
       compradoresInitializedForId.current = detalle?.id ?? null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, detalle?.id]);
-
-  // Etapa 4: cargar personas al abrir (solo si el estado permite editar compradores)
-  useEffect(() => {
-    if (!open) return;
-    const estadoActual = detalle?.estado ?? 'INICIADA';
-    const esEditable = estadoActual === 'INICIADA' || estadoActual === 'CON_BOLETO';
-    if (!esEditable) return;
-    getAllPersonas({}).then(res => {
-      const arr = res?.personas ?? res?.data ?? (Array.isArray(res) ? res : []);
-      setPersonas(Array.isArray(arr) ? arr : []);
-    }).catch(e => console.error("Error cargando personas:", e));
   }, [open, detalle?.id]);
 
   /* 6) ancho de label como en VerCard */
@@ -978,7 +969,7 @@ export default function VentaEditarCard({
                 }}
                 disabled={!puedeEditarCompradores}
                 error={errors.compradores}
-                personas={personas}
+                scope={venta?.id ?? ventaId ?? detalle?.id}
                 tooltipReadOnly={tooltipReadOnly}
               />
             );

@@ -10,11 +10,11 @@
  * - Aborta si QA_API_URL no es local o si la base no es la PostgreSQL local de QA_DB_NAME
  *   (scripts/guards/localDatabase.ts). Usa Prisma (base QA) solo para buscar los IDs
  *   sembrados por seed:qa, verificar que un rechazo no escribió nada y restaurar lo que modifica.
- * - Todo lo que modifica (baja de inmobiliaria, cambio de rol, usuario eliminado, altas de prueba) se
+ * - Todo lo que modifica (baja de inmobiliaria, cambio de rol, usuario desactivado, altas de prueba) se
  *   restaura al final, aunque el script falle a mitad de camino.
- * - Nunca imprime ni guarda tokens ni contraseñas: la evidencia es método + ruta + status.
- * - El rate limit de login es por IP y en memoria: correr con el backend recién iniciado. Al terminar,
- *   localhost queda bloqueado para login 15 minutos (reiniciar el backend QA para liberarlo).
+ * - Nunca imprime ni guarda credenciales de sesión ni contraseñas: la evidencia es método + ruta + status.
+ * - El límite de login por cuenta está en memoria: correr con el backend recién iniciado. Al terminar,
+ *   qa.aux.ratelimit queda bloqueada para login 15 minutos (reiniciar el backend QA para liberarla).
  *
  * Uso (desde Backend/, con la base y el backend QA levantados): npm run qa:api
  */
@@ -22,9 +22,11 @@
 import fs from "fs";
 import path from "path";
 import dotenv from "dotenv";
-import bcrypt from "bcrypt";
 import { PrismaClient, Role, EstadoOperativo, EstadoLote } from "../../src/generated/prisma";
 import { openDevSeedClient } from "../guards/localDatabase";
+import { CSRF_HEADER, CSRF_HEADER_VALUE } from "../../src/middlewares/csrf.middleware";
+import { hashPassword } from "../../src/services/password.service";
+import { SESSION_COOKIE } from "../../src/utils/sessionCookie";
 
 const BACKEND_DIR = path.resolve(__dirname, "../..");
 dotenv.config({ path: path.join(BACKEND_DIR, ".env.qa"), override: true, quiet: true });
@@ -103,9 +105,20 @@ function registrar(s: Subcaso) {
 
 type Resp = { status: number; headers: Headers; text: string; json: any };
 
+const ORIGIN = process.env.FRONTEND_URL?.trim() || "http://localhost:5173";
+
+/** Atributos y credencial de la cookie de sesión que emitió la respuesta, si emitió una. */
+function cookieDeSesion(r: Resp): { credencial: string; atributos: string } | null {
+  const cookie = r.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`));
+  if (!cookie) return null;
+  const [par, ...atributos] = cookie.split(";");
+  return { credencial: par.slice(SESSION_COOKIE.length + 1), atributos: atributos.join(";") };
+}
+
 async function http(method: string, ruta: string, opts: { token?: string; body?: unknown; rawBody?: string; headers?: Record<string, string> } = {}): Promise<Resp> {
-  const headers: Record<string, string> = { ...(opts.headers ?? {}) };
-  if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
+  // `token` es la credencial de la cookie de sesión. Origin y la cabecera CSRF son las del frontend.
+  const headers: Record<string, string> = { Origin: ORIGIN, [CSRF_HEADER]: CSRF_HEADER_VALUE, ...(opts.headers ?? {}) };
+  if (opts.token) headers.Cookie = `${SESSION_COOKIE}=${opts.token}`;
   let body: string | undefined;
   if (opts.rawBody !== undefined) {
     body = opts.rawBody;
@@ -244,7 +257,7 @@ const password = (c: Cuenta) => {
 
 async function cargarIds() {
   const user = async (email: string) => (await prisma.user.findUnique({ where: { email } }))?.id;
-  const inmob = async (email: string) => (await prisma.inmobiliaria.findFirst({ where: { user: { email } } }))?.id;
+  const inmob = async (email: string) => (await prisma.inmobiliaria.findFirst({ where: { usuarios: { some: { email } } } }))?.id;
   const lote = async (mapId: string) => (await prisma.lote.findUnique({ where: { mapId } }))?.id;
   const reserva = async (numero: string) => (await prisma.reserva.findUnique({ where: { numero } }))?.id;
   const prioridad = async (numero: string) => (await prisma.prioridad.findUnique({ where: { numero } }))?.id;
@@ -292,26 +305,17 @@ async function cargarIds() {
 // Login y rate limit
 // ===================
 
-let loginsFallidos = 0;
-
 async function login(email: string, pass: string): Promise<Resp> {
-  const r = await http("POST", "/api/auth/login", { body: { email, password: pass } });
-  if (r.status >= 400 && r.status !== 429) loginsFallidos++;
-  return r;
+  return http("POST", "/api/auth/login", { body: { email, password: pass } });
 }
 
 async function loginOk(c: Cuenta): Promise<string> {
   const r = await login(EMAILS[c], password(c));
   if (r.status === 429) abort("el rate limit de login ya está activo. Reiniciá el backend QA (o esperá 15 min) y volvé a correr qa:api.");
-  const token = r.json?.data?.token;
-  if (r.status !== 200 || typeof token !== "string") abort(`no se pudo loguear ${EMAILS[c]} (status ${r.status}). ¿Corriste seed:qa y el backend usa .env.qa?`);
+  const token = cookieDeSesion(r)?.credencial;
+  if (r.status !== 200 || !token) abort(`no se pudo loguear ${EMAILS[c]} (status ${r.status}). ¿Corriste seed:qa y el backend usa .env.qa?`);
   return token;
 }
-
-const remainingRateLimit = (r: Resp): number | null => {
-  const m = /r=(\d+)/.exec(r.headers.get("ratelimit") ?? "");
-  return m ? Number(m[1]) : null;
-};
 
 // ===================
 // Restauración
@@ -331,13 +335,19 @@ async function restaurarTodo() {
   }
 }
 
+/** Solo para cuentas que este script no esperaba crear: la API no borra usuarios y la auditoría los referencia. */
+async function borrarUsuarioTemporal(id: number) {
+  await prisma.auditoriaUsuario.deleteMany({ where: { targetUserId: id } });
+  await prisma.user.delete({ where: { id } });
+}
+
 async function recrearUsuario(c: Cuenta, role: Role) {
-  const hash = await bcrypt.hash(password(c), 10);
+  const hash = await hashPassword(password(c));
   const username = `qa_${c.toLowerCase()}`;
   await prisma.user.upsert({
     where: { email: EMAILS[c] },
-    update: { role, password: hash },
-    create: { email: EMAILS[c], username, role, password: hash },
+    update: { role, password: hash, estado: "ACTIVO", activadoAt: new Date() },
+    create: { email: EMAILS[c], username, role, password: hash, estado: "ACTIVO", activadoAt: new Date() },
   });
 }
 
@@ -354,12 +364,17 @@ async function casosSesion(t: Tokens) {
   const ok = await login(EMAILS.ADMIN, password("ADMIN"));
   const problemasAcc01: string[] = [];
   if (ok.status !== 200) problemasAcc01.push(`status ${ok.status} (esperado 200)`);
-  if (typeof ok.json?.data?.token !== "string") problemasAcc01.push("sin token en data.token");
+  const cookie = cookieDeSesion(ok);
+  if (!cookie) problemasAcc01.push(`sin cookie ${SESSION_COOKIE}`);
+  else {
+    if (!/HttpOnly/i.test(cookie.atributos) || !/SameSite=Lax/i.test(cookie.atributos)) problemasAcc01.push("la cookie no es HttpOnly con SameSite=Lax");
+    if (ok.text.includes(cookie.credencial)) problemasAcc01.push("el body incluye la credencial de sesión");
+  }
   if (ok.json?.data?.user?.role !== "ADMINISTRADOR") problemasAcc01.push("rol distinto de ADMINISTRADOR");
   if (/"password"/.test(ok.text)) problemasAcc01.push("la respuesta incluye el campo password");
   registrar({
     id: "ACC-01", rol: "ADMINISTRADOR", request: "POST /api/auth/login (credenciales válidas)",
-    esperado: "200 con token y usuario, sin password", obtenido: problemasAcc01.join("; ") || "200 con token y rol ADMINISTRADOR, sin password",
+    esperado: "200 con cookie HttpOnly y usuario, sin password ni credencial en el body", obtenido: problemasAcc01.join("; ") || "200 con cookie y rol ADMINISTRADOR, sin password ni credencial",
     estado: problemasAcc01.length ? "FAIL" : "PASS", hallazgo: problemasAcc01.join("; "), evidencia: ev("POST", "/api/auth/login", ok.status),
     prioridad: "P1", sospecha: "Backend/src/services/auth.service.ts → login",
   });
@@ -371,39 +386,36 @@ async function casosSesion(t: Tokens) {
   if (mal.status !== 401 || inexistente.status !== 401) problemasAcc02.push(`status ${mal.status}/${inexistente.status} (esperado 401/401)`);
   if (msgs[0] !== msgs[1]) problemasAcc02.push(`mensajes distintos: "${msgs[0]}" vs "${msgs[1]}"`);
   if (/usuario|email|contrase|password|no existe|incorrect/i.test(String(msgs[0]))) problemasAcc02.push(`el mensaje revela qué falló: "${msgs[0]}"`);
-  if (mal.json?.data?.token || inexistente.json?.data?.token) problemasAcc02.push("devolvió token");
+  if (cookieDeSesion(mal) || cookieDeSesion(inexistente)) problemasAcc02.push("emitió una cookie de sesión");
   registrar({
     id: "ACC-02", rol: "anónimo", request: "POST /api/auth/login (password incorrecta y email inexistente)",
-    esperado: "401 en ambos, mismo mensaje genérico, sin token", obtenido: problemasAcc02.join("; ") || `401/401, mensaje "${msgs[0]}"`,
+    esperado: "401 en ambos, mismo mensaje genérico, sin cookie", obtenido: problemasAcc02.join("; ") || `401/401, mensaje "${msgs[0]}"`,
     estado: problemasAcc02.length ? "FAIL" : "PASS", hallazgo: problemasAcc02.join("; "),
     evidencia: `${ev("POST", "/api/auth/login", mal.status)} | ${ev("POST", "/api/auth/login", inexistente.status)}`,
     prioridad: "P1", sospecha: "Backend/src/services/auth.service.ts → login",
   });
 
-  // ACC-03 (interpretación sin la guía): campos vacíos / email inválido → 400 de validación, sin token.
+  // ACC-03 (interpretación sin la guía): campos vacíos / email inválido → 400 de validación, sin cookie.
   const vacio = await login("", "");
   registrar({
     id: "ACC-03", rol: "anónimo", request: "POST /api/auth/login con email y password vacíos",
-    esperado: "400 VALIDATION_ERROR, sin token", obtenido: `${vacio.status} ${vacio.json?.code ?? ""}`.trim(),
-    estado: vacio.status === 400 && vacio.json?.code === "VALIDATION_ERROR" && !vacio.json?.data?.token ? "PASS" : "FAIL",
+    esperado: "400 VALIDATION_ERROR, sin cookie", obtenido: `${vacio.status} ${vacio.json?.code ?? ""}`.trim(),
+    estado: vacio.status === 400 && vacio.json?.code === "VALIDATION_ERROR" && !cookieDeSesion(vacio) ? "PASS" : "FAIL",
     hallazgo: vacio.status === 400 ? "" : `status ${vacio.status} (esperado 400)`, evidencia: ev("POST", "/api/auth/login", vacio.status),
     prioridad: "P2", sospecha: "Backend/src/validations/auth.validation.ts → loginSchema",
   });
 
-  // Se altera un carácter del medio de la firma: los últimos de base64url pueden ser solo relleno.
-  const partes = t.ADMIN.split(".");
-  const firma = partes[2];
-  const firmaAlterada = `${partes[0]}.${partes[1]}.${firma.slice(0, 5)}${firma[5] === "A" ? "B" : "A"}${firma.slice(6)}`;
-  for (const [desc, token] of [["firma alterada", firmaAlterada], ["token basura", "esto.no.es-un-jwt"]] as const) {
+  const alterada = `${t.ADMIN.slice(0, 5)}${t.ADMIN[5] === "A" ? "B" : "A"}${t.ADMIN.slice(6)}`;
+  for (const [desc, token] of [["credencial alterada", alterada], ["valor sin formato válido", "esto.no.es-una-sesion"]] as const) {
     await probe({
-      id: "ACC-09", rol: `token inválido (${desc})`, token, method: "GET", ruta: "/api/lotes", expect: [401],
-      esperado: "401 Token inválido, sin datos", verify: (r) => (r.json?.data ? "devolvió datos" : null),
+      id: "ACC-09", rol: `sesión inválida (${desc})`, token, method: "GET", ruta: "/api/lotes", expect: [401],
+      esperado: "401 sin datos", verify: (r) => (r.json?.data ? "devolvió datos" : null),
       prioridad: "P0", sospecha: "Backend/src/middlewares/auth.middleware.ts → authenticate",
     });
   }
   await probe({
     id: "ACC-12", rol: "anónimo", method: "GET", ruta: "/api/lotes", expect: [401],
-    esperado: "401 Token no proporcionado", verify: (r) => (r.json?.data ? "devolvió datos" : null),
+    esperado: "401 sin datos", verify: (r) => (r.json?.data ? "devolvió datos" : null),
     prioridad: "P0", sospecha: "Backend/src/middlewares/auth.middleware.ts → authenticate",
   });
 }
@@ -517,7 +529,7 @@ async function casosPermisos(t: Tokens, ids: Ids) {
     after: async () => {
       const u = await prisma.user.findUnique({ where: { email: tmpEmail } });
       if (!u) return null;
-      await prisma.user.delete({ where: { id: u.id } });
+      await borrarUsuarioTemporal(u.id);
       return "se creó un ADMINISTRADOR (borrado por el script)";
     }, prioridad: "P0", sospecha: "Backend/src/services/usuario.service.ts → assertPuedeAsignarRol" });
 
@@ -538,15 +550,15 @@ async function casosPermisos(t: Tokens, ids: Ids) {
       if (u?.username === adminAntes?.username && u?.role === adminAntes?.role) return null;
       await prisma.user.update({ where: { id: ids.userAdmin }, data: { username: adminAntes!.username, role: adminAntes!.role } });
       return "el ADMINISTRADOR fue modificado (restaurado por el script)";
-    }, prioridad: "P0", sospecha: "Backend/src/services/usuario.service.ts → assertPuedeModificarUsuario" });
+    }, prioridad: "P0", sospecha: "Backend/src/services/usuario.service.ts → assertPuedeAdministrar" });
 
   const auxEliminadoSigue = (quien: string) => async () => {
-    if (await prisma.user.findUnique({ where: { email: EMAILS.AUX_ELIMINADO } })) return null;
+    if ((await prisma.user.findUnique({ where: { email: EMAILS.AUX_ELIMINADO } }))?.estado === "ACTIVO") return null;
     await recrearUsuario("AUX_ELIMINADO", Role.GESTOR);
-    return `${quien} eliminó un usuario (recreado por el script)`;
+    return `${quien} desactivó un usuario (restaurado por el script)`;
   };
-  await probe({ id: "ADM-07", rol: "GESTOR", token: t.GESTOR, method: "DELETE", ruta: `/api/usuarios/${ids.userAuxEliminado}`, expect: [403], esperado: "403: GESTOR no elimina usuarios; el usuario sigue existiendo",
-    after: auxEliminadoSigue("GESTOR"), prioridad: "P0", sospecha: "Backend/src/routes/usuario.routes.ts (DELETE /:id)" });
+  await probe({ id: "ADM-07", rol: "GESTOR", token: t.GESTOR, method: "PATCH", ruta: `/api/usuarios/${ids.userAuxEliminado}/desactivar`, expect: [403], esperado: "403: GESTOR no desactiva a otro GESTOR; la cuenta sigue activa",
+    after: auxEliminadoSigue("GESTOR"), prioridad: "P0", sospecha: "Backend/src/services/usuario.service.ts → assertPuedeAdministrar" });
 
   // ADM-16: INMOBILIARIA y TECNICO no administran usuarios ni fracciones.
   const fraccionesAntes = await prisma.fraccion.findMany({ orderBy: { id: "asc" } });
@@ -574,11 +586,11 @@ async function casosPermisos(t: Tokens, ids: Ids) {
         after: async () => {
           const u = await prisma.user.findUnique({ where: { email: tmp } });
           if (!u) return null;
-          await prisma.user.delete({ where: { id: u.id } });
+          await borrarUsuarioTemporal(u.id);
           return "se creó el usuario (borrado por el script)";
         } },
       { method: "PUT", ruta: `/api/usuarios/${ids.userAuxRateLimit}`, body: { username: "qa_hack" }, after: auxRlIgual },
-      { method: "DELETE", ruta: `/api/usuarios/${ids.userAuxEliminado}`, after: auxEliminadoSigue(c) },
+      { method: "PATCH", ruta: `/api/usuarios/${ids.userAuxEliminado}/desactivar`, after: auxEliminadoSigue(c) },
       { method: "POST", ruta: "/api/fracciones", body: { numero: 8 }, after: fraccionesIguales },
       { method: "PUT", ruta: `/api/fracciones/${ids.fraccion4}`, body: { numero: 6 }, after: fraccionesIguales },
       { method: "DELETE", ruta: `/api/fracciones/${ids.fraccion7}`, after: fraccionesIguales },
@@ -778,37 +790,38 @@ async function casosCrossTenant(t: Tokens, ids: Ids) {
 }
 
 async function casosSesionDestructivos(t: Tokens, ids: Ids) {
-  console.log("\n— Sesión: cambios que invalidan tokens (se restauran)");
+  console.log("\n— Sesión: cambios que cierran sesiones (se restauran)");
 
-  // ACC-15: cambio de rol rige en la siguiente petición.
+  // ACC-15: el cambio de rol cierra la sesión; la siguiente ya entra con el rol nuevo.
   restauraciones.push({ desc: "rol de qa.aux.ratelimit → GESTOR", fn: async () => { await prisma.user.update({ where: { id: ids.userAuxRateLimit }, data: { role: Role.GESTOR } }); } });
   const antes = await http("GET", "/api/usuarios", { token: t.AUX_RATELIMIT });
   const cambio = await http("PUT", `/api/usuarios/${ids.userAuxRateLimit}`, { token: t.ADMIN, body: { rol: "TECNICO" } });
   const despues = await http("GET", "/api/usuarios", { token: t.AUX_RATELIMIT });
+  const nueva = await http("GET", "/api/usuarios", { token: await loginOk("AUX_RATELIMIT") });
   const vuelta = await http("PUT", `/api/usuarios/${ids.userAuxRateLimit}`, { token: t.ADMIN, body: { rol: "GESTOR" } });
   const final = await http("GET", "/api/usuarios", { token: t.AUX_RATELIMIT });
-  const okAcc15 = antes.status === 200 && cambio.status === 200 && despues.status === 403 && vuelta.status === 200 && final.status === 200;
+  const okAcc15 = antes.status === 200 && cambio.status === 200 && despues.status === 401 && nueva.status === 403 && vuelta.status === 200 && final.status === 401;
   registrar({
-    id: "ACC-15", rol: "GESTOR → TECNICO → GESTOR", request: "GET /api/usuarios con el mismo token antes y después de PUT /api/usuarios/:id {rol}",
-    esperado: "200 → (cambio a TECNICO) 403 → (vuelta a GESTOR) 200, sin re-login", obtenido: `${antes.status} → ${cambio.status} → ${despues.status} → ${vuelta.status} → ${final.status}`,
-    estado: okAcc15 ? "PASS" : "FAIL", hallazgo: okAcc15 ? "" : "el cambio de rol no rige en la siguiente petición",
-    evidencia: `GET /api/usuarios → ${antes.status} | PUT /api/usuarios/${ids.userAuxRateLimit} → ${cambio.status} | GET /api/usuarios → ${despues.status} | PUT (restaurar) → ${vuelta.status} | GET /api/usuarios → ${final.status}`,
-    prioridad: "P0", sospecha: "Backend/src/middlewares/auth.middleware.ts → authenticate (findAuthIdentity)",
+    id: "ACC-15", rol: "GESTOR → TECNICO → GESTOR", request: "GET /api/usuarios con la misma sesión antes y después de PUT /api/usuarios/:id {rol}, y con una nueva",
+    esperado: "200 → (cambio a TECNICO) 401 → (nuevo login) 403 → (vuelta a GESTOR) la sesión original sigue en 401", obtenido: `${antes.status} → ${cambio.status} → ${despues.status} → ${nueva.status} → ${vuelta.status} → ${final.status}`,
+    estado: okAcc15 ? "PASS" : "FAIL", hallazgo: okAcc15 ? "" : "el cambio de rol no cierra la sesión o no rige en la siguiente",
+    evidencia: `GET /api/usuarios → ${antes.status} | PUT /api/usuarios/${ids.userAuxRateLimit} → ${cambio.status} | GET /api/usuarios → ${despues.status} | GET (sesión nueva) → ${nueva.status} | PUT (restaurar) → ${vuelta.status} | GET /api/usuarios → ${final.status}`,
+    prioridad: "P0", sospecha: "Backend/src/middlewares/auth.middleware.ts → authenticate / sesion.service.ts",
   });
 
-  // ACC-14 / ADM-08: usuario eliminado con token previo.
-  restauraciones.push({ desc: "recrear qa.aux.eliminado (GESTOR)", fn: () => recrearUsuario("AUX_ELIMINADO", Role.GESTOR) });
+  // ACC-14 / ADM-08: usuario desactivado con token previo.
+  restauraciones.push({ desc: "qa.aux.eliminado → GESTOR activo", fn: () => recrearUsuario("AUX_ELIMINADO", Role.GESTOR) });
   const previo = await http("GET", "/api/usuarios", { token: t.AUX_ELIMINADO });
-  const borrado = await http("DELETE", `/api/usuarios/${ids.userAuxEliminado}`, { token: t.ADMIN });
+  const desactivado = await http("PATCH", `/api/usuarios/${ids.userAuxEliminado}/desactivar`, { token: t.ADMIN });
   const tokenViejo = await http("GET", "/api/usuarios", { token: t.AUX_ELIMINADO });
   const relogin = await login(EMAILS.AUX_ELIMINADO, password("AUX_ELIMINADO"));
-  const okAcc14 = previo.status === 200 && [200, 204].includes(borrado.status) && tokenViejo.status === 401 && relogin.status === 401;
+  const okAcc14 = previo.status === 200 && desactivado.status === 200 && tokenViejo.status === 401 && relogin.status === 401;
   for (const id of ["ACC-14", "ADM-08"]) {
     registrar({
-      id, rol: "ADMINISTRADOR elimina a GESTOR auxiliar", request: `DELETE /api/usuarios/${ids.userAuxEliminado}; luego GET /api/usuarios con su token previo y re-login`,
-      esperado: "200 → token previo 401 → login 401", obtenido: `GET ${previo.status} → DELETE ${borrado.status} → GET ${tokenViejo.status} → login ${relogin.status}`,
-      estado: okAcc14 ? "PASS" : "FAIL", hallazgo: okAcc14 ? "" : "el usuario eliminado conserva acceso",
-      evidencia: `GET /api/usuarios → ${previo.status} | DELETE /api/usuarios/${ids.userAuxEliminado} → ${borrado.status} | GET /api/usuarios → ${tokenViejo.status} | POST /api/auth/login → ${relogin.status}`,
+      id, rol: "ADMINISTRADOR desactiva a GESTOR auxiliar", request: `PATCH /api/usuarios/${ids.userAuxEliminado}/desactivar; luego GET /api/usuarios con su token previo y re-login`,
+      esperado: "200 → token previo 401 → login 401", obtenido: `GET ${previo.status} → PATCH ${desactivado.status} → GET ${tokenViejo.status} → login ${relogin.status}`,
+      estado: okAcc14 ? "PASS" : "FAIL", hallazgo: okAcc14 ? "" : "el usuario desactivado conserva acceso",
+      evidencia: `GET /api/usuarios → ${previo.status} | PATCH /api/usuarios/${ids.userAuxEliminado}/desactivar → ${desactivado.status} | GET /api/usuarios → ${tokenViejo.status} | POST /api/auth/login → ${relogin.status}`,
       prioridad: "P0", sospecha: "Backend/src/middlewares/auth.middleware.ts → authenticate",
     });
   }
@@ -835,43 +848,43 @@ async function casosSesionDestructivos(t: Tokens, ids: Ids) {
 }
 
 async function casosRateLimit() {
-  console.log("\n— Rate limit de login (al final: deja localhost bloqueado 15 min)");
-  const intentos: Array<{ status: number; remaining: number | null }> = [];
+  console.log("\n— Límite de login por cuenta (al final: deja qa.aux.ratelimit bloqueada 15 min)");
+  const intentos: number[] = [];
   let bloqueo: Resp | null = null;
   for (let i = 0; i < 15; i++) {
     const r = await login(EMAILS.AUX_RATELIMIT, "password-incorrecta-rate-limit");
-    intentos.push({ status: r.status, remaining: remainingRateLimit(r) });
+    intentos.push(r.status);
     if (r.status === 429) {
       bloqueo = r;
       break;
     }
   }
-  const fallidosAntes = loginsFallidos;
-  const anterior = intentos[intentos.length - 2];
-  const policy = bloqueo?.headers.get("ratelimit-policy") ?? "";
+  const fallidosAntes = intentos.filter((s) => s === 401).length;
+  const retryAfter = Number(bloqueo?.headers.get("retry-after"));
+  const otraCuenta = await login(EMAILS.TECNICO, password("TECNICO"));
   const problemas: string[] = [];
   if (!bloqueo) problemas.push("no se obtuvo 429 tras 15 intentos fallidos");
   else {
     if (bloqueo.json?.code !== "TOO_MANY_REQUESTS") problemas.push(`code ${bloqueo.json?.code}`);
-    if (anterior && anterior.remaining !== 0) problemas.push(`el 429 llegó con cupo restante ${anterior.remaining}`);
-    if (fallidosAntes !== 10) notas.push(`ACC-05: el contador local registró ${fallidosAntes} intentos fallidos antes del 429 (esperado 10 con el backend recién iniciado).`);
-    if (!/q=10/.test(policy) || !/w=900/.test(policy)) problemas.push(`RateLimit-Policy inesperada: "${policy}"`);
+    if (fallidosAntes !== 10) problemas.push(`${fallidosAntes} fallidos antes del 429 (esperado 10)`);
+    if (!(retryAfter > 0 && retryAfter <= 900)) problemas.push(`Retry-After inesperado: ${retryAfter}`);
+    if (otraCuenta.status !== 200) problemas.push(`otra cuenta desde el mismo origen recibió ${otraCuenta.status}`);
     if (bloqueo.headers.get("x-ratelimit-limit")) problemas.push("expone headers legacy X-RateLimit-*");
   }
   registrar({
     id: "ACC-05", rol: "anónimo (cuenta auxiliar)", request: "POST /api/auth/login repetido con password incorrecta",
-    esperado: "429 TOO_MANY_REQUESTS al superar 10 fallidos en 15 min (policy q=10;w=900)", obtenido: bloqueo ? `429 tras ${fallidosAntes} fallidos en la ventana; policy "${policy}"` : problemas.join("; "),
+    esperado: "429 TOO_MANY_REQUESTS al superar 10 fallidos en 15 min; otra cuenta del mismo origen entra", obtenido: bloqueo ? `429 tras ${fallidosAntes} fallidos; otra cuenta ${otraCuenta.status}` : problemas.join("; "),
     estado: problemas.length ? "FAIL" : "PASS", hallazgo: problemas.join("; "),
-    evidencia: `${intentos.length} × POST /api/auth/login → ${intentos.map((x) => x.status).join(",")}`,
-    prioridad: "P1", sospecha: "Backend/src/middlewares/loginRateLimit.middleware.ts",
+    evidencia: `${intentos.length} × POST /api/auth/login → ${intentos.join(",")}`,
+    prioridad: "P1", sospecha: "Backend/src/utils/loginLimits.ts",
   });
 
   const valido = await login(EMAILS.AUX_RATELIMIT, password("AUX_RATELIMIT"));
   registrar({
     id: "ACC-06", rol: "anónimo (cuenta auxiliar)", request: "POST /api/auth/login con la password correcta durante el bloqueo",
-    esperado: "429 también con credenciales válidas mientras dura la ventana", obtenido: `${valido.status}${valido.json?.data?.token ? " con token" : ""}`,
-    estado: valido.status === 429 && !valido.json?.data?.token ? "PASS" : "FAIL", hallazgo: valido.status === 429 ? "" : "un login válido pasa durante el bloqueo",
-    evidencia: ev("POST", "/api/auth/login", valido.status), prioridad: "P1", sospecha: "Backend/src/middlewares/loginRateLimit.middleware.ts",
+    esperado: "429 también con credenciales válidas mientras dura la ventana", obtenido: `${valido.status}${cookieDeSesion(valido) ? " con sesión" : ""}`,
+    estado: valido.status === 429 && !cookieDeSesion(valido) ? "PASS" : "FAIL", hallazgo: valido.status === 429 ? "" : "un login válido pasa durante el bloqueo",
+    evidencia: ev("POST", "/api/auth/login", valido.status), prioridad: "P1", sospecha: "Backend/src/utils/loginLimits.ts",
   });
   notas.push("ACC-05/06: el desbloqueo al vencer la ventana (15 min) no se automatiza; verificar a mano si la guía lo pide.");
 }
@@ -885,7 +898,7 @@ async function verificarRestauracion(ids: Ids) {
   const b = await prisma.inmobiliaria.findUnique({ where: { id: ids.inmoB } });
   if (b?.estadoOperativo !== EstadoOperativo.OPERATIVO) problemas.push("inmobiliaria B no está OPERATIVO");
   const aux1 = await prisma.user.findUnique({ where: { email: EMAILS.AUX_ELIMINADO } });
-  if (aux1?.role !== Role.GESTOR) problemas.push("qa.aux.eliminado no existe como GESTOR");
+  if (aux1?.role !== Role.GESTOR || aux1.estado !== "ACTIVO") problemas.push("qa.aux.eliminado no es un GESTOR activo");
   const aux2 = await prisma.user.findUnique({ where: { email: EMAILS.AUX_RATELIMIT } });
   if (aux2?.role !== Role.GESTOR) problemas.push("qa.aux.ratelimit no es GESTOR");
   const tmpRes = await prisma.reserva.count({ where: { numero: { startsWith: "QA-TMP-" } } });
@@ -990,7 +1003,7 @@ function escribirReportes(casos: Caso[], problemasRestauracion: string[], inicio
     "## Notas",
     "",
     ...notas.map((n) => `- ${n}`),
-    "- El rate limit de login quedó activo para localhost: reiniciar el backend QA antes de seguir con pruebas manuales.",
+    "- La cuenta qa.aux.ratelimit quedó bloqueada para login 15 minutos. Reiniciar el backend QA la libera.",
     "",
   ];
   const mdPath = path.join(dir, `api-permisos-${fecha}.md`);
@@ -1032,7 +1045,7 @@ async function main() {
   console.log(`Restauración: ${problemasRestauracion.length ? `CON PROBLEMAS: ${problemasRestauracion.join("; ")}` : "OK"}`);
   console.log(`CSV: ${path.relative(path.resolve(BACKEND_DIR, ".."), csvPath)}`);
   console.log(`MD:  ${path.relative(path.resolve(BACKEND_DIR, ".."), mdPath)}`);
-  console.log("\n⚠ El rate limit de login quedó activo para localhost (15 min): reiniciá el backend QA antes de las pruebas manuales.\n");
+  console.log("\n⚠ La cuenta qa.aux.ratelimit quedó bloqueada para login (15 min). Reiniciar el backend QA la libera.\n");
   if (problemasRestauracion.length) process.exitCode = 2;
 }
 

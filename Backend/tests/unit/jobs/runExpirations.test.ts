@@ -21,21 +21,28 @@ jest.mock('../../../src/jobs/expirePrioridades', () => ({
     expirePrioridades: jest.fn(),
 }));
 
+jest.mock('../../../src/services/sesion.service', () => ({
+    eliminarSesionesAntiguas: jest.fn(),
+}));
+
 import { loadLocalEnv } from '../../../src/config/loadEnv';
 import { expirePromotions } from '../../../src/jobs/expirePromotions';
 import { expireReservas } from '../../../src/jobs/expireReservas';
 import { expirePrioridades } from '../../../src/jobs/expirePrioridades';
+import { eliminarSesionesAntiguas } from '../../../src/services/sesion.service';
 import { runExpirations, runExpirationsCli } from '../../../src/jobs/runExpirations';
 
 const expirePromotionsMock = expirePromotions as jest.Mock;
 const expireReservasMock = expireReservas as jest.Mock;
 const expirePrioridadesMock = expirePrioridades as jest.Mock;
+const eliminarSesionesMock = eliminarSesionesAntiguas as jest.Mock;
 
 describe('runExpirations', () => {
     beforeEach(() => {
         expirePromotionsMock.mockReset();
         expireReservasMock.mockReset();
         expirePrioridadesMock.mockReset();
+        eliminarSesionesMock.mockReset();
         jest.spyOn(console, 'log').mockImplementation(() => undefined);
         jest.spyOn(console, 'error').mockImplementation(() => undefined);
     });
@@ -44,7 +51,7 @@ describe('runExpirations', () => {
         jest.restoreAllMocks();
     });
 
-    test('llama expirePromotions, luego expireReservas y luego expirePrioridades', async () => {
+    test('llama expirePromotions, luego expireReservas, luego expirePrioridades y al final limpia las sesiones', async () => {
         expirePromotionsMock.mockResolvedValue(3);
         expireReservasMock.mockResolvedValue(2);
         expirePrioridadesMock.mockResolvedValue(1);
@@ -58,6 +65,16 @@ describe('runExpirations', () => {
             .toBeLessThan(expireReservasMock.mock.invocationCallOrder[0]);
         expect(expireReservasMock.mock.invocationCallOrder[0])
             .toBeLessThan(expirePrioridadesMock.mock.invocationCallOrder[0]);
+        expect(eliminarSesionesMock).toHaveBeenCalledTimes(1);
+        expect(expirePrioridadesMock.mock.invocationCallOrder[0])
+            .toBeLessThan(eliminarSesionesMock.mock.invocationCallOrder[0]);
+    });
+
+    test('si falla la limpieza de sesiones, las expiraciones ya corrieron y el error se propaga', async () => {
+        eliminarSesionesMock.mockRejectedValue(new Error('limpieza fail'));
+
+        await expect(runExpirations()).rejects.toThrow('limpieza fail');
+        expect(expirePrioridadesMock).toHaveBeenCalledTimes(1);
     });
 
     test('si expireReservas falla, no llama expirePrioridades', async () => {

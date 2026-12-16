@@ -52,7 +52,7 @@ function inmobiliariaRow(id: number) {
     return {
         id, nombre: `Inmobiliaria ${id}`, razonSocial: `Inmobiliaria ${id} SA`, contacto: null, comxventa: null,
         maxPrioridadesActivas: 5, estadoOperativo: estados[id], fechaBaja: null,
-        createdAt: new Date('2026-01-01T00:00:00Z'), updateAt: null, userId: null,
+        createdAt: new Date('2026-01-01T00:00:00Z'), updateAt: null,
     };
 }
 
