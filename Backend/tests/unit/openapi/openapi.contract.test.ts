@@ -130,8 +130,8 @@ describe('OpenAPI — inventario vs rutas reales', () => {
         expect(documented).toEqual(real);
     });
 
-    test('el freeze cubre 89 operaciones /api más GET /health', () => {
-        expect(REAL.filter((r) => r.key.includes(' /api/'))).toHaveLength(89);
+    test('el freeze cubre 94 operaciones /api más GET /health', () => {
+        expect(REAL.filter((r) => r.key.includes(' /api/'))).toHaveLength(94);
         expect(REAL.map((r) => r.key)).toContain('GET /health');
     });
 
@@ -169,8 +169,10 @@ describe('OpenAPI — seguridad y roles por operación', () => {
         }
     });
 
-    test('públicas: solo login, logout y GET /health', () => {
-        expect(REAL.filter((r) => !r.auth).map((r) => r.key).sort()).toEqual(['GET /health', 'POST /api/auth/login', 'POST /api/auth/logout']);
+    test('públicas: solo login, logout, el uso de un enlace y GET /health', () => {
+        expect(REAL.filter((r) => !r.auth).map((r) => r.key).sort()).toEqual([
+            'GET /health', 'POST /api/auth/activar', 'POST /api/auth/login', 'POST /api/auth/logout', 'POST /api/auth/recuperar',
+        ]);
     });
 });
 
@@ -196,6 +198,18 @@ describe('OpenAPI — respuestas por tipo de operación', () => {
         expect(login.responses).toHaveProperty('429');
         expect(login.security).toEqual([]);
         expect(login.responses['200'].headers).toHaveProperty('Set-Cookie');
+    });
+
+    test('usar un enlace: público, 429 propio, y el token solo en el body; lo entrega únicamente la emisión', () => {
+        for (const ruta of ['activar', 'recuperar']) {
+            const op = opByKey.get(`POST /api/auth/${ruta}`);
+            expect(op.responses['429'].$ref).toMatch(/EnlaceTooManyRequests$/);
+            expect(op.responses['400'].$ref).toMatch(/EnlaceRechazado$/);
+            expect(op).not.toHaveProperty('parameters');
+        }
+        const conToken = OPS.filter(({ op }) => JSON.stringify(op.responses).includes('EnlaceEmitidoResponse')).map(({ key }) => key);
+        expect(conToken.sort()).toEqual(['POST /api/usuarios/{id}/enlaces/activacion', 'POST /api/usuarios/{id}/enlaces/recuperacion']);
+        for (const s of ['UsuarioCrear', 'UsuarioActualizar']) expect(spec.components.schemas[s].properties).not.toHaveProperty('password');
     });
 
     test('toda operación que modifica datos documenta 403 (CSRF, además de los roles)', () => {

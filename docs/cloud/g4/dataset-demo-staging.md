@@ -275,7 +275,7 @@ npm run --silent seed:staging -- open --key="$PRIV" --sobre="$SOBRE_FILE"
    Invoke-Seed @('apply', '--target=staging', "--expect-db=$DB", "--confirm=$HASH", '--rotate-passwords') -EnvVars "SEED_CREDENTIALS_PUBLIC_KEY=$PUB" -Timeout '900s'
    $EXEC_APPLY = $EXEC
    ```
-   Luego, paso 7. La rotación no toca al administrador preexistente ni a otros datos. Desde D4.2A también cierra las sesiones abiertas de los 7 usuarios.
+   Luego, paso 7. La rotación no toca al administrador preexistente ni a otros datos. También cierra las sesiones abiertas de los 7 usuarios y revoca sus enlaces de acceso.
 
 **Al desplegar D4.2A** las contraseñas guardadas con bcrypt dejan de servir. Correr esta misma rotación con la imagen nueva: conserva los usuarios y sus ids. El administrador preexistente se restablece aparte: [Transición desde JWT y bcrypt](../../architecture/identidad-y-acceso.md#transición-desde-jwt-y-bcrypt).
 

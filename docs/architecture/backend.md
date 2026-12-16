@@ -27,7 +27,7 @@ Que `ts-node-dev` aparezca en `docker-compose.yml` no contradice lo anterior: co
 
 ## Job de expiración
 
-Proceso distinto al web. No sirve HTTP, no usa `PORT` y no importa Express. Contrato productivo: `npm run jobs:expirations:prod` → `node dist/jobs/runExpirations.js`. Ejecuta `expirePromotions`, `expireReservas` y `expirePrioridades` una vez, borra las sesiones vencidas hace más de 30 días, desconecta Prisma y termina con `exitCode` 0 (éxito) o 1 (fallo fatal, incluido error de disconnect). El scheduler concreto (quién dispara el proceso, y con qué cadencia) queda fuera de la aplicación; la cadencia observable actual era aproximadamente horaria (`0 * * * *`) y se preserva como expectativa de infra futura.
+Proceso distinto al web. No sirve HTTP, no usa `PORT` y no importa Express. Contrato productivo: `npm run jobs:expirations:prod` → `node dist/jobs/runExpirations.js`. Ejecuta `expirePromotions`, `expireReservas` y `expirePrioridades` una vez, borra las sesiones y los enlaces de acceso vencidos hace más de 30 días, desconecta Prisma y termina con `exitCode` 0 (éxito) o 1 (fallo fatal, incluido error de disconnect). El scheduler concreto (quién dispara el proceso, y con qué cadencia) queda fuera de la aplicación; la cadencia observable actual era aproximadamente horaria (`0 * * * *`) y se preserva como expectativa de infra futura.
 
 **Prioridades (D3).** `expirePrioridades` delega en `expirePrioridadesVencidas` (`prioridad.service.ts`), la misma operación que el endpoint manual `POST /api/prioridades/jobs/expire`: cada prioridad `ACTIVA` con `fechaFin` vencida pasa a `EXPIRADA` y el lote vuelve a su estado previo si sigue `CON_PRIORIDAD`.
 
@@ -43,14 +43,14 @@ Proceso distinto al web. No sirve HTTP, no usa `PORT` y no importa Express. Cont
 - `src/validations`: esquemas Zod para body, parámetros y query.
 - `src/middlewares`: sesión, roles, protección CSRF, validación, límite de login por origen, logs y errores.
 - `src/domain`: reglas/tipos de estados.
-- `src/jobs`: expiración de promociones, reservas y prioridades, y limpieza de sesiones.
+- `src/jobs`: expiración de promociones, reservas y prioridades, y limpieza de sesiones y enlaces de acceso.
 - `prisma`: esquema, migraciones y seeds.
 
 ## Seguridad
 
 Las rutas privadas usan `authenticate` y `authorize`. Los roles son `ADMINISTRADOR`, `GESTOR`, `INMOBILIARIA` y `TECNICO`. Las validaciones ocurren antes del controlador y `handleError` centraliza errores (ver "Contrato de errores").
 
-Rutas públicas: `POST /api/auth/login`, `POST /api/auth/logout` (cerrar una sesión inexistente no es un error) y `GET /health`.
+Rutas públicas: `POST /api/auth/login`, `POST /api/auth/logout` (cerrar una sesión inexistente no es un error), `POST /api/auth/activar` y `POST /api/auth/recuperar` (las autoriza un enlace de un solo uso: [identidad-y-acceso.md](identidad-y-acceso.md#implementado-en-d43a-backend-activación-y-recuperación)) y `GET /health`.
 
 ### Autenticación: sesión opaca + identidad vigente desde la DB
 
@@ -71,7 +71,7 @@ Ciclo de vida de las sesiones, contrato para React, revocación, CSRF, Argon2id 
 
 Una inmobiliaria con `estadoOperativo = ELIMINADO` sigue persistida (historial y reactivación), pero:
 
-- Sus usuarios no pueden loguearse: `401 Credenciales inválidas`, la misma respuesta que unas credenciales incorrectas, evaluada después de verificar la contraseña. La baja cierra todas sus sesiones en la misma transacción.
+- Sus usuarios no pueden loguearse: `401 Credenciales inválidas`, la misma respuesta que unas credenciales incorrectas, evaluada después de verificar la contraseña. La baja cierra todas sus sesiones y revoca sus enlaces de acceso en la misma transacción.
 - No participa en operaciones nuevas: asociarla al crear o al cambiar `inmobiliariaId` (ventas, reservas, prioridades, personas) responde `409` (`assertInmobiliariaAsignable` / `assertInmobiliariaOperativa`, `src/utils/inmobiliaria.utils.ts`). Los registros históricos que ya la referencian no se tocan.
 - Los listados de inmobiliarias devuelven por defecto solo las `OPERATIVO`.
 - La baja no cambia el estado de sus usuarios. Al reactivarla pueden volver a entrar los que están `ACTIVO`, con un login nuevo: las sesiones anteriores no se recuperan.

@@ -153,8 +153,13 @@ async function main() {
       const hashedPassword = await randomPasswordHash();
       await prisma.user.update({
         where: { id: userData.id },
-        // Contraseña nueva: las sesiones abiertas con la anterior se cierran.
-        data: { ...cuenta, password: hashedPassword, sesiones: { updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } } } },
+        // Contraseña nueva: las sesiones y los enlaces anteriores dejan de valer.
+        data: {
+          ...cuenta,
+          password: hashedPassword,
+          sesiones: { updateMany: { where: { revokedAt: null }, data: { revokedAt: new Date() } } },
+          enlaces: { updateMany: { where: { consumedAt: null, revokedAt: null }, data: { revokedAt: new Date() } } },
+        },
       });
       console.log(`  ✓ Actualizado: ${userData.email} (ID: ${userData.id})`);
     } else {

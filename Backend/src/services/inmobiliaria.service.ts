@@ -12,6 +12,7 @@ import { Inmobiliaria as PrismaInmobiliaria, EstadoVenta, EstadoReserva, EstadoP
 import prisma from '../config/prisma';
 import { Prisma } from '../generated/prisma';
 import type { UsuarioActor } from './auditoriaUsuario.service';
+import { revocarEnlacesDeInmobiliaria } from './enlaceAcceso.service';
 import { revocarSesionesDeInmobiliaria } from './sesion.service';
 import { bloquearAdministracionUsuarios } from './usuarioLock';
 
@@ -407,6 +408,7 @@ export async function eliminarInmobiliaria(id: number, actor: UsuarioActor): Pro
           updateAt: new Date(),
         }
       });
+      await revocarEnlacesDeInmobiliaria(tx, actor, id);
       await revocarSesionesDeInmobiliaria(tx, actor, id);
       return eliminada;
     });

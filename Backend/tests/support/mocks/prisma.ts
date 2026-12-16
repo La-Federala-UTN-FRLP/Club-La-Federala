@@ -78,15 +78,16 @@ export const inmobiliariaPrismaSpec = {
     venta: ['groupBy', 'count'],
     reserva: ['groupBy', 'count'],
     prioridad: ['groupBy', 'count'],
-    // Cuentas cuyas sesiones cierra la baja.
+    // Cuentas cuyas sesiones y enlaces cierra la baja.
     user: ['findMany'],
     sesion: ['updateMany'],
+    enlaceAcceso: ['updateMany'],
     auditoriaUsuario: ['create'],
 } as const;
 
 const inmobiliariaPrismaDelegates = createPrismaMock(inmobiliariaPrismaSpec);
 export const inmobiliariaPrismaMock = Object.assign(inmobiliariaPrismaDelegates, {
-    // eliminarInmobiliaria: baja y cierre de sesiones en una transacción, con el lock de administración.
+    // eliminarInmobiliaria: baja y cierre de sesiones y enlaces en una transacción, con el lock de administración.
     $transaction: jest.fn((fn: (tx: unknown) => unknown): unknown => fn(inmobiliariaPrismaDelegates)),
     $executeRaw: jest.fn(),
 });

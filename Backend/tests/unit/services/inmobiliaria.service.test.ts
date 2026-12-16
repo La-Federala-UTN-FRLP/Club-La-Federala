@@ -461,11 +461,12 @@ describe('eliminarInmobiliaria', () => {
         prismaMock.user.findMany.mockResolvedValue([]);
     });
 
-    test('cierra las sesiones de cada cuenta de la inmobiliaria y audita solo las que tenían', async () => {
+    test('cierra las sesiones y los enlaces de cada cuenta de la inmobiliaria y audita solo las que tenían', async () => {
         prismaMock.inmobiliaria.findUnique.mockResolvedValue(buildPrismaInmobiliaria({ id: 7 }));
         prismaMock.inmobiliaria.update.mockResolvedValue(buildPrismaInmobiliaria({ id: 7, estadoOperativo: 'ELIMINADO' }));
         prismaMock.user.findMany.mockResolvedValue([{ id: 20 }, { id: 21 }]);
         prismaMock.sesion.updateMany.mockResolvedValueOnce({ count: 3 }).mockResolvedValueOnce({ count: 0 });
+        prismaMock.enlaceAcceso.updateMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
         stubDetailMetricCounts(ZERO_METRICS);
 
         await eliminarInmobiliaria(7, ACTOR);
@@ -474,7 +475,10 @@ describe('eliminarInmobiliaria', () => {
             { userId: 20, revokedAt: null },
             { userId: 21, revokedAt: null },
         ]);
+        expect(prismaMock.enlaceAcceso.updateMany.mock.calls.map(([args]) => args.where.userId)).toEqual([20, 21]);
         expect(prismaMock.auditoriaUsuario.create.mock.calls).toEqual([[{
+            data: { actorId: 1, targetUserId: 21, accion: 'REVOCACION_ENLACES', detalles: { motivos: ['BAJA_INMOBILIARIA'], enlaces: 1 } },
+        }], [{
             data: { actorId: 1, targetUserId: 20, accion: 'REVOCACION_SESIONES', detalles: { motivos: ['BAJA_INMOBILIARIA'], sesiones: 3 } },
         }]]);
     });

@@ -216,7 +216,6 @@ describe('revocación por cambios administrativos', () => {
     const accesos = (sesiones: string[]) => Promise.all(sesiones.map(acceso));
 
     test.each<[string, object, string]>([
-        ['contraseña', { password: 'clave-nueva-1' }, 'CAMBIO_PASSWORD'],
         ['rol', { rol: 'GESTOR' }, 'CAMBIO_ROL'],
         ['email', { email: 'nuevo@federala.test' }, 'CAMBIO_EMAIL'],
     ])('cambiar %s cierra todas las sesiones de la cuenta y lo audita', async (_caso, cambio, accion) => {
@@ -231,7 +230,6 @@ describe('revocación por cambios administrativos', () => {
         const auditados = await eventos(u.id);
         expect(auditados.map((e) => e.accion)).toEqual([accion, 'REVOCACION_SESIONES']);
         expect(auditados[1].detalles).toEqual({ motivos: [accion], sesiones: 2 });
-        expect(JSON.stringify(auditados)).not.toMatch(/clave-nueva|argon2/);
     });
 
     test('cambiar la inmobiliaria cierra las sesiones; la nueva ve solo los datos de la nueva', async () => {
@@ -260,9 +258,11 @@ describe('revocación por cambios administrativos', () => {
         expect((await admin('get', '/auth/me')).status).toBe(200);
     });
 
-    test('quien cambia su propia contraseña recibe la respuesta y después debe volver a entrar', async () => {
+    test('quien recupera su propia cuenta con un enlace debe volver a entrar con la contraseña nueva', async () => {
         const { administrador, admin } = await escenario();
-        expect((await admin('put', `/usuarios/${administrador.id}`, { password: 'clave-nueva-1' })).status).toBe(200);
+        const { token } = (await admin('post', `/usuarios/${administrador.id}/enlaces/recuperacion`)).body.data;
+        expect((await admin('get', '/auth/me')).status).toBe(200);
+        expect((await admin('post', '/auth/recuperar', { token, password: 'clave-nueva-1' })).status).toBe(200);
         expect((await admin('get', '/auth/me')).status).toBe(401);
         expect((await login(administrador.email)).status).toBe(401);
         expect((await login(administrador.email, 'clave-nueva-1')).status).toBe(200);

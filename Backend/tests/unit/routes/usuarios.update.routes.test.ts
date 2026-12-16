@@ -32,7 +32,7 @@ describe('PUT /api/usuarios/:id — params', () => {
 
 describe('PUT /api/usuarios/:id — body', () => {
     test.each([
-        ['password corta', { password: 'a' }],
+        ['password: no la fija la administración', { username: 'nuevo', password: 'clave-segura-1' }],
         ['email inválido', { email: 'no-es-email' }],
         ['username vacío tras normalizar', { username: '   ' }],
         ['rol fuera del enum', { rol: 'SUPERADMIN' }],
@@ -60,14 +60,6 @@ describe('PUT /api/usuarios/:id — body', () => {
         const res = await put('7', { username: '  juan  ', email: '  Usuario@Mail.COM ' });
         expect(res.status).toBe(200);
         expect(updateUserMock).toHaveBeenCalledWith(7, { username: 'juan', email: 'usuario@mail.com' }, expect.objectContaining({ role: 'ADMINISTRADOR' }));
-    });
-
-    test('la password se conserva exacta (sin trim)', async () => {
-        const res = await put('7', { password: '  clave segura  ' });
-        expect(res.status).toBe(200);
-        const [, body] = updateUserMock.mock.calls[0];
-        // Comparación sin volcar el valor en el mensaje de fallo.
-        expect(body.password === '  clave segura  ').toBe(true);
     });
 
     test('rol del contrato público llega al service', async () => {

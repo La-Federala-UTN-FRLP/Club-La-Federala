@@ -524,7 +524,7 @@ async function casosPermisos(t: Tokens, ids: Ids) {
 
   // ADM: GESTOR frente a ADMINISTRADOR
   const tmpEmail = `qa.tmp.admin.${Date.now()}@federala.test`;
-  await probe({ id: "ADM-04", rol: "GESTOR", token: t.GESTOR, method: "POST", ruta: "/api/usuarios", body: { username: `qa_tmp_${Date.now() % 100000}`, password: "QaTmp-123456", rol: "ADMINISTRADOR", email: tmpEmail },
+  await probe({ id: "ADM-04", rol: "GESTOR", token: t.GESTOR, method: "POST", ruta: "/api/usuarios", body: { username: `qa_tmp_${Date.now() % 100000}`, rol: "ADMINISTRADOR", email: tmpEmail },
     expect: [403], esperado: "403: GESTOR no crea ADMINISTRADOR; no se crea el usuario",
     after: async () => {
       const u = await prisma.user.findUnique({ where: { email: tmpEmail } });
@@ -582,7 +582,7 @@ async function casosPermisos(t: Tokens, ids: Ids) {
     const rutas: Array<{ method: string; ruta: string; body?: unknown; after?: () => Promise<string | null> }> = [
       { method: "GET", ruta: "/api/usuarios" },
       { method: "GET", ruta: `/api/usuarios/${ids.userAuxRateLimit}` },
-      { method: "POST", ruta: "/api/usuarios", body: { username: `qa_tmp_${Date.now() % 100000}`, password: "QaTmp-123456", rol: "GESTOR", email: tmp },
+      { method: "POST", ruta: "/api/usuarios", body: { username: `qa_tmp_${Date.now() % 100000}`, rol: "GESTOR", email: tmp },
         after: async () => {
           const u = await prisma.user.findUnique({ where: { email: tmp } });
           if (!u) return null;

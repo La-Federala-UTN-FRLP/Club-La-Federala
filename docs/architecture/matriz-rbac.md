@@ -137,7 +137,7 @@ El backend filtra estos campos en la respuesta. La pantalla los oculta con la mi
 
 ## Usuarios
 
-No hay pantalla de ABM de usuarios: se valida por API (`npm run qa:api`). `rbac.js` define permisos `USERS_*` para ADMIN y GESTOR (`rbac.js:77-78`, `:99-100`), pero ninguna pantalla los usa. Sección actualizada el 2026-12-15 (D4.1): los usuarios no se borran, se desactivan. Reglas completas en [identidad-y-acceso.md](identidad-y-acceso.md).
+No hay pantalla de ABM de usuarios: se valida por API (`npm run qa:api`). `rbac.js` define permisos `USERS_*` para ADMIN y GESTOR (`rbac.js:77-78`, `:99-100`), pero ninguna pantalla los usa. Sección actualizada el 2026-12-15 (D4.1 y D4.3A): los usuarios no se borran, se desactivan, y su contraseña la elige el titular con un enlace. Reglas completas en [identidad-y-acceso.md](identidad-y-acceso.md).
 
 | Acción | Endpoint | ADMIN | GESTOR | INMOBILIARIA | TECNICO | Pantalla (qué ve cada rol) | ¿Coincide? | Referencias |
 |---|---|---|---|---|---|---|---|---|
@@ -147,6 +147,9 @@ No hay pantalla de ABM de usuarios: se valida por API (`npm run qa:api`). `rbac.
 | Editar usuario | `PUT /usuarios/:id` | Sí | Sí, solo TECNICO e INMOBILIARIA, sin asignar otro rol | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` (`assertPuedeAdministrar`) |
 | Desactivar usuario | `PATCH /usuarios/:id/desactivar` | Sí, salvo el último administrador operativo | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
 | Reactivar usuario | `PATCH /usuarios/:id/reactivar` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
+| Generar enlace de activación | `POST /usuarios/:id/enlaces/activacion` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
+| Generar enlace de recuperación | `POST /usuarios/:id/enlaces/recuperacion` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
+| Revocar enlaces | `PATCH /usuarios/:id/enlaces/revocar` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
 
 ## Archivos
 

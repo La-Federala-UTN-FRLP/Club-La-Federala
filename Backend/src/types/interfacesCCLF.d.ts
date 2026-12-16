@@ -469,7 +469,6 @@ export interface UserData {
 
 export interface PostUsuarioRequest {
     username: string;
-    password?: string; // Sin contraseña la cuenta nace PENDIENTE_ACTIVACION
     rol: Rol;
     email: string;
     inmobiliariaId?: number | null; // Obligatoria para INMOBILIARIA, inválida para los demás roles
@@ -482,7 +481,6 @@ export interface PostUsuarioResponse {
 
 export interface PutUsuarioRequest {
     username?: string;
-    password?: string;
     rol?: Rol;
     email?: string;
     inmobiliariaId?: number | null;

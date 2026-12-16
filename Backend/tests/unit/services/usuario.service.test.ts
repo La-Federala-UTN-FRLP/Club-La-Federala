@@ -3,13 +3,13 @@
 // reglas que dependen de la base y la concurrencia, en tests/integration/usuarios.*.int.test.ts.
 import { getAllUsers, getUsuarioById, createUser, updateUser, desactivarUsuario, reactivarUsuario } from '../../../src/services/usuario.service';
 import prismaReal from '../../../src/config/prisma';
-import { hashPassword } from '../../../src/services/password.service';
 
 jest.mock('../../../src/config/prisma', () => {
     const cliente: any = {
         user: { findMany: jest.fn(), findUnique: jest.fn(), create: jest.fn(), update: jest.fn(), count: jest.fn() },
         auditoriaUsuario: { create: jest.fn() },
         sesion: { updateMany: jest.fn() },
+        enlaceAcceso: { updateMany: jest.fn() },
         $executeRaw: jest.fn(),
         $queryRaw: jest.fn(),
     };
@@ -17,12 +17,11 @@ jest.mock('../../../src/config/prisma', () => {
     return { __esModule: true, default: cliente };
 });
 
-jest.mock('../../../src/services/password.service', () => ({ hashPassword: jest.fn() }));
-
 const prisma = prismaReal as unknown as {
     user: Record<'findMany' | 'findUnique' | 'create' | 'update' | 'count', jest.Mock>;
     auditoriaUsuario: { create: jest.Mock };
     sesion: { updateMany: jest.Mock };
+    enlaceAcceso: { updateMany: jest.Mock };
     $executeRaw: jest.Mock;
     $queryRaw: jest.Mock;
 };
@@ -36,9 +35,9 @@ let objetivo: typeof OBJETIVO;
 
 beforeEach(() => {
     objetivo = { ...OBJETIVO };
-    (hashPassword as jest.Mock).mockResolvedValue('hashed_password');
-    // Dos sesiones abiertas por cuenta.
+    // Dos sesiones abiertas y un enlace vigente por cuenta.
     prisma.sesion.updateMany.mockResolvedValue({ count: 2 });
+    prisma.enlaceAcceso.updateMany.mockResolvedValue({ count: 1 });
     prisma.user.findUnique.mockImplementation(async ({ where }: { where: { id?: number; email?: string } }) => {
         if (where.id === ADMIN.id) return { role: 'ADMINISTRADOR', estado: 'ACTIVO' };
         return where.id === OBJETIVO.id ? objetivo : null;
@@ -51,6 +50,7 @@ beforeEach(() => {
 const updateData = () => prisma.user.update.mock.calls[0][0].data;
 // Qué sesiones se cerraron, por usuario.
 const revocadas = () => prisma.sesion.updateMany.mock.calls.map(([{ where }]) => where);
+const enlacesRevocados = () => prisma.enlaceAcceso.updateMany.mock.calls.map(([{ where }]) => where.userId);
 const eventos = () => prisma.auditoriaUsuario.create.mock.calls.map(([{ data }]) => data);
 
 describe('consultas', () => {
@@ -69,26 +69,19 @@ describe('consultas', () => {
 });
 
 describe('createUser', () => {
-    const alta = { username: '  nuevo  ', email: ' Nuevo@Test.com ', password: 'password123', rol: 'GESTOR' as const };
+    const alta = { username: '  nuevo  ', email: ' Nuevo@Test.com ', rol: 'GESTOR' as const };
 
-    test('con contraseña nace ACTIVO, normalizado, y registra la creación sin datos sensibles', async () => {
-        await createUser(alta, ADMIN);
-        expect(hashPassword).toHaveBeenCalledWith('password123');
+    test('nace PENDIENTE_ACTIVACION y sin contraseña, normalizado, y registra la creación', async () => {
+        // Aunque un llamador la mande salteando el contrato.
+        await createUser({ ...alta, password: 'password123', estado: 'ACTIVO' } as never, ADMIN);
         const { data, select } = prisma.user.create.mock.calls[0][0];
         expect(data).toEqual({
-            username: 'nuevo', email: 'nuevo@test.com', role: 'GESTOR', inmobiliariaId: null,
-            password: 'hashed_password', estado: 'ACTIVO', activadoAt: expect.any(Date),
+            username: 'nuevo', email: 'nuevo@test.com', role: 'GESTOR', inmobiliariaId: null, estado: 'PENDIENTE_ACTIVACION',
         });
         expect(select).not.toHaveProperty('password');
         expect(eventos()).toEqual([
-            { actorId: 1, targetUserId: 10, accion: 'CREACION', detalles: { rol: 'GESTOR', estado: 'ACTIVO', inmobiliariaId: null } },
+            { actorId: 1, targetUserId: 10, accion: 'CREACION', detalles: { rol: 'GESTOR', estado: 'PENDIENTE_ACTIVACION', inmobiliariaId: null } },
         ]);
-    });
-
-    test('sin contraseña nace PENDIENTE_ACTIVACION, sin hash ni fecha de activación', async () => {
-        await createUser({ ...alta, password: undefined }, ADMIN);
-        expect(hashPassword).not.toHaveBeenCalled();
-        expect(prisma.user.create.mock.calls[0][0].data).toMatchObject({ password: null, estado: 'PENDIENTE_ACTIVACION', activadoAt: null });
     });
 
     test('email ya registrado → 409 sin escrituras', async () => {
@@ -110,15 +103,16 @@ describe('updateUser', () => {
         await expect(updateUser(999, { username: 'x' }, ADMIN)).rejects.toMatchObject({ statusCode: 404 });
     });
 
-    test('propiedades fuera del contrato (id, role, estado, activadoAt, relaciones) no llegan a Prisma', async () => {
+    test('propiedades fuera del contrato (id, role, estado, activadoAt, password, relaciones) no llegan a Prisma', async () => {
         await updateUser(7, {
-            username: 'nuevo', id: 99, role: 'ADMINISTRADOR', estado: 'INACTIVO', activadoAt: null,
+            username: 'nuevo', id: 99, role: 'ADMINISTRADOR', estado: 'INACTIVO', activadoAt: null, password: 'password123',
             createdAt: new Date('2020-01-01'), uplodedFiles: { deleteMany: {} }, persona: { disconnect: true },
         } as any, ADMIN);
         expect(updateData()).toEqual({ username: 'nuevo', role: 'TECNICO', email: 'tecnico@test.com', inmobiliariaId: null });
         expect(eventos()).toEqual([]);
-        // Cambiar solo el nombre visible no cierra sesiones.
+        // Cambiar solo el nombre visible no cierra sesiones ni revoca enlaces.
         expect(revocadas()).toEqual([]);
+        expect(enlacesRevocados()).toEqual([]);
     });
 
     test('normaliza username y email', async () => {
@@ -126,26 +120,11 @@ describe('updateUser', () => {
         expect(updateData()).toMatchObject({ username: 'juan', email: 'usuario@mail.com' });
         expect(eventos()).toEqual([
             expect.objectContaining({ accion: 'CAMBIO_EMAIL', detalles: { anterior: 'tecnico@test.com', nuevo: 'usuario@mail.com' } }),
+            expect.objectContaining({ accion: 'REVOCACION_ENLACES', detalles: { motivos: ['CAMBIO_EMAIL'], enlaces: 1 } }),
             expect.objectContaining({ accion: 'REVOCACION_SESIONES', detalles: { motivos: ['CAMBIO_EMAIL'], sesiones: 2 } }),
         ]);
         expect(revocadas()).toEqual([{ userId: 7, revokedAt: null }]);
-    });
-
-    test('hashea la password exacta, sin trim, y audita el cambio sin ningún dato de ella', async () => {
-        await updateUser(7, { password: '  clave segura  ' }, ADMIN);
-        // Comparación booleana para no volcar la password en el mensaje de fallo.
-        expect((hashPassword as jest.Mock).mock.calls[0][0] === '  clave segura  ').toBe(true);
-        expect(updateData().password).toBe('hashed_password');
-        expect(eventos()).toEqual([
-            { actorId: 1, targetUserId: 7, accion: 'CAMBIO_PASSWORD' },
-            { actorId: 1, targetUserId: 7, accion: 'REVOCACION_SESIONES', detalles: { motivos: ['CAMBIO_PASSWORD'], sesiones: 2 } },
-        ]);
-    });
-
-    test('una cuenta nunca activada no recibe contraseña por esta vía → 409', async () => {
-        objetivo = { ...OBJETIVO, estado: 'PENDIENTE_ACTIVACION', activadoAt: null };
-        await expect(updateUser(7, { password: 'password123' }, ADMIN)).rejects.toMatchObject({ statusCode: 409 });
-        expect(prisma.user.update).not.toHaveBeenCalled();
+        expect(enlacesRevocados()).toEqual([7]);
     });
 
     test('TECNICO → INMOBILIARIA registra rol e inmobiliaria por separado', async () => {
@@ -153,6 +132,7 @@ describe('updateUser', () => {
         expect(eventos().map((e) => [e.accion, e.detalles])).toEqual([
             ['CAMBIO_ROL', { anterior: 'TECNICO', nuevo: 'INMOBILIARIA' }],
             ['CAMBIO_INMOBILIARIA', { anterior: null, nuevo: 4 }],
+            ['REVOCACION_ENLACES', { motivos: ['CAMBIO_ROL', 'CAMBIO_INMOBILIARIA'], enlaces: 1 }],
             ['REVOCACION_SESIONES', { motivos: ['CAMBIO_ROL', 'CAMBIO_INMOBILIARIA'], sesiones: 2 }],
         ]);
     });
@@ -165,18 +145,21 @@ test('desactivar una cuenta inactiva o reactivar una activa → 409 sin evento',
     expect(eventos()).toEqual([]);
 });
 
-test('desactivar cierra las sesiones; sin sesiones abiertas no registra la revocación; reactivar no las toca', async () => {
+test('desactivar cierra sesiones y enlaces; si no había, no registra la revocación; reactivar no los toca', async () => {
     await desactivarUsuario(7, ADMIN);
-    expect(eventos().map((e) => e.accion)).toEqual(['DESACTIVACION', 'REVOCACION_SESIONES']);
+    expect(eventos().map((e) => e.accion)).toEqual(['DESACTIVACION', 'REVOCACION_ENLACES', 'REVOCACION_SESIONES']);
 
     prisma.auditoriaUsuario.create.mockClear();
     prisma.sesion.updateMany.mockClear().mockResolvedValue({ count: 0 });
+    prisma.enlaceAcceso.updateMany.mockClear().mockResolvedValue({ count: 0 });
     await desactivarUsuario(7, ADMIN);
     expect(eventos().map((e) => e.accion)).toEqual(['DESACTIVACION']);
     expect(revocadas()).toEqual([{ userId: 7, revokedAt: null }]);
 
     prisma.sesion.updateMany.mockClear();
+    prisma.enlaceAcceso.updateMany.mockClear();
     objetivo = { ...OBJETIVO, estado: 'INACTIVO' };
     await reactivarUsuario(7, ADMIN);
     expect(revocadas()).toEqual([]);
+    expect(enlacesRevocados()).toEqual([]);
 });
