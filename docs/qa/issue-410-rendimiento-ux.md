@@ -109,16 +109,16 @@ El PR #449 se integró a `main` en `ecbddd7d2228f8c31685b38a4d3346cc3bec48f8`. L
 
 - Las pruebas del mapa usan `startSession` y `endSession` de `session.js`. La prueba de imagen sigue verificando la renovación de la firma.
 - El selector y el panel reutilizan la identidad efectiva del transporte de D4.2 hasta terminar de leer y normalizar la respuesta. Las pruebas mantienen la misma cuenta, rol e inmobiliaria y simulan un cambio de sesión con el JSON del lote o de las personas todavía pendiente. La información anterior se descarta, y el mismo panel y buscador aceptan datos de la sesión vigente.
-- Una respuesta 401 tardía queda descartada por el transporte. El buscador no muestra un error de búsqueda por esa cancelación. La cobertura de `AuthProvider` y del transporte verifica también el 401 vigente, la conservación de la sesión ante 403 y el cierre de sesión. Las suites de sesiones del backend cubren expiración y revocación.
+- Una respuesta 401 tardía queda descartada por el transporte. También se descarta un 403 anterior si el cuerpo llega después del reingreso. El buscador omite los avisos de esas solicitudes canceladas. La cobertura de `AuthProvider` y del transporte verifica también el 401 vigente, la conservación de la sesión ante 403 y el cierre de sesión. Las suites de sesiones del backend cubren expiración y revocación.
 - La referencia de #410 es **AI-073**. AI-071 y AI-072 corresponden a D4.2.
-- La corrida inicial tras incorporar D4.2 falló al resolver `auth/token` en la prueba del mapa. Una vez actualizado el fixture, las tres pruebas nuevas fallaron antes de extender el descarte hasta el cuerpo de la respuesta. La primera corrida de typecheck local usó un cliente Prisma generado antes de D4.2. Pasó después de regenerar el cliente.
+- La corrida inicial tras incorporar D4.2 falló al resolver `auth/token` en la prueba del mapa. Una vez actualizado el fixture, tres regresiones fallaron antes de extender el descarte hasta el cuerpo de la respuesta. Una prueba adicional detectó y cubrió el caso de un 403 con cuerpo tardío. La primera corrida de typecheck local usó un cliente Prisma generado antes de D4.2. Pasó después de regenerar el cliente.
 
 Se repitió la medición sobre `ecbddd7` sin #410 y sobre la rama adaptada. El mismo arnés pasó 12/12 en cada versión y reprodujo los conteos de la sección anterior. Para personas cuenta únicamente `GET /personas`. La señal de actividad `HEAD /personas?limit=1` es parte de D4.2 y se verifica en la suite de actividad por separado. El arnés simula el contexto de autenticación y cuenta tráfico de los componentes evaluados.
 
 | Validación sobre D4.2 | Resultado |
 | --- | --- |
-| Vitest general | 427/427 en 45 archivos. |
-| Vitest dirigido | 111/111 en 7 archivos, con sesión efectiva, mapa, buscador, documentos, transporte, actividad y medición. |
+| Vitest general | 428/428 en 45 archivos. |
+| Vitest dirigido | 112/112 en 7 archivos, con sesión efectiva, mapa, buscador, documentos, transporte, actividad y medición. |
 | ESLint y guardas | 0 errores nuevos de ESLint. Pruebas del baseline 12/12 y guardas de preparación 9/9. |
 | Builds estándar y Hosting | Aprobados. Hosting rechazó el flag de desarrollo y el bundle pasó la comprobación de mismo origen. |
 | Prisma, typecheck y build del backend | Aprobados con el cliente regenerado de D4.2. |

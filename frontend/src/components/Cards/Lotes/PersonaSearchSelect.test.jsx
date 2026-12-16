@@ -87,9 +87,9 @@ describe("buscador remoto de personas", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it("descarta un resultado cuyo cuerpo llega después de reingresar con la misma cuenta", async () => {
+  it.each([200, 403])("descarta un %s cuyo cuerpo llega después de reingresar con la misma cuenta", async (status) => {
     const body = pending();
-    const old = new Response();
+    const old = new Response(null, { status });
     const readBody = vi.spyOn(old, "json").mockReturnValue(body.promise);
     fetch.mockResolvedValueOnce(old).mockResolvedValueOnce(response([clara]));
 
@@ -100,7 +100,9 @@ describe("buscador remoto de personas", () => {
 
     endSession();
     startSession();
-    await act(async () => { body.resolve({ personas: [{ ...bea, idPersona: bea.id }] }); });
+    await act(async () => {
+      body.resolve(status === 200 ? { personas: [{ ...bea, idPersona: bea.id }] } : { message: "Acceso denegado" });
+    });
     expect(screen.queryByRole("button", { name: /Bea/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 

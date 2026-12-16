@@ -21,9 +21,11 @@ function assertCurrentSession(session) {
  */
 export async function withCurrentSession(request) {
   const session = getSession();
-  const result = await request();
-  assertCurrentSession(session);
-  return result;
+  try {
+    return await request();
+  } finally {
+    assertCurrentSession(session);
+  }
 }
 
 /**
