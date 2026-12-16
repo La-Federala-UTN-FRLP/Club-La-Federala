@@ -44,3 +44,14 @@ variable "psa_cidr" {
     error_message = "El rango de Private Service Access de producción es 10.60.0.0/16."
   }
 }
+
+variable "alert_email" {
+  description = "Email que recibe las alertas de Cloud Monitoring. Vacío: no se crea el canal y las políticas solo abren incidentes en la consola."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.alert_email == "" || can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.alert_email))
+    error_message = "alert_email debe ser una dirección de email o quedar vacío."
+  }
+}

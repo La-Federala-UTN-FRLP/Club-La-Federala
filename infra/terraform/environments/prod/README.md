@@ -45,6 +45,7 @@ Los dos stacks tienen estados y bloqueos separados en el mismo bucket. Los prefi
 | `wif.tf` | Pool, provider y vínculo | `github-actions`, `federala-production` | 3 |
 | `run.tf` | `serviceAccountUser` del deployer y `serviceAccountTokenCreator` del agente de Scheduler | Cuentas web, migrate, expirations y scheduler | 4, en el próximo `apply` |
 | `apis.tf` | `cloudscheduler.googleapis.com` | Scheduler | 1, en el próximo `apply` |
+| `monitoring.tf` | Canal email, dashboard, políticas de alerta y uptime check | `Federala Prod - *`, `La Federala - Producción` | Ver [Cloud Monitoring](#cloud-monitoring-t11) |
 | `run.tf` | Job de migraciones y su `run.developer` | `federala-prod-migrate` | 0 hasta el digest `migrate` |
 | `run.tf` | API, Job de vencimientos, Scheduler pausado e IAM de esos recursos | `federala-prod-api`, `federala-prod-expirations`, `federala-prod-expirations-daily` | 0 hasta el digest `api` y el origen |
 
@@ -66,6 +67,7 @@ El estado actual tiene **39 recursos**. El próximo `apply`, con los digests vac
 | `sts.googleapis.com` | T7 | Intercambio del token OIDC de GitHub en WIF. |
 | `run.googleapis.com` | Inicialización de PostgreSQL | Job temporal de bootstrap y, en T8, la API y los Jobs. |
 | `cloudscheduler.googleapis.com` | T8-T9 | Scheduler del Job de vencimientos. |
+| `monitoring.googleapis.com` | T11 | Canal, dashboard, alertas y uptime check. |
 
 Todas con `disable_on_destroy = false`: quitarlas del código no las deshabilita. Si una API ya estaba habilitada, el `apply` la verifica y la incorpora al estado sin `import`. La Service Usage API es un requisito previo que este stack no administra.
 
@@ -310,6 +312,103 @@ Firebase exige el plan Blaze, que hoy está cubierto por la prueba gratuita de G
 
 - La API productiva debe existir antes de `hosting`: su URL se compila en el bundle.
 - El environment `production` de GitHub.
+
+## Cloud Monitoring (T11)
+
+`monitoring.tf` define el canal email, un dashboard y las alertas, usando solo métricas de sistema de Google Cloud y el log de plataforma de Cloud Scheduler. No hay métricas personalizadas, métricas basadas en logs, sinks ni exportaciones. Habilita `monitoring.googleapis.com` en `local.services`.
+
+### Recursos y dependencias
+
+| Recurso | Se crea | Notas |
+|---|---|---|
+| Canal email `Federala Prod - Alertas por email` | Si `alert_email` no está vacío | La dirección va en `terraform.tfvars` (ignorado por Git). Sin canal, las políticas solo abren incidentes en la consola |
+| Dashboard `La Federala - Producción` | Siempre | Se muestra vacío mientras los recursos no existan |
+| 4 políticas de Cloud SQL | Siempre | La instancia ya existe |
+| 3 políticas de la API, la del Job de vencimientos y la del Scheduler | Con `local.create_api` (`run.tf`) | Sin API, Job ni Scheduler, no se crean: no hay alertas sobre recursos inexistentes |
+| Uptime check de la API y su política | Con `local.create_api` y `local.api_health_path` no vacío | Preparado, no activo |
+
+El primer `apply` agrega la API de Monitoring, el canal (si hay email), el dashboard y las 4 políticas de Cloud SQL. Las demás aparecen en el `apply` que crea la API.
+
+### Ausencia de datos
+
+Ninguna política define `evaluation_missing_data`. La falta de datos (sin tráfico, sin ejecuciones o un recurso todavía inexistente) no abre incidentes. No se garantiza que un incidente ya abierto se cierre en cuanto dejan de llegar datos: Monitoring puede mantenerlo abierto hasta recibir valores que no cumplan la condición o hasta su cierre automático (24 h en la política del Scheduler; el valor por defecto de Monitoring en las demás). Si la métrica desaparece, por ejemplo porque la API deja de recibir tráfico, el incidente se revisa y se cierra a mano.
+
+### Umbrales iniciales
+
+| Política | Métrica | Agregación | Condición | Severidad |
+|---|---|---|---|---|
+| Cloud SQL - CPU | `cloudsql.googleapis.com/database/cpu/utilization` (gauge, fracción 0-1) | Media por minuto | > 0,8 durante 10 min | WARNING |
+| Cloud SQL - Conexiones | `cloudsql.googleapis.com/database/postgresql/num_backends` (gauge, por base) | Media por minuto, suma de todas las bases | Valor alineado > 34,5 durante 5 min | WARNING |
+| Cloud SQL - Disco | `cloudsql.googleapis.com/database/disk/utilization` (gauge, fracción) | Media por minuto | > 0,8 durante 10 min | WARNING |
+| Cloud SQL - Disco cerca del límite | `cloudsql.googleapis.com/database/disk/bytes_used` (gauge, bytes) | Media por minuto | > 80 % de `disk_autoresize_limit` (32 GiB) durante 10 min | ERROR |
+| Cloud Run - HTTP 5xx | `run.googleapis.com/request_count` (delta, `response_code_class = 5xx`) | Suma en ventana de 5 min | > 5 | ERROR |
+| Cloud Run - Latencia p95 | `run.googleapis.com/request_latencies` (delta, distribución, ms) | Percentil 95 en ventanas de 5 min | > 2000 ms durante 10 min | WARNING |
+| Cloud Run - Memoria | `run.googleapis.com/container/memory/utilizations` (delta, distribución, fracción) | p99 por revisión, máximo entre revisiones | > 0,85 durante 5 min | WARNING |
+| Job de vencimientos fallido | `run.googleapis.com/job/completed_execution_count` (delta, `result = failed`) | Suma en ventana de 5 min | > 0 | ERROR |
+| Scheduler - Intento fallido | Log `AttemptFinished` con `severity >= ERROR` del job `federala-prod-expirations-daily` | Coincidencia de log; máximo 1 notificación cada 5 min; cierre automático a las 24 h | Cada intento fallido | ERROR |
+| API - Uptime check (desactivada) | `monitoring.googleapis.com/uptime_check/check_passed` | Fallos por región en 20 min | Falla en 2 o más de 3 regiones | CRITICAL |
+
+Decisiones:
+
+- **Conexiones.** El umbral no se compara con cada muestra, sino con la media por minuto (`ALIGN_MEAN`, 60 s) de cada base, sumada entre bases. Con muestras enteras de un minuto, `> 34,5` equivale en la práctica a `≥ 35`; si llegara más de una muestra por período, la media podría quedar por debajo de un pico real. `num_backends` informa una serie por base: la suma incluye `postgres` y `cloudsqladmin`, que también ocupan `max_connections` (50).
+- **Disco.** `disk/utilization` se mide contra el tamaño aprovisionado en ese momento. Con crecimiento automático, el disco puede ampliarse y la utilización bajar, sin que eso avise del techo de 40 GB. Por eso se agrega una segunda política sobre los bytes usados frente a `disk_autoresize_limit`, que se toma de `database.tf`.
+- **Latencia.** El p95 se calcula sobre ventanas de 5 minutos para que pocas solicitudes no produzcan picos aislados. Con mínimo 0 instancias, los arranques en frío entran en la medición. Si generan alertas sin falla real, subir el umbral o la ventana.
+- **Job.** Solo se alerta el Job de vencimientos. El de migraciones lo ejecuta `production-cd.yml`, que ya falla de forma visible. Ambos aparecen en el dashboard.
+- **Scheduler.** Mismo filtro de log que staging. El Scheduler está pausado, así que no hay intentos ni alertas hasta activarlo.
+
+### Dashboard
+
+Tres filas de tres gráficos por componente:
+
+- **Cloud Run:** solicitudes por clase, 5xx por código, latencia p50/p95/p99, CPU, memoria e instancias.
+- **Cloud SQL:** CPU, memoria, conexiones por base, bytes usados frente a capacidad, utilización del disco y operaciones de lectura/escritura.
+- **Jobs (vencimientos y migraciones):** ejecuciones por resultado, fallidas y en curso.
+
+El gráfico "Jobs - Ejecuciones en curso" (`job/running_executions`) muestra cuántas ejecuciones están activas por Job. No es una métrica de duración: la duración de cada ejecución se consulta en su detalle en Cloud Run.
+
+### Nombres de métricas
+
+| Estado | Métricas |
+|---|---|
+| Usadas también en las políticas o el dashboard de staging | `request_count`, `request_latencies`, `container/instance_count`, `job/completed_execution_count`, `database/cpu/utilization`, `database/disk/utilization`, log `AttemptFinished` |
+| Sin uso previo en este repositorio | `container/cpu/utilizations`, `container/memory/utilizations`, `job/running_executions`, `database/memory/utilization`, `database/disk/bytes_used`, `database/disk/quota`, `database/disk/read_ops_count`, `database/disk/write_ops_count`, `database/postgresql/num_backends`, `uptime_check/check_passed` |
+
+Una revisión externa verificó todos los identificadores, de ambos grupos, contra el catálogo oficial de métricas de Google Cloud. No se verificó su funcionamiento en GCP: tipos de series, etiquetas y agregaciones sin aplicar ni consultar. Después del `apply`, confirmar en Metrics Explorer que todas devuelven series para `federala-prod-db` y, cuando exista, para la API. Un filtro o una agregación incorrectos no hacen fallar el `apply`: dejan un gráfico vacío o una política que nunca se dispara.
+
+### Activar el uptime check
+
+Queda **desactivado** (`local.api_health_path = ""`). Antes de activarlo hay que revisar la ventana de evaluación de su política: alineación de 1200 s con `ALIGN_NEXT_OLDER` y duración de 60 s, frente al período de 300 s del chequeo. Esa ventana define cuánto tarda en abrirse y cerrarse un incidente.
+
+1. Desplegar la API y confirmar la ruta de health: `curl -i https://<status.url>/health` debe responder `200` sin autenticación. En staging, `/health` es liveness sin dependencias.
+2. Escribir la ruta en `local.api_health_path` (`monitoring.tf`), hacer `plan` (2 recursos a crear) y `apply`.
+
+El chequeo usa 3 regiones (São Paulo, Virginia y Bélgica, el mínimo), cada 5 minutos, con timeout de 10 s: unas 26 000 ejecuciones al mes.
+
+### Configuradas frente a probadas
+
+Todas las políticas están **configuradas y sin probar**. No se aplicaron ni se dispararon. En staging solo se probó la entrega del canal, no el disparo de cada política.
+
+| Prueba | Procedimiento | Estado |
+|---|---|---|
+| Canal email | Después del `apply`, crear una política temporal "TEMP" en la consola: CPU de `federala-prod-db` > 0 durante 0 s, con el canal de producción. Esperar el correo, cerrar el incidente y borrar la política | Pendiente |
+| Job fallido | Job temporal e independiente que termine con exit 1, según la [prueba aislada de staging](../../../../docs/cloud/g5/observabilidad-finops.md#prueba-aislada-de-job), con una copia temporal de la política apuntando a ese Job. No ejecutar el Job real | Pendiente |
+| HTTP 5xx | Política temporal equivalente con `response_code_class = 4xx`: enviar 6 o más solicitudes sin token a una ruta protegida. No forzar 5xx | Pendiente |
+| Scheduler | Al activar el Scheduler, revisar el primer `AttemptFinished`. No se provoca un fallo en producción | Pendiente |
+| Cloud SQL, latencia, memoria, uptime | Sin prueba de disparo: se comprueba que la métrica tenga series y que el umbral esté sobre la línea base | Pendiente |
+
+Cada prueba se registra con la fecha y el ID del incidente. Las políticas temporales se borran al terminar.
+
+### Costos potenciales
+
+| Elemento | Facturación |
+|---|---|
+| Métricas de sistema (Cloud Run, Cloud SQL, uptime) | Sin cargo |
+| Dashboard y canal email | Sin cargo |
+| Políticas de alerta | Hoy sin cargo. Google anunció que empezará a cobrar no antes del 1 de septiembre de 2027: USD 0,35 por mes por referencia a métrica, más USD 0,50 por millón de puntos devueltos. Son 9 referencias, unos USD 3 por mes desde esa fecha. Las condiciones de log no devuelven puntos |
+| Uptime check (cuando se active) | 1 millón de ejecuciones gratis por proyecto; unas 26 000 al mes. Costo indirecto: cada chequeo es una solicitud a Cloud Run (puede despertar una instancia) y una entrada en el log de solicitudes |
+| Logs | Se usan los que ya se ingieren (Scheduler y Cloud Run). No se agregan sinks ni retención extra |
+
+El presupuesto de USD 55 ya existe fuera de este stack. No se duplica en Terraform.
 
 ## Dependencias entre recursos
 

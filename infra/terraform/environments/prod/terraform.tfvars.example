@@ -6,3 +6,6 @@ region     = "southamerica-east1"
 
 subnet_cidr = "10.50.0.0/24"
 psa_cidr    = "10.60.0.0/16"
+
+Destinatario de las alertas de Cloud Monitoring (monitoring.tf).
+alert_email = "cclf.infraestructura@gmail.com"
