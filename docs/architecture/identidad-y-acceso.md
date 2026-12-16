@@ -347,14 +347,14 @@ Son independientes de los del login: agotarlos no impide entrar a nadie. Las dos
 
 | Límite | Máximo |
 |---|---|
-| General | 60 rechazos por minuto en todo el proceso |
+| General | 600 rechazos por minuto en todo el proceso, solo de enlaces que consultaron la base |
 | Por origen | 50 rechazos cada 15 minutos, solo con un origen confiable |
 | Capacidad | El tope de operaciones Argon2id, que sí se comparte con el login |
 
-No protegen la credencial, que no se puede adivinar: acotan las consultas que provoca quien manda enlaces inventados. Limitaciones:
+No protegen la credencial, que no se puede adivinar: acotan las consultas que provoca quien manda enlaces inventados. Cada consulta es una búsqueda por índice único, así que el límite general es alto: agotarlo exige un ataque sostenido, no unos pocos pedidos por segundo. Una contraseña que no cumple la política o un token sin forma de credencial no consultan la base y no cuentan para el general, así que un titular que se equivoca no gasta el cupo de todos. Limitaciones:
 
 - viven en la memoria del proceso, como [los del login](#límites-del-login), y en Cloud Run el límite por origen tampoco actúa;
-- un ataque sostenido puede agotar el límite general y demorar las activaciones y recuperaciones mientras dure. El enlace no se pierde, pero el de recuperación vence a los 30 minutos.
+- un ataque sostenido que supere el límite general puede demorar las activaciones y recuperaciones mientras dure, y el enlace de recuperación vence a los 30 minutos. Se resuelve del todo cuando el límite por cliente funcione en Cloud Run ([#407](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/issues/407)).
 
 ### Auditoría de los enlaces
 

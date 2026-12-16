@@ -8,7 +8,8 @@ import { loginLimits } from '../utils/loginLimits';
 import { clearSessionCookie, readSessionCookie, setSessionCookie } from '../utils/sessionCookie';
 import { requestLogFields } from '../utils/structuredLog';
 import { SESION_INVALIDA, sendAuthError } from '../middlewares/auth.middleware';
-import { sendEnlaceRateLimited } from '../middlewares/enlaceRateLimit.middleware';
+import { marcarEnlaceConsultado, sendEnlaceRateLimited } from '../middlewares/enlaceRateLimit.middleware';
+import { esCredencial } from '../utils/credencial';
 import { sendLoginRateLimited } from '../middlewares/loginRateLimit.middleware';
 
 export const login: RequestHandler = async (req, res, next) => {
@@ -37,6 +38,8 @@ export const login: RequestHandler = async (req, res, next) => {
 // si existió, venció, se usó o se revocó.
 const usarEnlace = (tipo: TipoEnlaceAcceso, message: string): RequestHandler => async (req, res, next) => {
   const { token, password } = req.body as UsarEnlaceRequest; // validado por usarEnlaceSchema
+  // Solo un token con forma de credencial llega a la base; su rechazo cuenta para el límite general.
+  if (esCredencial(token)) marcarEnlaceConsultado(res);
   try {
     if (!(await consumirEnlace(tipo, token, password))) {
       return void res.status(400).json({

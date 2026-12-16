@@ -115,6 +115,8 @@ describe('límite de intentos', () => {
     const { K_SERVICE, RENDER } = process.env;
     const restaurar = (k: string, v?: string) => { if (v === undefined) delete process.env[k]; else process.env[k] = v; };
     afterEach(() => { restaurar('K_SERVICE', K_SERVICE); restaurar('RENDER', RENDER); });
+    // Agotar el general son cientos de pedidos HTTP.
+    const AGOTAR_TIMEOUT_MS = 60_000;
     const agotar = async (n: number, headers = {}) => {
         for (let i = 0; i < n; i++) expect((await usar(i % 2 ? 'activar' : 'recuperar', undefined, headers)).status).toBe(400);
     };
@@ -137,7 +139,7 @@ describe('límite de intentos', () => {
         m.login.mockResolvedValue({ user: { id: 1 }, credencial: 'c' });
         const login = await request(m.app).post('/api/auth/login').set(CSRF).send({ email: 'a@mail.com', password: CLAVE });
         expect(login.status).toBe(200);
-    });
+    }, AGOTAR_TIMEOUT_MS);
 
     test('por origen, si es confiable: agotarlo no afecta a otro cliente', async () => {
         delete process.env.K_SERVICE;
@@ -159,7 +161,22 @@ describe('límite de intentos', () => {
         for (let i = 0; i < ENLACE_RECHAZOS_GENERAL; i++) await usar('activar');
         m.consumirEnlace.mockResolvedValue(false);
         expect((await usar('activar')).status).toBe(400);
-    });
+    }, AGOTAR_TIMEOUT_MS);
+
+    test('general: una contraseña fuera de la política o un token sin forma de credencial no consumen el cupo de todos', async () => {
+        process.env.K_SERVICE = 'federala-api';
+        m.consumirEnlace.mockResolvedValue(false);
+        for (let i = 0; i < ENLACE_RECHAZOS_GENERAL; i++) {
+            const res = i % 2
+                ? await usar('recuperar', { token: TOKEN, password: '12345' })
+                : await usar('recuperar', { token: 'x', password: CLAVE });
+            expect([res.status, res.body.code]).toEqual([400, i % 2 ? 'VALIDATION_ERROR' : 'ENLACE_INVALIDO']);
+        }
+        m.consumirEnlace.mockClear().mockResolvedValue(true);
+        expect((await usar('recuperar')).status).toBe(200);
+        expect(m.consumirEnlace).toHaveBeenCalledTimes(1);
+        expect(logs()).not.toContain('"motivo\\":\\"general');
+    }, AGOTAR_TIMEOUT_MS);
 });
 
 describe('administración de enlaces', () => {

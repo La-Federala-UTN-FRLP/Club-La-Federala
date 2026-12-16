@@ -9,21 +9,31 @@ import { hasTrustedLoginOrigin, loginClientKey } from './loginRateLimit.middlewa
 //
 //  · Por origen: 50 rechazos cada 15 minutos, solo si el origen es confiable (mismo criterio que el login;
 //    hoy no actúa en Cloud Run).
-//  · General: 60 rechazos por minuto para todo el proceso, con un contador único.
+//  · General: 600 rechazos por minuto para todo el proceso, con un contador único. Solo cuenta los enlaces
+//    rechazados que consultaron la base (con forma de credencial): una contraseña que no cumple la política
+//    o un token con otra forma no la consultan, así que no gastan el cupo de todos.
 //
 // No protegen la credencial, que tiene 256 bits y no se adivina: acotan las consultas que puede provocar
-// quien manda enlaces inventados. Argon2id no corre para esos enlaces y tiene su propio tope de capacidad.
+// quien manda enlaces inventados. Cada una es una búsqueda por índice único, barata: el tope general es alto
+// para que agotarlo exija un ataque sostenido, no unos pocos pedidos por segundo. Argon2id no corre para esos
+// enlaces y tiene su propio tope de capacidad.
 //
-// Solo cuentan los 400 (enlace o contraseña rechazados). Memoria acotada: un contador general y uno por
-// origen con ventana abierta.
+// Solo cuentan los 400. Memoria acotada: un contador general y uno por origen con ventana abierta.
 //
-// Limitaciones: viven en memoria, por proceso, como los del login. Y quien agote el general demora hasta un
-// minuto a quien esté activando o recuperando su cuenta en ese momento; el enlace no se pierde.
+// Limitaciones: viven en memoria, por proceso, como los del login. Y un ataque sostenido que agote el
+// general demora a quien esté activando o recuperando su cuenta mientras dure: hasta que el límite por
+// origen actúe en Cloud Run (#407), un contador compartido no distingue al atacante.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const MINUTO = 60 * 1000;
 export const ENLACE_RECHAZOS_POR_ORIGEN = 50;
-export const ENLACE_RECHAZOS_GENERAL = 60;
+export const ENLACE_RECHAZOS_GENERAL = 600;
+
+/** La pone el controller antes de usar un token con forma de credencial: el rechazo consultó la base. */
+export function marcarEnlaceConsultado(res: Response): void {
+    res.locals.enlaceConsultado = true;
+}
+const consultoLaBase = (res: Response) => res.locals.enlaceConsultado === true;
 
 /** 429 de las rutas de enlaces. El motivo queda solo en el log, sin IP ni credencial. */
 export function sendEnlaceRateLimited(req: Request, res: Response, motivo: 'origen' | 'general' | 'capacidad', retryAfterSeconds?: number): void {
@@ -57,6 +67,7 @@ const general = rateLimit({
     ...comunes,
     windowMs: MINUTO,
     limit: ENLACE_RECHAZOS_GENERAL,
+    requestWasSuccessful: (_req, res) => !(res.statusCode === 400 && consultoLaBase(res)),
     keyGenerator: () => CLAVE_GENERAL,
     handler: (req, res) => sendEnlaceRateLimited(req, res, 'general'),
 });
