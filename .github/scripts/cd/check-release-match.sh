@@ -9,10 +9,12 @@ require_env REGION AR_REPO MIGRATE_JOB API_IMAGE
 [[ "$API_IMAGE" == "$AR_REPO/api@"* ]] && is_digest_ref "$API_IMAGE" || fail "API_IMAGE debe ser api por digest del registro"
 
 # Commit de una imagen por digest, según sus tags en Artifact Registry. Exige uno solo.
+# Cada elemento de `docker tags list --format=json` trae `tag` (…/tags/<tag>) y `version`
+# (…/versions/sha256:…), igual que lo lee preflight.sh.
 commit_of() {
   local image=$1 package=${1%@*} digest=${1#*@} commits
   commits=$(gcloud artifacts docker tags list "$package" --format=json \
-    | jq -r --arg d "$digest" '.[] | select(.version | endswith("/" + $d)) | .name | split("/tags/")[1]' \
+    | jq -r --arg d "$digest" '.[] | select(.version | endswith("/" + $d)) | .tag | split("/") | last' \
     | sed -nE 's/^([0-9a-f]{40})(-[0-9]+)?$/\1/p' | sort -u)
   [ -n "$commits" ] && [ "$(wc -l <<<"$commits")" = 1 ] || fail "${image##*/} no tiene un único tag de commit de publish"
   printf '%s' "$commits"

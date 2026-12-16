@@ -226,6 +226,55 @@ check "expirations: misma imagen, resto igual" 0 env API_IMAGE="$API_REF" bash "
 reset_state; export FAKE_UPDATE_SA=otra@p.iam
 check "expirations: cambio de identidad detectado" '!0:cambió algo más que la imagen' env API_IMAGE="$API_REF" bash "$CD/update-expirations.sh"
 
+# ---------- check-release-match (producción, solo lectura) ----------
+# FAKE_TAGS_JSON imita el formato real de `gcloud artifacts docker tags list --format=json`: cada elemento
+# trae `tag` y `version`, sin `name`. Digests distintos para api y migrate: el fake devuelve la misma lista
+# para los dos paquetes y el script los separa por digest.
+REL_SHA=$(printf 'b%.0s' {1..40}); OTRO_SHA=$(printf 'c%.0s' {1..40})
+REL_API="$AR_REPO/api@sha256:$(printf '%064d' 1)"; REL_MIG="$AR_REPO/migrate@sha256:$(printf '%064d' 2)"
+tag_json() { # <imagen por digest> <tag>
+  printf '{"tag":"%s/tags/%s","version":"%s/versions/%s"}' "${1%@*}" "$2" "${1%@*}" "${1#*@}"
+}
+rel_exec() { # <imagen> <succeededCount> <failedCount> <completionTime en JSON, o null si sigue en curso>
+  jq -n --arg i "$1" --argjson ok "$2" --argjson ko "$3" --argjson ct "$4" \
+    '[{metadata:{name:"exec-7"},spec:{template:{spec:{containers:[{image:$i}]}}},status:({succeededCount:$ok,failedCount:$ko} + (if $ct == null then {} else {completionTime:$ct} end))}]' \
+    > "$FAKE_STATE/executions.json"
+}
+rel_state() { # [tag de api] [tag de migrate]; por defecto, los dos del commit REL_SHA
+  reset_state
+  jq --arg i "$REL_MIG" '.spec.template.spec.template.spec.containers[0].image = $i' "$FAKE_STATE/job-mj.json" > "$FAKE_STATE/t" && mv "$FAKE_STATE/t" "$FAKE_STATE/job-mj.json"
+  export FAKE_TAGS_JSON="[$(tag_json "$REL_API" "${1:-$REL_SHA}"),$(tag_json "$REL_MIG" "${2:-$REL_SHA}")]"
+  rel_exec "$REL_MIG" 1 0 '"2026-12-01T00:00:00Z"'
+}
+rel() { env API_IMAGE="${1:-$REL_API}" bash "$CD/check-release-match.sh"; }
+
+rel_state
+check "release: api y migrate del mismo commit, migraciones aplicadas" 0 rel
+assert "release: resumen con el commit y la ejecución" grep -q "$REL_SHA.*exec-7" "$GITHUB_STEP_SUMMARY"
+assert "release: no actualiza el Job" not_called "jobs update"
+assert "release: no ejecuta el Job" not_called "jobs execute "
+rel_state "$REL_SHA-42" "$REL_SHA-41"
+check "release: tags <sha>-<run_id> de republicaciones" 0 rel
+rel_state "$OTRO_SHA"
+check "release: api y migrate de commits distintos" '!0:ejecutar migrate con la imagen migrate de' rel
+rel_state latest
+check "release: api sin tag de commit" '!0:no tiene un único tag de commit de publish' rel
+rel_state; export FAKE_TAGS_JSON="[$(tag_json "$REL_API" "$REL_SHA"),$(tag_json "$REL_API" "$OTRO_SHA"),$(tag_json "$REL_MIG" "$REL_SHA")]"
+check "release: api con tags de dos commits" '!0:no tiene un único tag de commit de publish' rel
+rel_state; jq --arg i "$AR_REPO/migrate:latest" '.spec.template.spec.template.spec.containers[0].image = $i' "$FAKE_STATE/job-mj.json" > "$FAKE_STATE/t" && mv "$FAKE_STATE/t" "$FAKE_STATE/job-mj.json"
+check "release: Job migrate sin imagen por digest" '!0:no usa una imagen migrate del registro por digest' rel
+rel_state; echo '[]' > "$FAKE_STATE/executions.json"
+check "release: Job migrate sin ejecuciones" '!0:no tiene ejecuciones' rel
+rel_state; rel_exec "$AR_REPO/migrate@sha256:$(printf '%064d' 3)" 1 0 '"2026-12-01T00:00:00Z"'
+check "release: última ejecución con otra imagen" '!0:usó otra imagen' rel
+rel_state; rel_exec "$REL_MIG" 0 1 '"2026-12-01T00:00:00Z"'
+check "release: última ejecución fallida" '!0:no terminó con éxito' rel
+rel_state; rel_exec "$REL_MIG" 0 0 null
+check "release: última ejecución todavía en curso" '!0:no terminó con éxito' rel
+rel_state
+check "release: API_IMAGE por tag rechazada" '!0:API_IMAGE debe ser api por digest' rel "$AR_REPO/api:latest"
+check "release: API_IMAGE de migrate rechazada" '!0:API_IMAGE debe ser api por digest' rel "$REL_MIG"
+
 # ---------- publish ----------
 pub_dir() {
   local d="$WORK/img-$RANDOM"; mkdir -p "$d"; echo runtime > "$d/runtime.tar"; echo migrate > "$d/migrate.tar"
