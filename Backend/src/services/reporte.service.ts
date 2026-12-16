@@ -300,8 +300,8 @@ const METRICAS = [
 type Metrica = (typeof METRICAS)[number];
 type NombreTarjeta = Metrica['tarjeta'];
 
-// Select de la consulta del reporte. La moneda es la pactada de la venta (AI-067), con o sin plan: el
-// plan la hereda y una diferencia es una financiación en revisión (M3), no otra moneda de la venta.
+// Select de la consulta del reporte. La moneda es la pactada de la venta (AI-067), con o sin plan. El
+// plan puede estar en otra moneda (AI-071): eso solo afecta a cuotas vencidas, que agrupa por la del plan.
 export const SELECT_VENTAS_REPORTE = {
     id: true,
     numero: true,

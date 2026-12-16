@@ -1004,8 +1004,9 @@ paths:
         La venta no cambia de lote: enviar `loteId` responde 400. Reasignar `inmobiliariaId` a una
         inmobiliaria ELIMINADO responde 409; reenviar la inmobiliaria actual de una venta histórica
         no es una reasignación. Cambiar `monto` cuando la venta tiene un plan de pagos vigente (con o
-        sin pagos, aunque esté saldado) responde 409 sin aplicar ningún cambio del request: el plan
-        se armó sobre ese monto (#399, RN-008). Reenviar el mismo monto o editar otros campos no se
+        sin pagos, aunque esté saldado) en la moneda de la venta responde 409 sin aplicar ningún cambio
+        del request: el plan se armó sobre ese monto (#399, RN-008). Un plan vigente en otra moneda no
+        lo bloquea: no se armó sobre el monto (AI-071). Reenviar el mismo monto o editar otros campos no se
         bloquea. `estadoCobro` admite edición manual (ADMINISTRADOR y GESTOR); es un indicador que el
         próximo pago, recargo o reemplazo de plan vuelve a calcular, no el saldo financiero.
       x-roles: [ADMINISTRADOR, GESTOR]
@@ -1284,11 +1285,13 @@ paths:
         (AI-063, RN-008). En una transacción con la venta bloqueada: actualiza el monto, cierra el plan
         vigente (REEMPLAZADO) y crea la versión siguiente (origen CORRECCION_MONTO) cuyo total es el
         capital nuevo (monto nuevo − seña de la reserva consumida), y registra la corrección
-        (`CorreccionMontoVenta`). La moneda es la del plan vigente. `montoEsperado` y
+        (`CorreccionMontoVenta`). La moneda es la del plan vigente, que tiene que ser la de la venta:
+        con el plan en otra moneda, 409 (no hay tipo de cambio para recalcular monto − seña; el monto
+        se corrige con `PUT /ventas/{id}` y, si hace falta, se reemplaza el plan; AI-071). `montoEsperado` y
         `planVigenteEsperadoId` son los que el operador estaba viendo: si cambiaron, 409 sin escrituras.
         CON_BOLETO, ESCRITURADO, CANCELADA o eliminada → 409. Monto nuevo igual al actual o capital
         no positivo → 400. No modifica la reserva (oferta, seña, cliente). `PUT /ventas/{id}` sigue
-        rechazando el cambio de monto con plan vigente. El estado de cobro se recalcula (sin pagos:
+        rechazando el cambio de monto con un plan vigente en la moneda de la venta. El estado de cobro se recalcula (sin pagos:
         PENDIENTE), también si tenía un valor manual.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ sesion: [] }]
@@ -3921,8 +3924,9 @@ components:
         moneda:
           allOf: [{ $ref: '#/components/schemas/Moneda' }]
           description: >-
-            Moneda pactada de la venta y de `monto` (AI-067), fuente autoritativa: el plan de pagos, sus
-            cuotas, pagos y recargos están en esta moneda. Sin conversiones.
+            Moneda pactada de la venta y de `monto` (AI-067), fuente autoritativa de la venta y de su
+            seña. El plan de pagos tiene moneda propia (AI-071), que puede ser otra: sus cuotas, pagos y
+            recargos están en la moneda del plan. Sin conversiones.
         estado: { $ref: '#/components/schemas/EstadoVenta' }
         estadoPrevio: { allOf: [{ $ref: '#/components/schemas/EstadoVenta' }], nullable: true }
         estadoOperativo: { $ref: '#/components/schemas/EstadoOperativo' }
@@ -3940,9 +3944,9 @@ components:
         planPagos:
           type: array
           description: >-
-            Plan de pagos vigente de la venta (vacío si no tiene plan). Su `moneda` es la de la venta
-            (AI-067); si difiere, la financiación requiere revisión (MONEDA_PLAN_NO_COINCIDE_CON_VENTA).
-            La moneda de `monto` es siempre `moneda` de la venta.
+            Plan de pagos vigente de la venta (vacío si no tiene plan). Su `moneda` es la del plan
+            (AI-071), elegida al crearlo y que puede diferir de la de la venta (por ejemplo, venta en USD
+            con cuotas en ARS). La moneda de `monto` es siempre `moneda` de la venta.
           items:
             type: object
             required: [id, moneda]
@@ -3986,9 +3990,12 @@ components:
       description: >-
         `cantidadCuotas` debe coincidir con `cuotas.length`, sin números repetidos ni vencimientos
         anteriores a `fechaInicio`. CONTADO no admite anticipo; ANTICIPO_CUOTAS lo exige (> 0 y menor al total).
-        Total, anticipo y cuotas admiten hasta 2 decimales (si no, 400; #401). El plan se crea en la moneda
-        de la venta (AI-067): `moneda` es opcional y, si viene distinta (por ejemplo, la venta se rectificó
-        mientras se armaba el cronograma), 409 sin crear el plan.
+        Total, anticipo y cuotas admiten hasta 2 decimales (si no, 400; #401). `moneda` (AI-071) es la
+        moneda propia del plan, elegible: si no viene, la de la venta. Si coincide con la de la venta,
+        `montoTotalPlanificado` debe ser exactamente monto − seña (400); si es otra, no se compara con la
+        venta (no hay tipo de cambio) y solo se validan las reglas propias del plan. Cuotas, pagos y
+        recargos van en la moneda del plan. Si la moneda de la venta cambió mientras se armaba el
+        cronograma, 409 sin crear el plan.
       properties:
         nombre: { type: string, minLength: 1, maxLength: 100 }
         tipoFinanciacion: { $ref: '#/components/schemas/TipoFinanciacion' }
@@ -4195,6 +4202,11 @@ components:
               monto: { type: number }
               fechaPago: { type: string, format: date-time }
               esPagoPrevioReserva: { type: boolean }
+              moneda:
+                allOf: [{ $ref: '#/components/schemas/Moneda' }]
+                description: >-
+                  Solo en la seña (`esPagoPrevioReserva`): la moneda de la venta (AI-071). Los pagos
+                  registrados están en la moneda del plan al que se imputaron.
         planesHistoricos:
           type: array
           items: { type: object }
@@ -4213,7 +4225,11 @@ components:
               type: number
               nullable: true
               description: Pagado + saldo pendiente. null cuando el saldo no se puede determinar (más de un plan vigente).
-            montoTotalPagado: { type: number }
+            montoTotalPagado:
+              type: number
+              description: >-
+                Pagos registrados más la seña. El resumen está en la moneda del plan vigente (o de la
+                venta, sin plan): si el plan está en otra moneda que la venta, la seña no se suma (AI-071).
             saldoPendienteTotal:
               type: number
               nullable: true
@@ -4256,8 +4272,10 @@ components:
                 no es corrección de monto no financia el saldo de la anterior (Σ exigible − Σ pagos de
                 esa versión) (#315, AI-063), o si el capital de las cuotas de alguna versión no suma su
                 importe nominal (monto planificado, menos anticipo en CUOTAS_FIJAS y PERSONALIZADO; los
-                recargos no cuentan) (#401, AI-064), o si algún plan está en una moneda distinta de la de la
-                venta (AI-067). Todas las comparaciones son exactas al centavo. Pago, recargo, reemplazo, corrección de monto y alta sobre
+                recargos no cuentan) (#401, AI-064), o si las versiones del plan no están todas en la
+                misma moneda (AI-071). Con los planes en otra moneda que la venta no se comparan el plan
+                inicial ni las correcciones contra el monto o la seña (no hay tipo de cambio); el saldo
+                entre versiones y las cuotas sí. Todas las comparaciones son exactas al centavo. Pago, recargo, reemplazo, corrección de monto y alta sobre
                 una cadena incompleta responden 409 sin escrituras; la consulta no se restringe. Una
                 venta sin planes no requiere revisión; una versión histórica sin origen ni motivo
                 tampoco, por sí sola.
@@ -4268,11 +4286,11 @@ components:
               enum:
                 - MULTIPLES_PLANES_VIGENTES
                 - CADENA_FINANCIACION_INCOMPLETA
+                - MONEDA_PLANES_DISTINTAS
                 - PLAN_INICIAL_NO_COINCIDE
                 - CORRECCION_MONTO_INCONSISTENTE
                 - REEMPLAZO_NO_CONSERVA_SALDO
                 - CUOTAS_NO_COINCIDEN_CON_PLAN
-                - MONEDA_PLAN_NO_COINCIDE_CON_VENTA
                 - null
             montoPlanInicial:
               type: number
