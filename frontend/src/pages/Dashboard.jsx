@@ -510,6 +510,7 @@ export default function Dashboard() {
         }}
         onCreated={(newReserva) => {
           setOpenReservaCrear(false);
+          fetchAndMergeLote({ id: newReserva?.loteId ?? loteSel?.id });
           setLoteSel(null);
           setLockLoteReserva(false);
         }}
@@ -526,9 +527,7 @@ export default function Dashboard() {
         }}
         onCreated={(newVenta) => {
           setOpenVentaCrear(false);
-          if (loteParaVenta?.id) {
-            mergeUpdatedLote({ ...loteParaVenta, estado: "VENDIDO", status: "VENDIDO" });
-          }
+          fetchAndMergeLote({ id: newVenta?.loteId ?? loteParaVenta?.id });
           setLoteParaVenta(null);
           setLockLoteVenta(false);
         }}
@@ -546,9 +545,7 @@ export default function Dashboard() {
         onCreated={(newPrioridad) => {
           setOpenPrioridadCrear(false);
           // Refrescar el lote después de crear prioridad (el backend cambia el estado a CON_PRIORIDAD)
-          if (loteParaPrioridad?.id) {
-            fetchAndMergeLote(loteParaPrioridad);
-          }
+          fetchAndMergeLote({ id: newPrioridad?.loteId ?? loteParaPrioridad?.id });
           setLoteParaPrioridad(null);
           setLockLotePrioridad(false);
         }}

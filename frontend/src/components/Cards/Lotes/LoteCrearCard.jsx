@@ -1,19 +1,17 @@
-import { useEffect, useMemo, useState, useRef } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Info } from "lucide-react";
 import EditarBase from "../Base/EditarBase.jsx";
 import SuccessAnimation from "../Base/SuccessAnimation.jsx";
 import NiceSelect from "../../Base/NiceSelect.jsx";
 import { createLote } from "../../../lib/api/lotes.js";
 import { getAllFracciones } from "../../../lib/api/fracciones.js";
-import { getAllPersonas } from "../../../lib/api/personas.js";
 import { uploadArchivo } from "../../../lib/api/archivos.js";
 import { useToast } from "../../../app/providers/ToastProvider.jsx";
 import { normNum } from "../../../lib/forms/validate.js";
 import { loteCreateSchema } from "../../../lib/validations/loteCreate.schema.js";
 import LoteImageUploader from "./LoteImageUploader.jsx";
-import { applySearch } from "../../../utils/personaSearch.js";
+import PersonaSearchSelect, { PersonaFormSession } from "./PersonaSearchSelect.jsx";
 import CompradoresMultiSelect from "../Ventas/CompradoresMultiSelect.jsx";
 
 const TIPOS = [
@@ -87,7 +85,11 @@ const buildInitialForm = () => {
   };
 };
 
-export default function LoteCrearCard({
+export default function LoteCrearCard(props) {
+  return <PersonaFormSession form={LoteCrearForm} {...props} />;
+}
+
+function LoteCrearForm({
   open,
   onCancel,
   onCreated,
@@ -97,16 +99,12 @@ export default function LoteCrearCard({
   const [error, setError] = useState(null);
   const [fracciones, setFracciones] = useState([]);
   const [loadingFracciones, setLoadingFracciones] = useState(false);
-  const [personas, setPersonas] = useState([]);
-  const [loadingPersonas, setLoadingPersonas] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
   const [images, setImages] = useState([]);
-  const [busquedaPropietario, setBusquedaPropietario] = useState(null);
+  const [selectorRevision, setSelectorRevision] = useState(0);
   // Copropietarios (#427): personas además del propietario principal (opcional).
   const [copropietarios, setCopropietarios] = useState([]);
   const [errorCopropietarios, setErrorCopropietarios] = useState(null);
-  const inputPropietarioRef = useRef(null);
-  const dropdownPropietarioRef = useRef(null);
 
   // React Hook Form setup
   const {
@@ -134,7 +132,7 @@ export default function LoteCrearCard({
     setCopropietarios((prev) => prev.filter((c) => String(c.id ?? c.idPersona) !== String(formValues.propietarioId)));
   }, [formValues.propietarioId]);
 
-  // Cargar fracciones y personas al abrir
+  // Cargar fracciones al abrir
   useEffect(() => {
     if (!open) return;
     
@@ -155,61 +153,12 @@ export default function LoteCrearCard({
       })();
     }
 
-    // Cargar personas
-    if (personas.length === 0) {
-      setLoadingPersonas(true);
-      (async () => {
-        try {
-          const resp = await getAllPersonas({});
-          // getAllPersonas devuelve { personas: [...], total: ... }
-          const personasData = resp?.personas ?? (Array.isArray(resp) ? resp : []);
-          setPersonas(Array.isArray(personasData) ? personasData : []);
-        } catch (err) {
-          console.error("❌ Error cargando personas:", err);
-          setPersonas([]);
-        } finally {
-          setLoadingPersonas(false);
-        }
-      })();
-    }
-  }, [open, fracciones.length, personas.length]);
+  }, [open, fracciones.length]);
 
   const computedLabelWidth = useMemo(() => {
     const longest = Math.max(...LABELS.map((l) => l.length));
     return Math.min(260, Math.max(160, Math.round(longest * 8.2) + 22));
   }, []);
-
-  // Obtener la persona seleccionada para mostrar en el input
-  const personaSeleccionada = useMemo(() => {
-    if (!formValues.propietarioId) return null;
-    return personas.find((p) => `${p.id ?? p.idPersona}` === `${formValues.propietarioId}`);
-  }, [personas, formValues.propietarioId]);
-
-  // Filtrar personas por búsqueda (reutilizar función del módulo Personas)
-  const personasFiltradas = useMemo(() => {
-    if (!busquedaPropietario || !busquedaPropietario.trim()) {
-      return [];
-    }
-    return applySearch(personas, busquedaPropietario).slice(0, 10); // Limitar a 10 resultados
-  }, [personas, busquedaPropietario]);
-
-  // Cerrar dropdown al hacer click fuera
-  useEffect(() => {
-    function handleClickOutside(event) {
-      if (
-        inputPropietarioRef.current &&
-        !inputPropietarioRef.current.contains(event.target) &&
-        dropdownPropietarioRef.current &&
-        !dropdownPropietarioRef.current.contains(event.target)
-      ) {
-        setBusquedaPropietario(null);
-      }
-    }
-    if (busquedaPropietario) {
-      document.addEventListener("mousedown", handleClickOutside);
-      return () => document.removeEventListener("mousedown", handleClickOutside);
-    }
-  }, [busquedaPropietario]);
 
   // Resetear formulario al abrir/cerrar
   useEffect(() => {
@@ -219,7 +168,6 @@ export default function LoteCrearCard({
       setShowSuccess(false);
       setSaving(false);
       setImages([]);
-      setBusquedaPropietario(null);
       setCopropietarios([]);
       setErrorCopropietarios(null);
       clearErrors();
@@ -227,6 +175,7 @@ export default function LoteCrearCard({
   }, [open, reset, clearErrors]);
 
   const handleReset = () => {
+    setSelectorRevision((n) => n + 1);
     reset(buildInitialForm());
     setError(null);
     setImages([]);
@@ -612,119 +561,13 @@ export default function LoteCrearCard({
             </div>
 
             <div className={`fieldRow ${errors.propietarioId ? "hasError" : ""}`}>
-              <div className="field-row">
-                <div className="field-label">Propietario *</div>
-                <div className="field-value p0">
-                  <div ref={inputPropietarioRef} className="propietario-search-wrapper">
-                    <div className="propietario-search-input-wrapper">
-                      <input
-                        className={`field-input ${errors.propietarioId ? "is-invalid" : ""}`}
-                        type="text"
-                        placeholder={loadingPersonas ? "Cargando..." : "Buscar por nombre, apellido o DNI"}
-                        value={
-                          busquedaPropietario
-                            ? busquedaPropietario
-                            : personaSeleccionada
-                            ? (() => {
-                                const nombre = personaSeleccionada.nombre ?? "";
-                                const apellido = personaSeleccionada.apellido ?? "";
-                                const razonSocial = personaSeleccionada.razonSocial;
-                                return razonSocial || `${nombre} ${apellido}`.trim() || `Persona ${personaSeleccionada.id}`;
-                              })()
-                            : ""
-                        }
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          setBusquedaPropietario(value);
-                          // Si el usuario está escribiendo, limpiar propietarioId si hay texto que no coincide
-                          if (value) {
-                            if (personaSeleccionada) {
-                              const nombre = personaSeleccionada.nombre ?? "";
-                              const apellido = personaSeleccionada.apellido ?? "";
-                              const razonSocial = personaSeleccionada.razonSocial;
-                              const displayText = razonSocial || `${nombre} ${apellido}`.trim();
-                              if (!displayText.toLowerCase().includes(value.toLowerCase())) {
-                                setValue("propietarioId", "");
-                              }
-                            }
-                          } else {
-                            // Si se limpia el texto completamente, limpiar también el propietarioId
-                            setValue("propietarioId", "");
-                          }
-                        }}
-                        onFocus={(e) => {
-                          // Al hacer focus, si hay persona seleccionada y no hay texto de búsqueda activa, activar modo búsqueda
-                          if (personaSeleccionada && !busquedaPropietario) {
-                            // Limpiar la selección y activar modo búsqueda
-                            setBusquedaPropietario("");
-                            setValue("propietarioId", "");
-                            // Seleccionar todo el texto para que el usuario pueda reemplazarlo fácilmente
-                            setTimeout(() => {
-                              e.target.select();
-                            }, 0);
-                          }
-                        }}
-                      />
-                      <svg
-                        width="18"
-                        height="18"
-                        viewBox="0 0 24 24"
-                        className="propietario-search-icon"
-                      >
-                        <circle cx="11" cy="11" r="7" stroke="#666" strokeWidth="2" fill="none" />
-                        <line x1="16.5" y1="16.5" x2="21" y2="21" stroke="#666" strokeWidth="2" />
-                      </svg>
-                      <span
-                        className="propietario-info-icon-inline"
-                        data-tooltip="Si no aparece en la lista, primero registrá a la persona en el módulo Personas."
-                      >
-                        <Info size={16} />
-                      </span>
-                    </div>
-                    {busquedaPropietario !== null && busquedaPropietario !== undefined && busquedaPropietario !== "" && (
-                      <div
-                        ref={dropdownPropietarioRef}
-                        className="propietario-dropdown"
-                      >
-                        {personasFiltradas.length === 0 ? (
-                          <div className="propietario-dropdown-empty">
-                            Sin resultados
-                          </div>
-                        ) : (
-                          personasFiltradas.map((p) => {
-                            const id = p.id ?? p.idPersona;
-                            const nombre = p.nombre ?? "";
-                            const apellido = p.apellido ?? "";
-                            const razonSocial = p.razonSocial;
-                            const identificadorTipo = p.identificadorTipo;
-                            const identificadorValor = p.identificadorValor;
-                            const displayText = razonSocial || `${nombre} ${apellido}`.trim() || `Persona ${id}`;
-                            return (
-                              <button
-                                key={id}
-                                type="button"
-                                className="propietario-dropdown-item"
-                                onClick={() => {
-                                  setValue("propietarioId", Number(id), { shouldValidate: true });
-                                  setBusquedaPropietario(null);
-                                  inputPropietarioRef.current?.blur();
-                                }}
-                              >
-                                <div className="propietario-dropdown-item-name">{displayText}</div>
-                                {identificadorValor && (
-                                  <div className="propietario-dropdown-item-id">
-                                    {identificadorTipo ? `${identificadorTipo} ${identificadorValor}` : identificadorValor}
-                                  </div>
-                                )}
-                              </button>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
+              <PersonaSearchSelect
+                scope={selectorRevision}
+                label="Propietario *"
+                value={formValues.propietarioId}
+                onSelect={(id) => setValue("propietarioId", id, { shouldValidate: true })}
+                error={errors.propietarioId?.message}
+              />
               {errors.propietarioId && (
                 <div className="fieldError">{errors.propietarioId.message}</div>
               )}
@@ -733,9 +576,8 @@ export default function LoteCrearCard({
             <CompradoresMultiSelect
               label="Copropietarios"
               value={copropietarios}
-              personas={personas
-                .map((p) => ({ ...p, id: p.id ?? p.idPersona }))
-                .filter((p) => String(p.id) !== String(formValues.propietarioId))}
+              scope={selectorRevision}
+              excludeIds={[formValues.propietarioId]}
               onAdd={(p) => {
                 setCopropietarios((prev) => [...prev, p]);
                 setErrorCopropietarios(null);

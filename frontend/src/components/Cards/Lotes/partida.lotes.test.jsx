@@ -104,8 +104,8 @@ describe("LoteCrearCard", () => {
     await elegir(u, "Estado *", "Disponible");
     await elegir(u, "Sub-Estado *", "Construido");
     await elegir(u, "Fracción *", "Fracción 3");
-    await u.type(campo("Propietario *"), "Pedro");
-    await u.click(within(fila("Propietario *")).getByRole("button", { name: /Pedro Principal/ }));
+    await u.type(screen.getByRole("textbox", { name: "Propietario *" }), "Pedro");
+    await u.click(await screen.findByRole("button", { name: /Pedro Principal/ }));
     await u.type(campo("Precio *"), "1000");
   };
 

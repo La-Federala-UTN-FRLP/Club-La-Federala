@@ -8,6 +8,7 @@ import { getArchivosByLote } from "../../../lib/api/archivos.js";
 import { getReservaActivaByLoteId } from "../../../lib/api/reservas.js";
 import { getLoteById } from "../../../lib/api/lotes.js";
 import { useAuth } from "../../../app/providers/AuthProvider.jsx";
+import { can, PERMISSIONS } from "../../../lib/auth/rbac.js";
 import { canSeeDeuda } from "../../../lib/auth/rbac.ui.js";
 import { ChevronLeft, ChevronRight, Image as ImageIcon } from "lucide-react";
 import { getLoteIdFormatted } from "../../Table/TablaLotes/utils/getters.js";
@@ -46,12 +47,16 @@ export default function LoteVerCard({
   onClose,
   onEdit,
   onReserve,
+  onViewReserva = onReserve,
   onUpdated,
   lote,
   loteId,
   lotes,
+  reservaDelPanel,
 }) {
   const { user } = useAuth();
+  const canViewReserva = can(user, PERMISSIONS.RES_VIEW);
+  const canEdit = can(user, PERMISSIONS.LOT_EDIT);
   const resolvedLot = useMemo(() => {
     if (lote) return lote;
     if (loteId != null && Array.isArray(lotes)) {
@@ -116,7 +121,7 @@ export default function LoteVerCard({
 
   // Cargar reserva activa si el lote está reservado
   useEffect(() => {
-    if (!open || !currentLot?.id) {
+    if (!open || !currentLot?.id || !canViewReserva || reservaDelPanel !== undefined) {
       setReservaActiva(null);
       return;
     }
@@ -138,7 +143,7 @@ export default function LoteVerCard({
     } else {
       setReservaActiva(null);
     }
-  }, [open, currentLot?.id, currentLot?.estado]);
+  }, [open, currentLot?.id, currentLot?.estado, canViewReserva, user, reservaDelPanel]);
 
   useEffect(() => {
     if (!open) {
@@ -389,17 +394,18 @@ export default function LoteVerCard({
   // Determinar si se puede ver la reserva (solo si es de la inmobiliaria del usuario)
   // IMPORTANTE: Estos hooks deben estar ANTES del return condicional para cumplir con las reglas de hooks
   const puedeVerReserva = useMemo(() => {
-    if (!reservaActiva) return false;
+    const reservaVisible = reservaDelPanel === undefined ? reservaActiva : reservaDelPanel;
+    if (!canViewReserva || !reservaVisible) return false;
     if (user?.role === 'ADMINISTRADOR' || user?.role === 'GESTOR') return true;
-    if (user?.role === 'INMOBILIARIA' && reservaActiva.inmobiliariaId === user.inmobiliariaId) return true;
+    if (user?.role === 'INMOBILIARIA' && String(reservaVisible.inmobiliariaId) === String(user.inmobiliariaId)) return true;
     return false;
-  }, [reservaActiva, user]);
+  }, [reservaActiva, reservaDelPanel, user, canViewReserva]);
 
   // Determinar si se puede reservar (solo INMOBILIARIA en lotes DISPONIBLE)
   const puedeReservar = useMemo(() => {
-    if (user?.role !== 'INMOBILIARIA') return false;
+    if (user?.role !== 'INMOBILIARIA' || !can(user, PERMISSIONS.RES_CREATE)) return false;
     return isLoteReservable(currentLot?.estado);
-  }, [user?.role, currentLot?.estado]);
+  }, [user, currentLot?.estado]);
 
   // Early return DESPUÉS de todos los hooks
   if (!open || !lot) return null;
@@ -425,7 +431,7 @@ export default function LoteVerCard({
 
           <div className="cclf-card__actions lote-header-actions">
             {/* Botón "Editar Lote": NO se muestra para INMOBILIARIA */}
-            {user?.role !== 'INMOBILIARIA' && (
+            {canEdit && (
               <button
                 type="button"
                 className="cclf-tab thin"
@@ -442,17 +448,17 @@ export default function LoteVerCard({
               </button>
             )}
             {/* Botón "Ver Reserva": solo si la reserva es de la inmobiliaria del usuario */}
-            {puedeVerReserva && (
+            {puedeVerReserva && onViewReserva && (
               <button
                 type="button"
                 className="cclf-tab thin reserve"
-                onClick={() => currentLot && onReserve?.(currentLot)}
+                onClick={() => currentLot && onViewReserva(currentLot)}
               >
                 Ver Reserva
               </button>
             )}
             {/* Botón "Reservar": solo si el lote está disponible y el usuario es INMOBILIARIA */}
-            {puedeReservar && (
+            {puedeReservar && onReserve && (
               <button
                 type="button"
                 className="cclf-tab thin reserve"

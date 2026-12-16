@@ -16,7 +16,6 @@ import {
   getEstadoVariant,
   getEstadoFromLote,
 } from '../../../utils/mapaUtils';
-import { getAllPrioridades } from '../../../lib/api/prioridades';
 
 // rbac y visibilidad de estados
 import { canDashboardAction, filterEstadoOptionsFor, canSeeDeuda } from '../../../lib/auth/rbac.ui';
@@ -45,8 +44,8 @@ function RegistrarOperacionDropdown({ lote, onSelectOperacion }) {
   const [open, setOpen] = useState(false);
   const btnRef = useRef(null);
   const menuRef = useRef(null);
-  const [tienePrioridadActiva, setTienePrioridadActiva] = useState(false);
-  const [loadingPrioridad, setLoadingPrioridad] = useState(false);
+  const prioridadConocida = Array.isArray(lote?.prioridad);
+  const tienePrioridadActiva = prioridadConocida && lote.prioridad.length > 0;
 
   useEffect(() => {
     function handleClickOutside(e) {
@@ -63,53 +62,22 @@ function RegistrarOperacionDropdown({ lote, onSelectOperacion }) {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // Verificar si el lote tiene prioridad activa
-  useEffect(() => {
-    if (!lote?.id) {
-      setTienePrioridadActiva(false);
-      return;
-    }
-
-    let abort = false;
-    setLoadingPrioridad(true);
-    (async () => {
-      try {
-        const resp = await getAllPrioridades({ loteId: lote.id, estado: "ACTIVA" });
-        const prioridades = resp?.data?.prioridades ?? resp?.prioridades ?? [];
-        if (!abort) {
-          setTienePrioridadActiva(prioridades.length > 0);
-        }
-      } catch (err) {
-        console.error("Error verificando prioridad activa:", err);
-        if (!abort) {
-          setTienePrioridadActiva(false);
-        }
-      } finally {
-        if (!abort) {
-          setLoadingPrioridad(false);
-        }
-      }
-    })();
-
-    return () => { abort = true; };
-  }, [lote?.id]);
-
   // Obtener estado del lote
   const estadoLote = String(getEstadoFromLote(lote) || "").toUpperCase();
 
   // Determinar habilitación según estado
   // Prioridad: solo DISPONIBLE o EN_PROMOCION, y sin prioridad activa
-  const puedePrioridad = (estadoLote === "DISPONIBLE" || estadoLote === "EN_PROMOCION") && !tienePrioridadActiva && !loadingPrioridad;
+  const puedePrioridad = (estadoLote === "DISPONIBLE" || estadoLote === "EN_PROMOCION") && prioridadConocida && !tienePrioridadActiva;
   const puedeReserva = estadoLote === "DISPONIBLE" || estadoLote === "EN_PROMOCION" || estadoLote === "CON_PRIORIDAD";
   const puedeVenta = estadoLote === "DISPONIBLE" || estadoLote === "EN_PROMOCION" || estadoLote === "CON_PRIORIDAD" || estadoLote === "RESERVADO";
 
   // Obtener mensajes de tooltip para opciones disabled
   const getTooltipPrioridad = () => {
-    if (loadingPrioridad) return "Verificando...";
     if (tienePrioridadActiva || estadoLote === "CON_PRIORIDAD") return "Este lote ya tiene una prioridad activa.";
     if (estadoLote !== "DISPONIBLE" && estadoLote !== "EN_PROMOCION") {
       return "Solo se puede registrar prioridad para lotes DISPONIBLE o EN PROMOCIÓN.";
     }
+    if (!prioridadConocida) return "No se pudo confirmar la prioridad activa del lote.";
     return "";
   };
 

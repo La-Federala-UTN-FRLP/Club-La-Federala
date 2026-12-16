@@ -5528,3 +5528,35 @@ Pendiente: comprobar el rewrite, la cookie y los permisos del deployer en stagin
 - Documentación: `docs/architecture/identidad-y-acceso.md` (mismo origen, sesión en el navegador y transición en staging).
 - Tests nuevos: `AuthProvider.test.jsx`, `http.test.js` y `activity.test.js`.
 - Validación local: 41 archivos y 356/356 tests del frontend; preparación 9/9; baseline de ESLint sin errores nuevos; builds genérico y de Hosting, sin URL de backend en el bundle; backend con 134 suites unitarias y 4789/4789 tests, typecheck, build y `prisma validate`; integración completa sobre PostgreSQL 17, 30 suites y 511/511 tests; seeds base y QA, y `qa:api` 38/38; tests de los scripts del CD 76/76; imágenes de runtime y de migraciones construidas, con las migraciones aplicadas, el arranque en modo producción y la comprobación de sesión del smoke. Recorrido en Chrome con login real a través del proxy de Vite, 26/26 comprobaciones: ingreso, recarga, dos pestañas, 403, sesión cerrada desde el servidor, backend caído, logout fallido y documentos, con el almacenamiento simulado. No se hizo ninguna prueba en staging.
+
+### AI-073 — Prioridades, búsqueda remota de personas y permisos del mapa (#410)
+
+- **Fecha:** 2026-12-15.
+- **Alcance:** A2-004, A1-007 y A2-003 del diagnóstico integral v1.0. Rama local para revisión independiente.
+
+#### Prompt / intención
+
+Reducir solicitudes y volumen transferido en flujos ordinarios, preservar restricciones comerciales y separar las capacidades de creación y lectura en el mapa.
+
+#### Propuesta generada por IA
+
+- Tomar la prioridad del lote de la proyección ya disponible. Para refrescar una operación, consultar el detalle del lote afectado con la misma proyección.
+- Compartir un único buscador remoto entre propietarios, copropietarios, inquilinos, clientes y compradores. Usar 300 ms, dos caracteres significativos y diez resultados. Conservar las selecciones con los datos del formulario o de la asociación existente.
+- Limitar la búsqueda del lado servidor, dentro de las vistas autorizadas, y conservar el filtro local de la pantalla de administración de personas. Usar coincidencias por términos con normalización Unicode de PostgreSQL 17.
+- Mostrar y consultar una operación del mapa con la capacidad correspondiente. Reusar la reserva autorizada al pasar al detalle del lote y mantener el descarte de respuestas tardías y la firma de las imágenes.
+
+#### Validación humana
+
+El responsable fijó alcance, parámetros iniciales, invariantes y criterios. La revisión independiente de la implementación y la aceptación permanecen pendientes.
+
+#### Decisión adoptada
+
+La ausencia de la colección de prioridad es un dato desconocido y la acción de alta queda deshabilitada. Los operadores conservan las selecciones al cambiar el término de búsqueda. La selección múltiple excluye personas ya elegidas dentro del límite recibido. El endpoint conserva el contrato de filtros, límites y conteo, y la UI continúa delegando las mutaciones y el ownership a la API. Para INMOBILIARIA y TÉCNICO, el mapa mantiene visible el estado comercial del lote vendido que el servidor entrega.
+
+#### Evidencia / archivos relacionados
+
+- Proyección compartida en el servicio de lotes y búsqueda por términos en el servicio de personas.
+- Selectores de personas, tabla de lotes, panel del mapa y pruebas de regresión.
+- Contrato OpenAPI e informe de QA en [issue-410-rendimiento-ux.md](docs/qa/issue-410-rendimiento-ux.md).
+
+Tras el merge de #449, el descarte en el selector y el mapa reutiliza la identidad efectiva de D4.2 y cubre la lectura del cuerpo de la respuesta. El reingreso con la misma cuenta, las respuestas 401 y 403 tardías y la renovación de la firma del mapa se verifican en las pruebas de frontend. Los parámetros y el alcance de la búsqueda se conservan.

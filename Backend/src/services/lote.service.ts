@@ -418,6 +418,21 @@ function conOcupacion<L extends { alquileres: AlquilerActivoIncluido[]; inquilin
   };
 }
 
+const INCLUDE_PRIORIDAD_ACTIVA = {
+  prioridad: {
+    where: { estado: 'ACTIVA' },
+    select: {
+      id: true,
+      inmobiliariaId: true,
+      ownerType: true,
+      inmobiliaria: {
+        select: { id: true, nombre: true }
+      }
+    },
+    take: 1,
+  },
+} satisfies Prisma.LoteInclude;
+
 export async function getAllLotes(query: any = {}, role?: string, inmobiliariaId?: number | null) {
   const where = buildWhereFromQueryDTO(query, role);
 
@@ -443,18 +458,7 @@ export async function getAllLotes(query: any = {}, role?: string, inmobiliariaId
         },
         take: 1,
       },
-      prioridad: {
-        where: { estado: 'ACTIVA' },
-        select: {
-          id: true,
-          inmobiliariaId: true,
-          ownerType: true,
-          inmobiliaria: {
-            select: { id: true, nombre: true }
-          }
-        },
-        take: 1,
-      },
+      ...INCLUDE_PRIORIDAD_ACTIVA,
     },
   });
 
@@ -488,6 +492,7 @@ export async function getLoteById(id: number, role?: string, inmobiliariaId?: nu
       fraccion: { select: { numero: true } },
       inquilino: { select: { nombre: true, apellido: true, razonSocial: true, id: true, identificadorTipo: true, identificadorValor: true } },
       ...INCLUDE_ALQUILER_ACTIVO,
+      ...INCLUDE_PRIORIDAD_ACTIVA,
       promociones: {
         where: { activa: true },
         select: {
