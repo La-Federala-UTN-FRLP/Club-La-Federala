@@ -1,6 +1,6 @@
 # CD de producción: cuatro operaciones manuales e independientes sobre recursos que crea Terraform.
-#   hosting  compila el frontend sin credenciales con api_url/api y lo publica en Firebase Hosting
-#            (sitio cclf-produccion, firebase.production.json).
+#   hosting  compila el frontend sin credenciales y lo publica en Firebase Hosting (sitio cclf-produccion,
+#            firebase.production.json). /api se reenvía a federala-prod-api en el mismo origen.
 #   publish  valida el SHA de main (backend-ci, docker-ci, Trivy) y publica api y migrate por digest.
 #   migrate  actualiza la imagen de federala-prod-migrate (digest publicado) y lo ejecuta.
 #   deploy   despliega una imagen api publicada en federala-prod-api (sin tráfico → smoke → 100 %)
@@ -20,11 +20,6 @@ on:
         type: choice
         options: [publish, migrate, deploy, hosting]
         required: true
-      api_url:
-        description: "hosting: URL HTTPS de federala-prod-api, sin ruta (https://…run.app). Se compila como <url>/api. Vacío en las demás."
-        type: string
-        required: false
-        default: ""
       image:
         description: "migrate/deploy: imagen publicada por digest (…/federala-backend/<migrate|api>@sha256:…). Vacío en publish."
         type: string
@@ -81,7 +76,6 @@ jobs:
           OPERATION: ${{ inputs.operation }}
           IMAGE: ${{ inputs.image }}
           MIGRATIONS_VERIFIED: ${{ inputs.migrations_verified }}
-          API_URL: ${{ inputs.api_url }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
@@ -92,14 +86,11 @@ jobs:
           [ "$WORKFLOW_REF" = "La-Federala-UTN-FRLP/Club-La-Federala/.github/workflows/production-cd.yml@refs/heads/main" ] \
             || fail "workflow no permitido: $WORKFLOW_REF"
           [ "$(git rev-parse HEAD)" = "$SHA" ] || fail "el checkout no es el commit del evento"
-          [ "$OPERATION" = hosting ] || [ -z "$API_URL" ] || fail "api_url solo se usa con hosting"
           case "$OPERATION" in
             publish)
               [ -z "$IMAGE" ] || fail "publish no recibe imagen" ;;
             hosting)
-              [ -z "$IMAGE" ] || fail "hosting no recibe imagen"
-              [[ "$API_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] \
-                || fail "hosting exige api_url HTTPS sin ruta ni barra final (https://…run.app)" ;;
+              [ -z "$IMAGE" ] || fail "hosting no recibe imagen" ;;
             migrate)
               [[ "$IMAGE" =~ ^${repo_re}/migrate@sha256:[0-9a-f]{64}$ ]] \
                 || fail "migrate exige una imagen migrate del repositorio productivo fijada por digest" ;;
@@ -356,7 +347,6 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - env:
-          API_BASE_URL: ${{ inputs.api_url }}/api
           OUT_DIR: ${{ runner.temp }}/hosting
         run: bash .github/scripts/cd/build-hosting.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -364,6 +354,7 @@ jobs:
           name: hosting-dist
           path: ${{ runner.temp }}/hosting
           if-no-files-found: error
+          retention-days: 1
 
   hosting:
     name: Publicar Firebase Hosting
@@ -382,6 +373,11 @@ jobs:
         with:
           name: hosting-dist
           path: ${{ runner.temp }}/hosting
+      # Checksums del artefacto antes de obtener credenciales de Hosting (deploy-hosting.sh los vuelve a
+      # verificar justo antes de publicar).
+      - name: Verificar SHA256SUMS del build
+        working-directory: ${{ runner.temp }}/hosting
+        run: sha256sum --strict -c --quiet SHA256SUMS
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -394,9 +390,12 @@ jobs:
         with:
           version: ${{ env.GCLOUD_VERSION }}
       # Versión vigente, para comprobar que se publicó una nueva y para el rollback. "ninguna" en el primer deploy.
+      # El rewrite /api exige que federala-prod-api exista: sin ella, falla aquí y no se publica nada.
       - id: prev
         run: |
           set -euo pipefail
+          gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format 'value(metadata.name)' >/dev/null \
+            || { echo "::error::no existe $SERVICE en $REGION: el rewrite /api no tendría destino"; exit 1; }
           token=$(gcloud auth print-access-token)
           prev=$(curl -fsS -H "Authorization: Bearer $token" -H "x-goog-user-project: $PROJECT_ID" \
             "https://firebasehosting.googleapis.com/v1beta1/sites/$HOSTING_SITE/channels/live/releases?pageSize=1" \
@@ -404,7 +403,6 @@ jobs:
           echo "version=$prev" >> "$GITHUB_OUTPUT"
           echo "- Hosting anterior (rollback): \`${prev##*/}\`" >> "$GITHUB_STEP_SUMMARY"
       - env:
-          API_BASE_URL: ${{ inputs.api_url }}/api
           DIST_DIR: ${{ runner.temp }}/hosting
           PREV_HOSTING_VERSION: ${{ steps.prev.outputs.version }}
           COMMIT_SHA: ${{ github.sha }}

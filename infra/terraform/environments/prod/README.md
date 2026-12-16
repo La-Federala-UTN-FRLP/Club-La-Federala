@@ -263,10 +263,22 @@ Volver a una API anterior sobre un esquema ya migrado solo es seguro si las migr
 | `roles/firebasehosting.admin` para `federala-prod-deployer` | En `iam.tf`, sobre el proyecto: Hosting no admite IAM por sitio |
 | `frontend_origin = "https://cclf-produccion.web.app"` | En `locals.tf`. Es el `FRONTEND_URL` de la API (cuando se cree) y el origen CORS del bucket |
 | CORS del bucket de documentos | `storage.tf`: solo `GET` desde ese origen, `Content-Type`, 3600 s, igual que staging. El bucket sigue privado (URLs firmadas) |
-| Configuración de Hosting | `firebase.production.json` (raíz): sitio `cclf-produccion`, publica `frontend/dist`, rewrite SPA a `/index.html`. Staging (`firebase.json`) no cambia |
-| Build del frontend | `npm run build:hosting` (modo `hosting`: ignora los `.env` y valida la configuración), con `VITE_API_BASE_URL=<URL de federala-prod-api>/api` y los mocks en `false`, igual que staging |
+| Configuración de Hosting | `firebase.production.json` (raíz): sitio `cclf-produccion`, publica `frontend/dist`. Primero el rewrite `/api{,/**}` → Cloud Run `federala-prod-api` (`southamerica-east1`) y después el fallback SPA a `/index.html`. Mismo modelo que `firebase.json` de staging, sin headers propios |
+| Build del frontend | `npm run build:hosting` (modo `hosting`: ignora los `.env` y valida los flags), con los mocks en `false`. La API no se configura: el frontend llama a `/api` en su propio origen |
 
-Solo se habilita el dominio `web.app`: el backend admite un único origen. `https://cclf-produccion.firebaseapp.com` sirve el mismo sitio, pero sus llamadas a la API y al bucket fallarían por CORS.
+### Arquitectura same-origin
+
+```
+navegador ──https://cclf-produccion.web.app──> Firebase Hosting
+                                                 ├─ /api, /api/** ──> Cloud Run federala-prod-api (southamerica-east1)
+                                                 └─ resto ──────────> /index.html (SPA)
+```
+
+- El navegador nunca ve la URL `run.app`: el bundle no la contiene y el build lo rechaza si aparece.
+- La sesión viaja en la cookie `__session`, la única que Firebase Hosting reenvía a Cloud Run. Las escrituras exigen la cabecera CSRF y un `Origin` igual a `FRONTEND_URL`.
+- El orden de los rewrites importa: gana el primero que coincide. `deploy-hosting.sh` rechaza la configuración si el de `/api` no es el primero o no apunta a `$SERVICE`/`$REGION`.
+- Solo `web.app` funciona. `https://cclf-produccion.firebaseapp.com` sirve el mismo sitio, pero su `Origin` no coincide con `FRONTEND_URL` (escrituras rechazadas) ni con el CORS del bucket.
+- La API sigue siendo pública en su URL `run.app` (ingress público, invoker IAM deshabilitado). El rewrite no la reemplaza como frontera de seguridad: la autenticación es de la aplicación.
 
 ### Incorporación de Firebase (hecha, una sola vez)
 
@@ -284,34 +296,54 @@ Firebase exige el plan Blaze, que hoy está cubierto por la prueba gratuita de G
 
 ### Operación `hosting` de `production-cd.yml`
 
+No recibe inputs además de `operation`.
+
 | Job | Credenciales | Qué hace |
 |---|---|---|
 | `frontend-ci` | Ninguna | El mismo workflow que corre en los PR |
-| `build-hosting` | Ninguna | `.github/scripts/cd/build-hosting.sh`: `npm ci` y `npm run build:hosting` con `VITE_API_BASE_URL=<api_url>/api` y los mocks en `false`. Exige que el bundle contenga esa URL y no contenga APIs de prueba ni `localhost`, y genera `SHA256SUMS`. Es el mismo procedimiento que el `build-web` de staging |
-| `hosting` | `environment: production`, WIF | Lee la versión publicada (para el rollback) y ejecuta `deploy-hosting.sh` con `FIREBASE_CONFIG=firebase.production.json`: comprueba el build, ejecuta `firebase deploy --only hosting --project cclf-produccion --config firebase.production.json` y verifica el sitio publicado |
+| `build-hosting` | Ninguna | `.github/scripts/cd/build-hosting.sh`: `npm ci` y `npm run build:hosting` con los mocks en `false`. Rechaza un bundle que contenga `run.app` o `localhost:3000` y genera `SHA256SUMS`. Es el mismo procedimiento que el `build-web` de staging. Artefacto con retención de 1 día |
+| `hosting` | `environment: production`, WIF | 1. Verifica `SHA256SUMS` del artefacto. 2. Comprueba que `federala-prod-api` exista: sin ella el rewrite no tendría destino y no se publica nada. 3. Lee la versión publicada (para el rollback). 4. `deploy-hosting.sh` con `FIREBASE_CONFIG=firebase.production.json`: vuelve a verificar los checksums y el rewrite, ejecuta `firebase deploy --only hosting --project cclf-produccion --config firebase.production.json`, comprueba que haya una versión nueva y ejecuta `verify-hosting.sh` |
 
-- **Input `api_url`:** URL HTTPS de `federala-prod-api`, sin ruta ni barra final. El guard la rechaza si no es HTTPS y en cualquier otra operación.
-- **Protecciones:** mantiene las del resto del workflow (origen, concurrencia y environment).
-- **Staging:** `deploy-hosting.sh` sigue usando `firebase.json` por defecto, así que staging no cambia. Solo se generalizaron dos mensajes de error que mencionaban staging.
+`verify-hosting.sh` comprueba sobre `https://cclf-produccion.web.app`:
 
-**Permisos.** El deployer solo recibe `roles/firebasehosting.admin`.
+- que el index y el asset principal servidos sean los del build (sha256);
+- que `/reportes` devuelva el index (rewrite SPA);
+- que `/api/lotes` sin sesión responda 401 con `Cache-Control: no-store`;
+- que una escritura sin cabecera CSRF responda 403 `CSRF_REJECTED`;
+- que el logout con `Origin` y cabecera CSRF responda 204. Si falla, revisar `FRONTEND_URL` del servicio.
+
+No prueba un login real ni el paso de la cookie: eso se comprueba a mano después del despliegue.
+
+- **Protecciones:** mantiene las del resto del workflow (guard de origen, concurrencia `production-cd` y environment). El guard rechaza una imagen en `hosting`.
+- **Staging:** `deploy-hosting.sh` y `verify-hosting.sh` son compartidos. Staging no define `FIREBASE_CONFIG` y usa `firebase.json`. Los tests de `cd-scripts.test.sh` cubren ese caso por defecto; la variante de producción no tiene test propio.
+
+**Permisos.** El deployer solo recibe `roles/firebasehosting.admin`, más `roles/run.developer` sobre `federala-prod-api` (de `run.tf`), que alcanza para el `describe` previo.
 - Staging además tiene `roles/serviceusage.apiKeysViewer`. No se otorga de forma preventiva: agregarlo solo si la primera publicación lo exige.
-- `deploy-hosting.sh` consulta la API de Hosting con `x-goog-user-project`. Si esa llamada devuelve 403 por consumo de servicio, el permiso faltante es `serviceusage.services.use`.
+- El workflow consulta la API de Hosting con `x-goog-user-project`. Si esa llamada devuelve 403 por consumo de servicio, el permiso faltante es `serviceusage.services.use`.
+- Si `firebase deploy` rechaza el rewrite a Cloud Run por permisos, revisar qué permiso de Cloud Run pide antes de ampliar roles.
 
-**Rollback:** el resumen informa la versión anterior. Se restaura desde la consola de Firebase (Hosting → historial de versiones), o publicando de nuevo un commit anterior.
+### Rollback
+
+Hosting y la API se revierten por separado.
+
+- **Hosting:** el resumen del job informa la versión anterior. Se restaura desde la consola de Firebase (Hosting → historial de versiones → Revertir) o ejecutando `hosting` sobre un commit anterior de `main`. Cada versión de Hosting incluye su configuración, así que revertir restaura también sus rewrites.
+- **API:** con `deploy` (reversión automática de tráfico si falla el smoke) o devolviendo el tráfico a la revisión anterior.
+- **Compatibilidad:** frontend y API comparten el contrato de sesión (`__session`, CSRF). Antes de revertir uno solo, comprobar que la versión que queda del otro sea compatible.
+- La primera publicación no tiene versión anterior (`ninguna`).
 
 ### Orden de despliegue
 
 1. `apply`: APIs, CORS del bucket y el rol de Hosting del deployer.
 2. Crear el environment `production` en GitHub.
-3. `publish` → `migrate` → `verify-post`. Después, escribir `api_image` y aplicar: así se crean la API y el Job de vencimientos.
-4. `deploy` cuando haya una versión nueva.
-5. `hosting` con `api_url` = `status.url` de `federala-prod-api`.
+3. `publish` → `migrate` → `verify-post`. Después, escribir `api_image` y aplicar: así se crean la API (con `FRONTEND_URL=https://cclf-produccion.web.app`) y el Job de vencimientos.
+4. `deploy` cuando haya una versión nueva de la API.
+5. `hosting`. Siempre después de que exista la API. Si un cambio afecta el contrato entre frontend y API, primero `deploy` y después `hosting`.
 
 ### Dependencias pendientes
 
-- La API productiva debe existir antes de `hosting`: su URL se compila en el bundle.
+- `federala-prod-api` debe existir antes de `hosting`.
 - El environment `production` de GitHub.
+- El backend de `main` ya no usa `JWT_SECRET` (sesiones por cookie). `run.tf` todavía lo inyecta desde `jwt-secret`. No impide arrancar, pero conviene revisarlo en una tarea de Terraform.
 
 ## Cloud Monitoring (T11)
 
