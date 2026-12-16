@@ -1069,3 +1069,20 @@
   color: #116149;
   font-size: 0.9375rem;
 }
+
+/* #430: en el modal del plan (crear, reemplazar, corregir monto) los rótulos no se recortan con "...":
+   si no entran en el ancho de la columna pasan a una segunda línea. Solo en este modal; el resto de las
+   cards conserva .field-label en una línea (cards.css). */
+.vp-plan-form-card .field-label,
+.vp-plan-form-card .vp-label-monto__text {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.25;
+}
+.vp-plan-form-card .field-label.vp-label-monto {
+  align-items: flex-start;
+}
+.vp-plan-form-card .vp-label-monto__icon {
+  margin-top: 1px;
+}
