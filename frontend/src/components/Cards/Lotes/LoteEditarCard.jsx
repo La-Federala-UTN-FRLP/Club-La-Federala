@@ -6,14 +6,13 @@ import NiceSelect from "../../Base/NiceSelect.jsx";
 import { updateLote, getLoteById } from "../../../lib/api/lotes.js";
 import { construirPayloadLote, controlesOcupacion, normalizarCopropietarioIds, validarOcupacionAntesDeGuardar } from "./lotePayload.js";
 import { getVentaAsociadaByLoteId } from "../../../lib/api/ventas.js";
-import { getAllPersonas } from "../../../lib/api/personas.js";
 import { uploadArchivo, getArchivosByLote, deleteArchivo } from "../../../lib/api/archivos.js";
 import { useToast } from "../../../app/providers/ToastProvider.jsx";
 import { useAuth } from "../../../app/providers/AuthProvider.jsx";
 import { canSeeDeuda, canEditLoteComercial, canDeleteArchivo } from "../../../lib/auth/rbac.ui.js";
 import { getLoteIdFormatted } from "../../Table/TablaLotes/utils/getters.js";
 import { validarPartida } from "../../../lib/validations/loteCreate.schema.js";
-import PersonaSearchSelect from "./PersonaSearchSelect.jsx";
+import PersonaSearchSelect, { PersonaFormSession } from "./PersonaSearchSelect.jsx";
 import CompradoresMultiSelect from "../Ventas/CompradoresMultiSelect.jsx";
 import LoteImageUploader from "./LoteImageUploader.jsx";
 
@@ -177,7 +176,11 @@ const formularioSinCambios = (form, inicial) =>
     .filter((k) => k !== "images")
     .every((k) => String(form[k] ?? "") === String(inicial[k] ?? ""));
 
-export default function LoteEditarCard({
+export default function LoteEditarCard(props) {
+  return <PersonaFormSession form={LoteEditarForm} {...props} />;
+}
+
+function LoteEditarForm({
   open,
   onCancel,
   onSaved,
@@ -202,30 +205,13 @@ export default function LoteEditarCard({
   const [fracciones, setFracciones] = useState([]);
   const [loadingFracciones, setLoadingFracciones] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
+  const successTimer = useRef(null);
+  useEffect(() => () => clearTimeout(successTimer.current), []);
   const [ventaAsociada, setVentaAsociada] = useState(null);
   const [archivosParaBorrar, setArchivosParaBorrar] = useState([]);
-  const [personas, setPersonas] = useState([]);
-  const [loadingPersonas, setLoadingPersonas] = useState(false);
   const [errors, setErrors] = useState({});
-
-  // Cargar personas al abrir
-  useEffect(() => {
-    if (!open) return;
-    if (personas.length > 0) return;
-    setLoadingPersonas(true);
-    (async () => {
-      try {
-        const resp = await getAllPersonas({});
-        const personasData = resp?.personas ?? (Array.isArray(resp) ? resp : []);
-        setPersonas(Array.isArray(personasData) ? personasData : []);
-      } catch (err) {
-        console.error("Error cargando personas:", err);
-        setPersonas([]);
-      } finally {
-        setLoadingPersonas(false);
-      }
-    })();
-  }, [open, personas.length]);
+  const [copropietariosAgregados, setCopropietariosAgregados] = useState([]);
+  const [selectorRevision, setSelectorRevision] = useState(0);
 
   // Validación solo al guardar, no en tiempo real
 
@@ -317,6 +303,7 @@ export default function LoteEditarCard({
   useEffect(() => {
     if (!open) {
       sesionRef.current = null;
+      setCopropietariosAgregados([]);
       return;
     }
     if (!detalle) return;
@@ -328,6 +315,7 @@ export default function LoteEditarCard({
     const nueva = crearReferencia(detalle);
     setReferencia(nueva);
     if (nuevaSesion) {
+      setCopropietariosAgregados([]);
       setForm(nueva.inicial);
       setArchivosParaBorrar([]);
       setError(null);
@@ -385,14 +373,13 @@ export default function LoteEditarCard({
     setForm(prev => ({ ...prev, ...patch }));
   };
 
-  // Copropietarios (#427). Se muestran con los datos de la lista de personas o, si no está (p. ej.
-  // una persona dada de baja), con los que informó el lote. El principal no se ofrece como copropietario.
+  // La referencia conserva titulares hist?ricos. Los resultados del buscador viven en su selector.
   const copropietariosConocidos = Array.isArray(form.copropietarioIds);
   const copropietariosSeleccionados = (form.copropietarioIds || []).map((id) =>
-    personas.find((p) => String(p.id) === String(id))
+    copropietariosAgregados.find((p) => String(p.id) === String(id))
       ?? (referencia.lote?.copropietarios || []).find((c) => String(c?.id) === String(id))
       ?? { id });
-  const personasCopropietarias = personas.filter((p) => String(p.id) !== String(form.propietarioId));
+  const selectorScope = [lote?.id ?? loteId ?? detalle?.id, selectorRevision];
 
   // PR #433: cambiar el principal no conserva al anterior como copropietario. Si el usuario cambió
   // el principal y el anterior no quedó en la lista, se aclara qué personas seguirán como titulares.
@@ -402,8 +389,7 @@ export default function LoteEditarCard({
     && String(form.propietarioId) !== String(propietarioAnteriorId ?? "")
     && Boolean(propietarioAnteriorId)
     && !form.copropietarioIds.some((c) => String(c) === String(propietarioAnteriorId));
-  const propietarioAnterior = personas.find((p) => String(p.id) === String(propietarioAnteriorId))
-    ?? referencia.lote?.propietario;
+  const propietarioAnterior = referencia.lote?.propietario;
   const nombrePropietarioAnterior = propietarioAnterior
     ? [propietarioAnterior.nombre, propietarioAnterior.apellido].filter(Boolean).join(" ") || propietarioAnterior.razonSocial || "El propietario anterior"
     : "El propietario anterior";
@@ -411,6 +397,7 @@ export default function LoteEditarCard({
   // Elegir como principal a un copropietario lo quita de los copropietarios (el backend rechaza que
   // el principal figure en los dos lugares): la edición envía ambos cambios juntos.
   const elegirPropietario = (id) => {
+    setCopropietariosAgregados((prev) => prev.filter((p) => String(p.id) !== String(id)));
     updateForm({
       propietarioId: id || "",
       ...(copropietariosConocidos && id
@@ -421,6 +408,8 @@ export default function LoteEditarCard({
 
   // Restablecer descarta lo cargado y toma el detalle vigente como nueva referencia (los dos juntos).
   const reiniciarDesdeDetalle = () => {
+    setCopropietariosAgregados([]);
+    setSelectorRevision((n) => n + 1);
     const nueva = crearReferencia(detalle);
     setReferencia(nueva);
     setForm(nueva.inicial);
@@ -579,7 +568,7 @@ export default function LoteEditarCard({
       onSaved?.(enriched);
       setErrors({}); // Limpiar errores de validación al guardar exitosamente
       setShowSuccess(true);
-      setTimeout(() => {
+      successTimer.current = setTimeout(() => {
         setShowSuccess(false);
         setSaving(false);
         onCancel?.();
@@ -691,11 +680,11 @@ export default function LoteEditarCard({
               <div className="field-row"><div className="field-label">Precio</div><div className={`field-value p0${roClass}`}><input className="field-input" type="number" inputMode="decimal" value={form.precio ?? ""} onChange={(e) => updateForm({ precio: e.target.value })} placeholder="USD" disabled={!puedeEditarComercial} /></div></div>
               
               <PersonaSearchSelect
+                scope={selectorScope}
                 label="Propietario"
+                selected={referencia.lote?.propietario}
                 value={form.propietarioId}
                 onSelect={elegirPropietario}
-                personas={personas}
-                loading={loadingPersonas}
                 placeholder="Buscar por nombre, apellido o DNI"
                 tooltipText={
                   copropietariosConocidos
@@ -716,9 +705,16 @@ export default function LoteEditarCard({
               <CompradoresMultiSelect
                 label="Copropietarios"
                 value={copropietariosSeleccionados}
-                personas={personasCopropietarias}
-                onAdd={(p) => updateForm({ copropietarioIds: [...(form.copropietarioIds || []), Number(p.id)] })}
-                onRemove={(id) => updateForm({ copropietarioIds: (form.copropietarioIds || []).filter((c) => String(c) !== String(id)) })}
+                scope={selectorScope}
+                excludeIds={[form.propietarioId]}
+                onAdd={(p) => {
+                  setCopropietariosAgregados((prev) => [...prev, p]);
+                  updateForm({ copropietarioIds: [...(form.copropietarioIds || []), Number(p.id)] });
+                }}
+                onRemove={(id) => {
+                  setCopropietariosAgregados((prev) => prev.filter((p) => String(p.id) !== String(id)));
+                  updateForm({ copropietarioIds: (form.copropietarioIds || []).filter((c) => String(c) !== String(id)) });
+                }}
                 disabled={!puedeEditarComercial || !copropietariosConocidos}
                 tooltipReadOnly={
                   !copropietariosConocidos
@@ -766,7 +762,9 @@ export default function LoteEditarCard({
               {form.ocupacion === "ALQUILADO" && (
                 <div className={errors.inquilinoId ? "hasError" : ""}>
                   <PersonaSearchSelect
+                    scope={selectorScope}
                     label="Inquilino"
+                    selected={referencia.lote?.alquilerActivo?.inquilino ?? referencia.lote?.inquilino}
                     value={form.inquilinoId}
                     onSelect={(id) => {
                       updateForm({ inquilinoId: id || "" });
@@ -779,8 +777,6 @@ export default function LoteEditarCard({
                         });
                       }
                     }}
-                    personas={personas}
-                    loading={loadingPersonas}
                     placeholder="Buscar por nombre, apellido o DNI"
                     tooltipText="Para elegir un inquilino, la persona debe existir como cliente previamente."
                     error={errors.inquilinoId ? true : false}

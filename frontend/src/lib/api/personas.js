@@ -76,7 +76,7 @@ export const toApi = (frontendPersona) => {
  * Obtiene todas las personas
  * El filtrado de visibilidad se hace en frontend (igual que Inmobiliarias)
  */
-export const getAllPersonas = async (params = {}) => {
+export const getAllPersonas = async (params = {}, { signal } = {}) => {
   try {
     const queryParams = new URLSearchParams();
     
@@ -86,17 +86,22 @@ export const getAllPersonas = async (params = {}) => {
     if (params.includeInactive === true || params.includeInactive === 'true') {
       queryParams.append('includeInactive', 'true');
     }
+    if (params.q?.trim()) {
+      queryParams.set('q', params.q.trim());
+    }
     if (params.limit) {
       queryParams.append('limit', params.limit.toString());
     }
     
     const queryString = queryParams.toString() ? `?${queryParams.toString()}` : '';
     
-    const response = await http(`/personas${queryString}`, { method: 'GET' });
+    const response = await http(`/personas${queryString}`, { method: 'GET', signal });
     const data = await response.json().catch(() => ({}));
     
     if (!response.ok) {
-      throw new Error(data?.message || 'Error al cargar personas');
+      const error = new Error(data?.message || 'Error al cargar personas');
+      error.status = response.status;
+      throw error;
     }
     
     // Manejar diferentes estructuras de respuesta del backend
@@ -118,7 +123,7 @@ export const getAllPersonas = async (params = {}) => {
       total
     };
   } catch (error) {
-    console.error('Error al obtener personas:', error);
+    if (!signal?.aborted && error?.name !== 'AbortError') console.error('Error al obtener personas:', error);
     throw error;
   }
 };

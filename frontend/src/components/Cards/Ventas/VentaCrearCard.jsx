@@ -4,10 +4,10 @@ import SuccessAnimation from "../Base/SuccessAnimation.jsx";
 import NiceSelect from "../../Base/NiceSelect.jsx";
 import "../Base/cards.css";
 import { getAllInmobiliarias } from "../../../lib/api/inmobiliarias.js";
-import { getAllPersonas } from "../../../lib/api/personas.js";
 import { getAllLotes } from "../../../lib/api/lotes.js";
 import { createVenta } from "../../../lib/api/ventas.js";
 import { getAllReservas } from "../../../lib/api/reservas.js";
+import { PersonaFormSession } from "../Lotes/PersonaSearchSelect.jsx";
 import CompradoresMultiSelect from "./CompradoresMultiSelect.jsx";
 import { toDateInputValue, fromDateInputToISO } from "../../../utils/ventaDateUtils";
 import { mapVentaBackendError } from "../../../utils/ventaErrorMapper";
@@ -25,7 +25,11 @@ const INITIAL_ERRORS = {
   general: null,
 };
 
-export default function VentaCrearCard({
+export default function VentaCrearCard(props) {
+  return <PersonaFormSession form={VentaCrearForm} {...props} />;
+}
+
+function VentaCrearForm({
   open,
   onCancel,
   onCreated,
@@ -43,7 +47,6 @@ export default function VentaCrearCard({
   const [tipoPago, setTipoPago] = useState("");
   const [plazoEscritura, setPlazoEscritura] = useState("");
 
-  const [personas, setPersonas] = useState([]);
   const [inmobiliarias, setInmobiliarias] = useState([]);
   const [lotes, setLotes] = useState([]);
   const [reservas, setReservas] = useState([]);
@@ -56,17 +59,14 @@ export default function VentaCrearCard({
     if (!open) return;
     (async () => {
       try {
-        const [pRes, iRes, lRes, rRes] = await Promise.all([
-          getAllPersonas({}),
+        const [iRes, lRes, rRes] = await Promise.all([
           getAllInmobiliarias({}),
           getAllLotes({}),
           getAllReservas({}),
         ]);
-        const pData = pRes?.personas ?? pRes?.data ?? (Array.isArray(pRes) ? pRes : []);
         const iData = iRes?.data ?? (Array.isArray(iRes) ? iRes : []);
         const lData = lRes?.data ?? (Array.isArray(lRes) ? lRes : []);
         const rData = rRes?.data ?? (Array.isArray(rRes) ? rRes : []);
-        setPersonas(Array.isArray(pData) ? pData : []);
         setInmobiliarias(Array.isArray(iData) ? iData : []);
         setReservas(Array.isArray(rData) ? rData : []);
         const rDataArr = Array.isArray(rData) ? rData : [];
@@ -473,7 +473,7 @@ export default function VentaCrearCard({
               if (errors.compradores) clearFieldError("compradores");
             }}
             error={errors.compradores}
-            personas={personas}
+            scope={loteIdPreSeleccionado}
           />
 
           {errors.general && <div className="lote-error-global">{errors.general}</div>}

@@ -69,3 +69,8 @@ comunicación directa con la administración, la cual envía un listado de lotes
     e. Incorporar filtros de búsqueda y visualización que permitan consultar lotes por estado, ubicación o características. 
 
 
+
+## Video de la entrega final
+
+Demostración de uso del sistema:
+[entrega-final-la-federala.mp4](docs/entrega-final/entrega-final-la-federala.mp4)
