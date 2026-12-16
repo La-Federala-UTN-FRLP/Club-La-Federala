@@ -91,7 +91,10 @@ export default function PlanCrearForm({
   saldoAPlanificarBloqueado = undefined,
   montoSenaReserva = undefined,
   monedaResumen = "ARS",
-  /** AI-067: moneda pactada de la venta. El plan inicial la hereda y no se elige otra. */
+  /**
+   * Moneda pactada de la venta (AI-067): la de su monto y su seña. El plan inicial tiene moneda propia
+   * (AI-071, #430) y la propone por defecto; si se elige otra, el total no se controla contra la venta.
+   */
   monedaVenta = undefined,
 }) {
   const isReemplazo = mode === "reemplazo";
@@ -122,9 +125,11 @@ export default function PlanCrearForm({
   const monedaReemplazo = reemplazoContext?.moneda;
 
   const monedaCorreccion = correccionMontoContext?.moneda;
-  const monedaHeredada = !isVersionNueva && (monedaVenta === "ARS" || monedaVenta === "USD") ? monedaVenta : null;
+  /** Moneda de la venta, si se conoce. En el alta es la moneda propuesta para el plan (AI-071). */
+  const monedaDeLaVenta = monedaVenta === "ARS" || monedaVenta === "USD" ? monedaVenta : null;
+  const monedaPropuesta = !isVersionNueva ? monedaDeLaVenta : null;
   const initialValues = useMemo(() => {
-    const conMoneda = (v) => (monedaHeredada ? { ...v, moneda: monedaHeredada } : v);
+    const conMoneda = (v) => (monedaPropuesta ? { ...v, moneda: monedaPropuesta } : v);
     if (isCorreccionMonto) {
       return { ...getDefaultValues(), moneda: monedaCorreccion ?? "ARS", montoTotalPlanificado: "" };
     }
@@ -157,15 +162,10 @@ export default function PlanCrearForm({
       }
     }
     return conMoneda(getDefaultValues());
-  }, [isCorreccionMonto, monedaCorreccion, isReemplazo, saldoReemplazo, monedaReemplazo, montoVentaBloqueado, saldoAPlanificarBloqueado, monedaHeredada]);
+  }, [isCorreccionMonto, monedaCorreccion, isReemplazo, saldoReemplazo, monedaReemplazo, montoVentaBloqueado, saldoAPlanificarBloqueado, monedaPropuesta]);
 
-  const montoPlanReadonly =
-    isVersionNueva ||
-    (!isReemplazo &&
-      (Number(saldoAPlanificarBloqueado) > 0 || Number(montoVentaBloqueado) > 0));
-
-  /** Base numérica para generar cronograma y payload (I8 2B: saldo a planificar si aplica). */
-  const baseMontoPlanificacion = useMemo(() => {
+  /** Saldo a planificar de la venta (venta − seña, o el monto si no viene), en la moneda de la venta. */
+  const saldoVentaAPlanificar = useMemo(() => {
     if (isVersionNueva) return null;
     if (saldoAPlanificarBloqueado != null) {
       const n = Number(saldoAPlanificarBloqueado);
@@ -268,6 +268,39 @@ export default function PlanCrearForm({
 
   const formValues = watch();
   const tipoFinanciacion = formValues.tipoFinanciacion;
+
+  // AI-071 (#430): en el alta, el total del plan se controla contra la venta solo si el plan está en su
+  // moneda. Si la venta no informa moneda, se conserva el control (comportamiento anterior).
+  const monedaPlanElegida = formValues.moneda;
+  const planEnOtraMoneda =
+    !isVersionNueva && monedaDeLaVenta != null && monedaPlanElegida != null && monedaPlanElegida !== monedaDeLaVenta;
+  /** Base numérica para generar cronograma y payload (I8 2B: saldo a planificar si aplica). */
+  const baseMontoPlanificacion = planEnOtraMoneda ? null : saldoVentaAPlanificar;
+  const montoPlanReadonly = isVersionNueva || (!isReemplazo && baseMontoPlanificacion != null);
+  /** Moneda de los importes de la venta (monto y seña): nunca la del plan. */
+  const monedaImportesVenta = monedaDeLaVenta ?? monedaResumen;
+
+  /**
+   * Cambio de moneda del plan en el alta: los números cargados estaban pensados en la moneda anterior y
+   * no se reinterpretan. Con la moneda de la venta el total vuelve a ser venta − seña (bloqueado); con
+   * otra, queda vacío para cargarlo. Las cuotas generadas se descartan.
+   */
+  const handleMonedaPlanChange = (nueva, onChange) => {
+    if (nueva === formValues.moneda) return;
+    onChange(nueva);
+    const vuelveAMonedaVenta = monedaDeLaVenta == null || nueva === monedaDeLaVenta;
+    setValue(
+      "montoTotalPlanificado",
+      vuelveAMonedaVenta && saldoVentaAPlanificar != null ? saldoVentaAPlanificar.toFixed(2) : "",
+      { shouldValidate: false }
+    );
+    setValue("montoAnticipo", "");
+    // setValue (y no replace) para no disparar la validación del cronograma: recién se cambió la
+    // moneda y todavía no hay cuotas, así que no corresponde mostrar "las cuotas no suman el total".
+    setValue("cuotas", [emptyCuota()], { shouldValidate: false });
+    setPendingRegenerarConfirm(false);
+    clearErrors();
+  };
 
   useEffect(() => {
     if (tipoFinanciacion === "CONTADO") {
@@ -516,7 +549,8 @@ export default function PlanCrearForm({
 
   return (
     <div className="cclf-overlay" onClick={!saving ? handleCancel : undefined}>
-      <div className="cclf-card" onClick={(e) => e.stopPropagation()}>
+      {/* vp-plan-form-card: rótulos sin recorte en este modal (#430). */}
+      <div className="cclf-card vp-plan-form-card" onClick={(e) => e.stopPropagation()}>
         {/* Header */}
         <div className="cclf-card__header">
           <div>
@@ -570,7 +604,7 @@ export default function PlanCrearForm({
                     pagos. Solo las cuotas nuevas quedarán vigentes. El saldo no se puede cambiar: incluye los recargos
                     aplicados y descuenta los pagos ya registrados.
                   </p>
-                  <div className="venta-grid" style={{ "--sale-label-w": "200px" }}>
+                  <div className="venta-grid" style={{ "--sale-label-w": "220px" }}>
                     <div className="venta-col">
                       <div className="fieldRow">
                         <div className="field-row">
@@ -642,7 +676,7 @@ export default function PlanCrearForm({
                     {TEXTO_CORRECCION_MONTO} Solo se puede corregir el monto de una venta iniciada, sin pagos ni recargos.
                     La reserva (oferta, seña y cliente) no se modifica.
                   </p>
-                  <div className="venta-grid" style={{ "--sale-label-w": "200px" }}>
+                  <div className="venta-grid" style={{ "--sale-label-w": "220px" }}>
                     <div className="venta-col">
                       <div className="fieldRow">
                         <div className="field-row">
@@ -769,16 +803,24 @@ export default function PlanCrearForm({
               {!isVersionNueva && mostrarBloqueReserva ? (
                 <div className="vp-plan-form__section vp-plan-form__reemplazo-context">
                   <h6 className="vp-plan-form__subtitle">Montos de la venta</h6>
-                  <p className="vp-plan-form__reemplazo-nota text-muted small mb-3">
-                    El cronograma debe cerrar contra el saldo a planificar (lo pendiente de cobrar por el plan; la seña no forma parte del cronograma).
-                  </p>
-                  <div className="venta-grid" style={{ "--sale-label-w": "200px" }}>
+                  {planEnOtraMoneda ? (
+                    <div className="alert alert-warning py-2 px-3 small mb-3" role="note" data-testid="aviso-moneda-plan">
+                      El plan está en {monedaPlanElegida} y la venta en {monedaDeLaVenta}. No hay tipo de cambio: el
+                      total del plan no se controla contra el monto de la venta.
+                    </div>
+                  ) : (
+                    <p className="vp-plan-form__reemplazo-nota text-muted small mb-3">
+                      El cronograma debe cerrar contra el saldo a planificar (lo pendiente de cobrar por el plan; la seña no forma parte del cronograma).
+                    </p>
+                  )}
+                  <div className="venta-grid" style={{ "--sale-label-w": "220px" }}>
                     <div className="venta-col venta-col--span-all">
+                      {/* Monto y seña siempre en la moneda de la venta, aunque el plan esté en otra (#430). */}
                       <div className="fieldRow">
                         <div className="field-row">
                           <div className="field-label">Monto total de la venta</div>
-                          <div className="field-value is-readonly">
-                            {fmtMonto(montoVentaBloqueado, formValues.moneda || monedaResumen)}
+                          <div className="field-value is-readonly" data-testid="plan-monto-venta">
+                            {fmtMonto(montoVentaBloqueado, monedaImportesVenta)}
                           </div>
                         </div>
                       </div>
@@ -786,24 +828,30 @@ export default function PlanCrearForm({
                         <div className="fieldRow">
                           <div className="field-row">
                             <div className="field-label">Seña ya pagada (reserva)</div>
-                            <div className="field-value is-readonly">
-                              {fmtMonto(montoSenaReserva, formValues.moneda || monedaResumen)}
+                            <div className="field-value is-readonly" data-testid="plan-sena-venta">
+                              {fmtMonto(montoSenaReserva, monedaImportesVenta)}
                             </div>
                           </div>
                         </div>
                       ) : null}
                       <div className="fieldRow">
                         <div className="field-row">
-                          <div className="field-label">Saldo a planificar (base del cronograma)</div>
-                          <div className="field-value is-readonly">
-                            <strong>
-                              {fmtMonto(
-                                saldoAPlanificarBloqueado ?? montoVentaBloqueado,
-                                formValues.moneda || monedaResumen
-                              )}
-                            </strong>
+                          <div className="field-label" title="Base del cronograma: monto de la venta menos la seña">
+                            Saldo a planificar
+                          </div>
+                          <div className="field-value is-readonly" data-testid="plan-saldo-a-planificar">
+                            {planEnOtraMoneda ? (
+                              <span className="text-muted">No aplica (otra moneda)</span>
+                            ) : (
+                              <strong>
+                                {fmtMonto(saldoAPlanificarBloqueado ?? montoVentaBloqueado, monedaImportesVenta)}
+                              </strong>
+                            )}
                           </div>
                         </div>
+                        {!planEnOtraMoneda ? (
+                          <div className="fieldHint">Base del cronograma: monto de la venta menos la seña.</div>
+                        ) : null}
                       </div>
                     </div>
                   </div>
@@ -813,7 +861,7 @@ export default function PlanCrearForm({
               {/* A. Datos generales */}
               <div className="vp-plan-form__section">
                 <h6 className="vp-plan-form__subtitle">Datos generales</h6>
-                <div className="venta-grid" style={{ "--sale-label-w": "180px" }}>
+                <div className="venta-grid" style={{ "--sale-label-w": "200px" }}>
                   <div className="venta-col">
                     <div className={`fieldRow ${errors.nombre ? "hasError" : ""}`}>
                       <div className="field-row">
@@ -863,13 +911,15 @@ export default function PlanCrearForm({
                         <div className="field-label" title="Moneda *">
                           Moneda *
                         </div>
-                        {isVersionNueva || monedaHeredada ? (
-                          <div className="field-value is-readonly" title={monedaHeredada ? "Moneda pactada de la venta" : undefined}>
+                        {/* AI-071: elegible al crear el plan inicial (por defecto, la de la venta). En
+                            reemplazo y corrección es la del plan vigente y no se cambia. */}
+                        {isVersionNueva ? (
+                          <div className="field-value is-readonly" title="Moneda del plan vigente">
                             <input type="hidden" {...register("moneda")} />
-                            {formValues.moneda ?? monedaHeredada ?? monedaReemplazo ?? monedaCorreccion ?? "—"}
+                            {formValues.moneda ?? monedaReemplazo ?? monedaCorreccion ?? "—"}
                           </div>
                         ) : (
-                          <div className="field-value p0">
+                          <div className="field-value p0" data-testid="plan-moneda-selector">
                             <Controller
                               name="moneda"
                               control={control}
@@ -879,7 +929,7 @@ export default function PlanCrearForm({
                                   options={MONEDAS_OPTIONS}
                                   placeholder="Moneda"
                                   usePortal
-                                  onChange={onChange}
+                                  onChange={(nueva) => handleMonedaPlanChange(nueva, onChange)}
                                 />
                               )}
                             />
@@ -927,7 +977,9 @@ export default function PlanCrearForm({
                                 ? "Saldo pendiente real a redistribuir en el nuevo cronograma"
                                 : montoPlanReadonly
                                   ? "Coincide con el monto de la venta"
-                                  : "Monto total planificado *"
+                                  : planEnOtraMoneda
+                                    ? `Total del plan en ${monedaPlanElegida}: no se compara con el monto de la venta`
+                                    : "Monto total planificado *"
                             }
                             aria-label={
                               isCorreccionMonto
@@ -1051,7 +1103,7 @@ export default function PlanCrearForm({
               {showConfigGeneracion && (
                 <div className="vp-plan-form__section vp-plan-form__config">
                   <h6 className="vp-plan-form__subtitle">Configuración del cronograma</h6>
-                  <div className="venta-grid" style={{ "--sale-label-w": "180px" }}>
+                  <div className="venta-grid" style={{ "--sale-label-w": "200px" }}>
                     <div className="venta-col">
                       <div className={`fieldRow ${errors.primerVencimiento ? "hasError" : ""}`}>
                         <div className="field-row">
