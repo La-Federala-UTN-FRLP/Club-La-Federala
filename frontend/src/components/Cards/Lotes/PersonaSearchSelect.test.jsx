@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { endSession, getSession, onSessionExpired, startSession } from "../../../lib/auth/session";
 import PersonaSearchSelect from "./PersonaSearchSelect";
 import CompradoresMultiSelect from "../Ventas/CompradoresMultiSelect";
 
@@ -23,10 +24,12 @@ const settle = (p, personas) => act(async () => { p.resolve(response(personas));
 
 beforeEach(() => {
   auth.user = { id: 4, role: "INMOBILIARIA", inmobiliariaId: 1 };
+  startSession();
   vi.useFakeTimers();
   vi.stubGlobal("fetch", vi.fn());
 });
 afterEach(() => {
+  endSession();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -84,6 +87,49 @@ describe("buscador remoto de personas", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("descarta un resultado cuyo cuerpo llega después de reingresar con la misma cuenta", async () => {
+    const body = pending();
+    const old = new Response();
+    const readBody = vi.spyOn(old, "json").mockReturnValue(body.promise);
+    fetch.mockResolvedValueOnce(old).mockResolvedValueOnce(response([clara]));
+
+    render(<PersonaSearchSelect label="Titular" />);
+    change("bea");
+    await wait(300);
+    expect(readBody).toHaveBeenCalledOnce();
+
+    endSession();
+    startSession();
+    await act(async () => { body.resolve({ personas: [{ ...bea, idPersona: bea.id }] }); });
+    expect(screen.queryByRole("button", { name: /Bea/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    change("clara");
+    await wait(300);
+    expect(screen.getByRole("button", { name: /Clara/ })).toBeInTheDocument();
+  });
+
+  it("un 401 tardío de la misma cuenta no cierra la sesión nueva", async () => {
+    const old = pending();
+    const expire = vi.fn();
+    const unsubscribe = onSessionExpired(expire);
+    try {
+      fetch.mockReturnValueOnce(old.promise);
+      render(<PersonaSearchSelect label="Titular" />);
+      change("bea");
+      await wait(300);
+      endSession();
+      startSession();
+
+      await act(async () => { old.resolve(response([], 401)); });
+      expect(expire).not.toHaveBeenCalled();
+      expect(getSession().active).toBe(true);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it.each(["red", "403"])("muestra el error de %s sin reintentar ni perder la selección", async (error) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     if (error === "red") fetch.mockRejectedValue(new TypeError("offline"));
@@ -93,6 +139,7 @@ describe("buscador remoto de personas", () => {
     change("bea");
     await wait(300);
     expect(screen.getByRole("alert")).toHaveTextContent("No se pudo buscar");
+    expect(getSession().active).toBe(true);
     expect(screen.getByText(/Seleccionado: Ana Histórica/)).toBeInTheDocument();
     await wait(3000);
     expect(fetch).toHaveBeenCalledTimes(1);

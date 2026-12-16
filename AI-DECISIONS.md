@@ -5529,7 +5529,7 @@ Pendiente: comprobar el rewrite, la cookie y los permisos del deployer en stagin
 - Tests nuevos: `AuthProvider.test.jsx`, `http.test.js` y `activity.test.js`.
 - Validación local: 41 archivos y 356/356 tests del frontend; preparación 9/9; baseline de ESLint sin errores nuevos; builds genérico y de Hosting, sin URL de backend en el bundle; backend con 134 suites unitarias y 4789/4789 tests, typecheck, build y `prisma validate`; integración completa sobre PostgreSQL 17, 30 suites y 511/511 tests; seeds base y QA, y `qa:api` 38/38; tests de los scripts del CD 76/76; imágenes de runtime y de migraciones construidas, con las migraciones aplicadas, el arranque en modo producción y la comprobación de sesión del smoke. Recorrido en Chrome con login real a través del proxy de Vite, 26/26 comprobaciones: ingreso, recarga, dos pestañas, 403, sesión cerrada desde el servidor, backend caído, logout fallido y documentos, con el almacenamiento simulado. No se hizo ninguna prueba en staging.
 
- ### AI-073 — Prioridades, búsqueda remota de personas y permisos del mapa (#410)
+### AI-073 — Prioridades, búsqueda remota de personas y permisos del mapa (#410)
 
 - **Fecha:** 2026-12-15.
 - **Alcance:** A2-004, A1-007 y A2-003 del diagnóstico integral v1.0. Rama local para revisión independiente.
@@ -5558,3 +5558,5 @@ La ausencia de la colección de prioridad es un dato desconocido y la acción de
 - Proyección compartida en el servicio de lotes y búsqueda por términos en el servicio de personas.
 - Selectores de personas, tabla de lotes, panel del mapa y pruebas de regresión.
 - Contrato OpenAPI e informe de QA en [issue-410-rendimiento-ux.md](docs/qa/issue-410-rendimiento-ux.md).
+
+Tras el merge de #449, el descarte en el selector y el mapa reutiliza la identidad efectiva de D4.2 y cubre la lectura del cuerpo de la respuesta. El reingreso con la misma cuenta, un 401 tardío y la renovación de la firma del mapa se verifican en las pruebas de frontend. Los parámetros y el alcance de la búsqueda se conservan.

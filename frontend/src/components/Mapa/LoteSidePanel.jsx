@@ -10,6 +10,7 @@ import { Offcanvas } from "react-bootstrap";
 import { useAuth } from "../../app/providers/AuthProvider";
 import { can, PERMISSIONS, userRoles } from "../../lib/auth/rbac";
 import { getLoteById } from "../../lib/api/lotes";
+import { withCurrentSession } from "../../lib/http/http";
 import { useToast } from "../../app/providers/ToastProvider";
 import { getArchivosByLote } from "../../lib/api/archivos";
 import SuccessAnimation from "../Cards/Base/SuccessAnimation.jsx";
@@ -141,7 +142,7 @@ function LoteSidePanelContent({
     const fetchLote = async () => {
       try {
         setLoading(true);
-        const resp = await getLoteById(selectedLotId);
+        const resp = await withCurrentSession(() => getLoteById(selectedLotId));
         if (!active) return;
         const lot = resp?.data ?? resp ?? null;
         setCurrentLot(lot);
@@ -149,7 +150,7 @@ function LoteSidePanelContent({
         // Cargar imágenes del lote (misma lógica que en LoteVerCard)
         if (lot?.id) {
           try {
-            const archivos = await getArchivosByLote(lot.id);
+            const archivos = await withCurrentSession(() => getArchivosByLote(lot.id));
             if (!active) return;
             const imagenes = (archivos?.data ?? archivos ?? []).filter(
               (a) => ((a.tipo || "").toUpperCase() === "IMAGEN") && a.id
@@ -157,7 +158,7 @@ function LoteSidePanelContent({
 
             setLoteImages(imagenes.map(({ id }) => ({ id })));
           } catch (err) {
-            if (!active) return;
+            if (!active || err?.name === "AbortError") return;
             console.error("Error cargando imágenes del lote:", err);
             setLoteImages([]);
           }
@@ -166,7 +167,7 @@ function LoteSidePanelContent({
         }
         
       } catch (err) {
-        if (!active) return;
+        if (!active || err?.name === "AbortError") return;
         console.error("Error obteniendo lote por id:", err);
         showError("No pude obtener el detalle del lote.");
         setCurrentLot(null);
@@ -213,18 +214,18 @@ function LoteSidePanelContent({
     async function cargarOperacion() {
       try {
         if (estadoLote === "RESERVADO" && canViewReserva) {
-          const reserva = await getReservaActivaByLoteId(loteId);
+          const reserva = await withCurrentSession(() => getReservaActivaByLoteId(loteId));
           if (active && reserva && (!isInmo || (inmobiliariaId != null
             && String(reserva.inmobiliariaId) === String(inmobiliariaId)))) {
             setReservaAsociada({ loteId, reserva });
           }
         }
         if (estadoLote === "VENDIDO" && canViewVenta) {
-          const venta = await getVentaAsociadaByLoteId(loteId);
+          const venta = await withCurrentSession(() => getVentaAsociadaByLoteId(loteId));
           if (active && venta) setVentaAsociada({ loteId, venta });
         }
       } catch (error) {
-        if (active) console.error("Error buscando la operación del lote:", error);
+        if (active && error?.name !== "AbortError") console.error("Error buscando la operación del lote:", error);
       }
     }
     cargarOperacion();
@@ -341,7 +342,7 @@ function LoteSidePanelContent({
       showInfo("La reserva se creó, pero no se pudo actualizar la vista. Recargá para ver el estado actual.");
 
     // Refrescar el lote local y notificar al Layout para que el mapa refleje el nuevo estado
-    getLoteById(lotId)
+    withCurrentSession(() => getLoteById(lotId))
       .then((resp) => {
         if (!mounted.current) return;
         const lot = resp?.data ?? resp ?? null;
@@ -357,7 +358,7 @@ function LoteSidePanelContent({
         }
       })
       .catch((err) => {
-        if (!mounted.current) return;
+        if (!mounted.current || err?.name === "AbortError") return;
         console.error("Error sincronizando lote tras crear reserva:", err);
         syncFailed();
       });

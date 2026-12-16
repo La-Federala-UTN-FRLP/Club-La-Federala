@@ -103,6 +103,28 @@ Pruebas nuevas en `TablaLotes.prioridad.test.jsx`, `PersonaSearchSelect.test.jsx
 
 Durante la validación se corrigieron fixtures de medición y pruebas que asumían IDs, tiempos o payloads distintos del contrato real. La primera corrida dirigida sin adaptar esperas de búsqueda dio 10 fallos de interacción. Los fallos de los fixtures nuevos incluyeron `id` en vez de `idPersona`, reutilización de un `Response` consumido y una consulta con un término presente en los propios datos sintéticos. También se corrigió un temporizador del editor que sobrevivía al desmontaje. El primer build local con Jest activo falló con EPERM al reemplazar el motor Prisma. Pasó al repetirlo después de la integración.
 
+## Revalidación después de D4.2
+
+El PR #449 se integró a `main` en `ecbddd7d2228f8c31685b38a4d3346cc3bec48f8`. La rama de #410 incorporó esa base en `4c085cd`. Las cifras de la sección anterior documentan la validación original. Esta sección registra la compatibilidad con D4.2 solicitada en la revisión de #450.
+
+- Las pruebas del mapa usan `startSession` y `endSession` de `session.js`. La prueba de imagen sigue verificando la renovación de la firma.
+- El selector y el panel reutilizan la identidad efectiva del transporte de D4.2 hasta terminar de leer y normalizar la respuesta. Las pruebas mantienen la misma cuenta, rol e inmobiliaria y simulan un cambio de sesión con el JSON del lote o de las personas todavía pendiente. La información anterior se descarta, y el mismo panel y buscador aceptan datos de la sesión vigente.
+- Una respuesta 401 tardía queda descartada por el transporte. El buscador no muestra un error de búsqueda por esa cancelación. La cobertura de `AuthProvider` y del transporte verifica también el 401 vigente, la conservación de la sesión ante 403 y el cierre de sesión. Las suites de sesiones del backend cubren expiración y revocación.
+- La referencia de #410 es **AI-073**. AI-071 y AI-072 corresponden a D4.2.
+- La corrida inicial tras incorporar D4.2 falló al resolver `auth/token` en la prueba del mapa. Una vez actualizado el fixture, las tres pruebas nuevas fallaron antes de extender el descarte hasta el cuerpo de la respuesta. La primera corrida de typecheck local usó un cliente Prisma generado antes de D4.2. Pasó después de regenerar el cliente.
+
+Se repitió la medición sobre `ecbddd7` sin #410 y sobre la rama adaptada. El mismo arnés pasó 12/12 en cada versión y reprodujo los conteos de la sección anterior. Para personas cuenta únicamente `GET /personas`. La señal de actividad `HEAD /personas?limit=1` es parte de D4.2 y se verifica en la suite de actividad por separado. El arnés simula el contexto de autenticación y cuenta tráfico de los componentes evaluados.
+
+| Validación sobre D4.2 | Resultado |
+| --- | --- |
+| Vitest general | 427/427 en 45 archivos. |
+| Vitest dirigido | 111/111 en 7 archivos, con sesión efectiva, mapa, buscador, documentos, transporte, actividad y medición. |
+| ESLint y guardas | 0 errores nuevos de ESLint. Pruebas del baseline 12/12 y guardas de preparación 9/9. |
+| Builds estándar y Hosting | Aprobados. Hosting rechazó el flag de desarrollo y el bundle pasó la comprobación de mismo origen. |
+| Prisma, typecheck y build del backend | Aprobados con el cliente regenerado de D4.2. |
+| Jest dirigido | 172/172 en 7 suites de identidad, cookies, CSRF, OpenAPI y filtros de personas. |
+| PostgreSQL descartable | 50/50 en 4 suites de rendimiento, sesiones, concurrencia y ciclo documental con PostgreSQL 17.12 y 75 migraciones aplicadas. |
+
 ## Criterios de aceptación
 
 | Criterio | Estado | Evidencia | Límite |
@@ -118,7 +140,7 @@ Durante la validación se corrigieron fixtures de medición y pruebas que asumí
 | CA-09 · Aislamiento | Verificado local | Dos inmobiliarias en PostgreSQL y reserva ajena o denegada en el panel. | Base descartable y datos ficticios. |
 | CA-10 · Medición | Verificado local | Arnés reutilizable, línea base, medición posterior y bytes del JSON sintético. | Métricas reproducen el fixture. |
 | CA-11 · Regresiones | Verificado local | Suites, builds y guardas registrados arriba. | Validación local. |
-| CA-12 · Documentación | Verificado local | Informe QA, OpenAPI y AI-071. | Revisión independiente pendiente. |
+| CA-12 · Documentación | Verificado local | Informe QA, OpenAPI y AI-073. | Revisión independiente pendiente. |
 
 ## Riesgos y limitaciones
 
@@ -154,6 +176,7 @@ frontend/src/components/Table/TablaLotes/TablaLotes.prioridad.test.jsx
 frontend/src/hooks/usePersonaSearch.js
 frontend/src/issue410.medicion.test.jsx
 frontend/src/lib/api/personas.js
+frontend/src/lib/http/http.js
 frontend/src/pages/Dashboard.jsx
 frontend/src/pages/Ventas.jsx
 ```
@@ -179,11 +202,11 @@ El listado de lotes ya contiene la prioridad y PostgreSQL permite búsqueda acot
 ## Cómo se validó
 
 - Reproducción instrumentada en el SHA base y en la rama.
-- Suites de frontend y backend, contratos OpenAPI, PostgreSQL 17, builds y Docker según la tabla de evidencia.
+- Suites de frontend y backend, contratos OpenAPI, PostgreSQL 17, builds y Docker según las tablas de evidencia. La revalidación tras D4.2 está registrada en este informe.
 
 ## Limitaciones
 
-Evidencia local con datos ficticios. La latencia productiva y la revisión independiente quedan pendientes.
+D4.2 se integró mediante #449 y la rama se adaptó a la identidad de sesión vigente. La integración de #450 queda sujeta a la revisión independiente y los checks del SHA actualizado. La latencia productiva queda pendiente.
 
 ## Documentación afectada
 

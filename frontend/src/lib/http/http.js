@@ -11,6 +11,21 @@ import { expireSession, getSession, noteActivity } from "../auth/session";
 const API_BASE = "/api";
 const SAFE_METHODS = new Set(["GET", "HEAD"]);
 
+function assertCurrentSession(session) {
+  if (session !== getSession()) throw new DOMException("La sesión cambió durante la solicitud", "AbortError");
+}
+
+/**
+ * Conserva la identidad efectiva hasta que termine la lectura, incluido el cuerpo si se consume
+ * dentro de request. Un cambio de sesión invalida los datos incluso al reingresar con la misma cuenta.
+ */
+export async function withCurrentSession(request) {
+  const session = getSession();
+  const result = await request();
+  assertCurrentSession(session);
+  return result;
+}
+
 /**
  * fetch a nuestra API sin interpretar el status. Para el resto de la app está `http()`; esto lo usan
  * directamente login, logout y la comprobación de identidad, donde un 401 no es "se venció la sesión".
@@ -42,7 +57,7 @@ export async function apiFetch(path, { method = "GET", headers, body, passive = 
     body: body != null ? (isMultipart ? body : JSON.stringify(body)) : undefined,
   });
 
-  if (session !== getSession()) throw new DOMException("La sesión cambió durante la solicitud", "AbortError");
+  assertCurrentSession(session);
   if (res.ok && !passive) noteActivity();
   return res;
 }

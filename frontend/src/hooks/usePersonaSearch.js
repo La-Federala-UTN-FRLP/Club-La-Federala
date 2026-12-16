@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { getAllPersonas } from "../lib/api/personas.js";
+import { withCurrentSession } from "../lib/http/http.js";
 
 const DEBOUNCE_MS = 300;
 const LIMIT = 10;
@@ -16,12 +17,16 @@ export default function usePersonaSearch(text, enabled) {
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const { personas } = await getAllPersonas({ q, limit: LIMIT }, { signal: controller.signal });
+        const { personas } = await withCurrentSession(() =>
+          getAllPersonas({ q, limit: LIMIT }, { signal: controller.signal }),
+        );
         if (!controller.signal.aborted) {
           setSettled({ q, results: personas.slice(0, LIMIT), error: false });
         }
-      } catch {
-        if (!controller.signal.aborted) setSettled({ q, results: [], error: true });
+      } catch (error) {
+        if (!controller.signal.aborted && error?.name !== "AbortError") {
+          setSettled({ q, results: [], error: true });
+        }
       }
     }, DEBOUNCE_MS);
 

@@ -123,7 +123,7 @@ export const getAllPersonas = async (params = {}, { signal } = {}) => {
       total
     };
   } catch (error) {
-    if (!signal?.aborted) console.error('Error al obtener personas:', error);
+    if (!signal?.aborted && error?.name !== 'AbortError') console.error('Error al obtener personas:', error);
     throw error;
   }
 };

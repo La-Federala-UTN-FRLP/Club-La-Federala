@@ -1,12 +1,12 @@
 // Respuestas tardías (#411) y autorización por acción en el panel del mapa (#410).
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLoteById } from "../../lib/api/lotes";
 import { getReservaActivaByLoteId } from "../../lib/api/reservas";
 import { getVentaAsociadaByLoteId } from "../../lib/api/ventas";
 import { getArchivosByLote, getFileSignedUrl } from "../../lib/api/archivos";
-import { setAccessToken, clearTokens } from "../../lib/auth/token";
+import { endSession, startSession } from "../../lib/auth/session";
 import LoteSidePanel from "./LoteSidePanel";
 
 const { toastEstable, auth } = vi.hoisted(() => ({
@@ -92,7 +92,12 @@ describe("LoteSidePanel: respuestas fuera de orden al cambiar de lote", () => {
     vi.mocked(getVentaAsociadaByLoteId).mockReset().mockResolvedValue(null);
     vi.mocked(getArchivosByLote).mockReset().mockResolvedValue([]);
     vi.mocked(getFileSignedUrl).mockReset().mockResolvedValue(null);
-    clearTokens();
+    startSession();
+  });
+
+  afterEach(() => {
+    endSession();
+    vi.unstubAllGlobals();
   });
 
   it("muestra el lote seleccionado aunque la respuesta del anterior llegue después", async () => {
@@ -189,8 +194,34 @@ describe("LoteSidePanel: respuestas fuera de orden al cambiar de lote", () => {
     expect(getVentaAsociadaByLoteId).toHaveBeenCalledTimes(1);
   });
 
+  it("descarta el detalle recibido durante el reingreso de la misma cuenta", async () => {
+    const json = diferido();
+    const anterior = new Response();
+    const leerJson = vi.spyOn(anterior, "json").mockReturnValue(json.promesa);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(anterior).mockImplementationOnce(async () =>
+      Response.json({ data: { ...lote(1), descripcion: "Datos de la sesión vigente" } }),
+    ));
+    const api = await vi.importActual("../../lib/api/lotes");
+    getLoteById.mockImplementation(api.getLoteById);
+
+    let view;
+    await act(async () => { view = render(panel(1)); });
+    expect(leerJson).toHaveBeenCalledOnce();
+
+    endSession();
+    startSession(); // Id, rol e inmobiliaria siguen siendo los mismos.
+    await act(async () => { json.resolver({ data: { ...lote(1), descripcion: "Datos de la sesión anterior" } }); });
+    expect(screen.queryByText(/Lote N° 1/)).not.toBeInTheDocument();
+    expect(getArchivosByLote).not.toHaveBeenCalled();
+
+    view.rerender(panel(1, { show: false }));
+    await act(async () => { view.rerender(panel(1)); });
+    expect(screen.getByText(/Lote N° 1/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Mostrar descripción" }));
+    expect(screen.getByText("Datos de la sesión vigente")).toBeInTheDocument();
+  });
+
   it("muestra la imagen del lote vigente y usa su firma renovada", async () => {
-    setAccessToken("fixture-session");
     getLoteById.mockImplementation(async (id) => ({ data: lote(id) }));
     getArchivosByLote.mockImplementation(async (id) => [{ id: id + 20, tipo: "IMAGEN" }]);
     getFileSignedUrl
