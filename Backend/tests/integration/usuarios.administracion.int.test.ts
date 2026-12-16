@@ -24,7 +24,12 @@ const admin = (metodo: Metodo, ruta: string, body?: object) => como(adminId)(met
 const gestor = (metodo: Metodo, ruta: string, body?: object) => como(gestorId)(metodo, ruta, body);
 const login = (email: string, password = CLAVE) => request(app).post('/api/auth/login').set(CSRF).send({ email, password });
 
-const alta = (n: string, rol: string, extra: object = {}) => ({ username: n, email: `${n}@federala.test`, password: CLAVE, rol, ...extra });
+const alta = (n: string, rol: string, extra: object = {}) => ({ username: n, email: `${n}@federala.test`, rol, ...extra });
+/** El recorrido real: un operador emite el enlace y el titular elige la contraseña. */
+const activar = async (id: number, password = CLAVE) => {
+    const { token } = (await admin('post', `/usuarios/${id}/enlaces/activacion`)).body.data;
+    return request(app).post('/api/auth/activar').set(CSRF).send({ token, password });
+};
 const eventos = async (targetUserId?: number) =>
     (await prisma.auditoriaUsuario.findMany({ where: { targetUserId }, orderBy: { id: 'asc' } }))
         .map(({ actorId, accion, detalles }) => ({ actorId, accion, detalles }));
@@ -44,6 +49,7 @@ describe('inmobiliaria y rol de la cuenta', () => {
         const a = await gestor('post', '/usuarios', { ...alta('quique', 'INMOBILIARIA', { inmobiliariaId: inmo.id }), username: 'Norte' });
         const b = await gestor('post', '/usuarios', { ...alta('maria', 'INMOBILIARIA', { inmobiliariaId: inmo.id }), username: 'Norte' });
         expect([a.status, b.status]).toEqual([201, 201]);
+        for (const { body } of [a, b]) expect((await activar(body.data.usuario.id)).status).toBe(200);
 
         const [la, lb] = [await login('quique@federala.test'), await login('maria@federala.test')];
         expect([la.body.data.user.inmobiliariaId, lb.body.data.user.inmobiliariaId]).toEqual([inmo.id, inmo.id]);
@@ -183,6 +189,7 @@ describe('ciclo de vida', () => {
     test('desactivar corta login y requests; reactivar devuelve la cuenta a ACTIVO con su historial', async () => {
         const creado = await admin('post', '/usuarios', alta('tecnico', 'TECNICO'));
         const id = creado.body.data.usuario.id;
+        await activar(id);
         expect((await login('tecnico@federala.test')).status).toBe(200);
         expect((await como(id)('get', '/lotes')).status).toBe(200);
 
@@ -201,22 +208,24 @@ describe('ciclo de vida', () => {
         expect(vuelta.body.data.user).toMatchObject({ id, estado: 'ACTIVO' });
         expect((await login('tecnico@federala.test')).status).toBe(200);
         expect(await eventos(id)).toEqual([
-            { actorId: adminId, accion: 'CREACION', detalles: { rol: 'TECNICO', estado: 'ACTIVO', inmobiliariaId: null } },
+            { actorId: adminId, accion: 'CREACION', detalles: { rol: 'TECNICO', estado: 'PENDIENTE_ACTIVACION', inmobiliariaId: null } },
+            { actorId: adminId, accion: 'EMISION_ENLACE', detalles: { tipo: 'ACTIVACION', enlaceId: expect.any(Number), reemplazaAnterior: false } },
+            { actorId: null, accion: 'ACTIVACION', detalles: { enlaceId: expect.any(Number), emitidoPor: adminId } },
             { actorId: gestorId, accion: 'DESACTIVACION', detalles: { anterior: 'ACTIVO', nuevo: 'INACTIVO' } },
             { actorId: gestorId, accion: 'REVOCACION_SESIONES', detalles: { motivos: ['DESACTIVACION'], sesiones: 1 } },
             { actorId: gestorId, accion: 'REACTIVACION', detalles: { anterior: 'INACTIVO', nuevo: 'ACTIVO' } },
         ]);
     });
 
-    test('una cuenta nunca activada no entra, no se activa por la API y vuelve a pendiente al reactivarla', async () => {
-        const { password: _, ...sinClave } = alta('nueva', 'TECNICO');
-        const creado = await admin('post', '/usuarios', sinClave);
+    test('una cuenta nunca activada no entra, no se activa desde la administración y vuelve a pendiente al reactivarla', async () => {
+        expect((await admin('post', '/usuarios', { ...alta('nueva', 'TECNICO'), password: CLAVE })).status).toBe(400);
+        const creado = await admin('post', '/usuarios', alta('nueva', 'TECNICO'));
         const { id, estado } = creado.body.data.usuario;
         expect(estado).toBe('PENDIENTE_ACTIVACION');
 
         expect((await login('nueva@federala.test')).status).toBe(401);
         expect((await como(id)('get', '/lotes')).status).toBe(401);
-        expect((await admin('put', `/usuarios/${id}`, { password: CLAVE })).status).toBe(409);
+        expect((await admin('put', `/usuarios/${id}`, { password: CLAVE })).status).toBe(400);
         expect((await admin('put', `/usuarios/${id}`, { estado: 'ACTIVO' })).status).toBe(400);
         expect((await admin('patch', `/usuarios/${id}/reactivar`)).status).toBe(409);
 
@@ -267,18 +276,19 @@ describe('respuestas y auditoría', () => {
     test('ninguna respuesta de usuarios ni el login exponen contraseña, hash o datos internos', async () => {
         const creado = await admin('post', '/usuarios', alta('tecnico', 'TECNICO'));
         const id = creado.body.data.usuario.id;
+        const activada = await activar(id);
         const { password: hash } = await prisma.user.findUniqueOrThrow({ where: { id } });
         const respuestas = [
-            creado, await gestor('get', '/usuarios'), await gestor('get', `/usuarios/${id}`),
-            await admin('put', `/usuarios/${id}`, { password: 'otra-clave-1' }), await admin('patch', `/usuarios/${id}/desactivar`),
-            await admin('patch', `/usuarios/${id}/reactivar`), await login('tecnico@federala.test', 'otra-clave-1'),
+            creado, activada, await gestor('get', '/usuarios'), await gestor('get', `/usuarios/${id}`),
+            await admin('put', `/usuarios/${id}`, { username: 'otro' }), await admin('patch', `/usuarios/${id}/desactivar`),
+            await admin('patch', `/usuarios/${id}/reactivar`), await login('tecnico@federala.test'),
         ];
         for (const r of respuestas) {
             expect(r.status).toBeLessThan(300);
             expect(r.text).not.toMatch(/password|activadoAt|argon2/);
             expect(r.text.includes(hash!)).toBe(false);
         }
-        expect(Object.keys(respuestas[1].body.data[0]).sort()).toEqual(['createdAt', 'email', 'estado', 'id', 'inmobiliaria', 'role', 'username']);
+        expect(Object.keys(respuestas[2].body.data[0]).sort()).toEqual(['createdAt', 'email', 'estado', 'id', 'inmobiliaria', 'role', 'username']);
         expect(JSON.stringify(await prisma.auditoriaUsuario.findMany())).not.toMatch(/clave|argon2/);
     });
 

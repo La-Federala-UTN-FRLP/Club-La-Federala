@@ -1,15 +1,14 @@
 // Sesiones opacas persistidas (D4.2A). PostgreSQL es la única fuente de verdad: no hay caché, así que
 // una revocación rige desde el siguiente request.
 //
-// La credencial son 256 bits aleatorios que solo viajan en la cookie; en la base queda su SHA-256. Con
-// esa entropía no hace falta un hash lento: no hay nada que adivinar por fuerza bruta.
+// La credencial (utils/credencial.ts) solo viaja en la cookie; en la base queda su hash.
 //
 // Los plazos se calculan con el reloj de la aplicación, tanto al escribir como al comparar.
-import { createHash, randomBytes } from 'node:crypto';
 import prisma from '../config/prisma';
 import type { Prisma } from '../generated/prisma';
 import { aIdentidad, esIdentidadOperativa, SELECT_IDENTIDAD, type AuthIdentity } from './authIdentity.service';
 import { registrarEvento, type UsuarioActor } from './auditoriaUsuario.service';
+import { esCredencial, generarCredencial, hashCredencial } from '../utils/credencial';
 
 const MINUTO = 60 * 1000;
 export const SESION_DURACION_MS = 12 * 60 * MINUTO;
@@ -19,10 +18,6 @@ export const SESION_INACTIVIDAD_MS = 30 * MINUTO;
 export const SESION_ACTIVIDAD_INTERVALO_MS = MINUTO;
 export const SESION_RETENCION_MS = 30 * 24 * 60 * MINUTO;
 
-// 32 bytes en base64url. Cualquier otra cosa (un JWT, por ejemplo) se descarta sin consultar la base.
-const FORMATO_CREDENCIAL = /^[A-Za-z0-9_-]{43}$/;
-
-const hashCredencial = (credencial: string) => createHash('sha256').update(credencial).digest('hex');
 const antes = (ahora: Date, ms: number) => new Date(ahora.getTime() - ms);
 
 /** Condición única de vigencia: la usan la validación y la renovación de actividad. */
@@ -34,7 +29,7 @@ const vigente = (ahora: Date) => ({
 
 /** Crea la sesión y devuelve la credencial, que no se puede volver a obtener. */
 export async function crearSesion(tx: Prisma.TransactionClient, userId: number, ahora = new Date()): Promise<string> {
-    const credencial = randomBytes(32).toString('base64url');
+    const credencial = generarCredencial();
     await tx.sesion.create({
         data: {
             userId,
@@ -55,7 +50,7 @@ export async function validarSesion(
     credencial: string,
     { renovarActividad = true, ahora = new Date() }: { renovarActividad?: boolean; ahora?: Date } = {},
 ): Promise<AuthIdentity | null> {
-    if (!FORMATO_CREDENCIAL.test(credencial)) return null;
+    if (!esCredencial(credencial)) return null;
     const sesion = await prisma.sesion.findUnique({
         where: { tokenHash: hashCredencial(credencial), ...vigente(ahora) },
         select: { id: true, lastActivityAt: true, user: { select: SELECT_IDENTIDAD } },
@@ -80,7 +75,7 @@ export async function validarSesion(
 
 /** Cierra la sesión de esa credencial. No hace nada si no existe o ya estaba cerrada. */
 export async function revocarSesion(credencial: string, db: Prisma.TransactionClient = prisma): Promise<void> {
-    if (!FORMATO_CREDENCIAL.test(credencial)) return;
+    if (!esCredencial(credencial)) return;
     await db.sesion.updateMany({
         where: { tokenHash: hashCredencial(credencial), revokedAt: null },
         data: { revokedAt: new Date() },
@@ -88,12 +83,13 @@ export async function revocarSesion(credencial: string, db: Prisma.TransactionCl
 }
 
 /**
- * Cierra todas las sesiones de una cuenta por un cambio administrativo y lo audita si había alguna sin
- * cerrar. Llamar con el lock de administración tomado (usuarioLock.ts), en la transacción del cambio.
+ * Cierra todas las sesiones de una cuenta y lo audita si había alguna sin cerrar. Va en la transacción del
+ * cambio que lo motiva, con el lock de administración tomado o con la cuenta bloqueada (usuarioLock.ts).
+ * `actor` es null cuando la cierra quien recuperó la cuenta con un enlace.
  */
 export async function revocarSesionesDeUsuario(
     tx: Prisma.TransactionClient,
-    actor: UsuarioActor,
+    actor: UsuarioActor | null,
     userId: number,
     motivos: string[],
 ): Promise<void> {

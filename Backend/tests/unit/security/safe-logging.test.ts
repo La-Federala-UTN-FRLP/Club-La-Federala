@@ -96,7 +96,7 @@ describe('POST /api/auth/login — no expone credenciales en logs', () => {
 });
 
 describe('POST /api/usuarios — alta sin contraseña en logs', () => {
-    test('el service recibe el body parseado (username recortado, password exacta) y la contraseña no aparece en consola', async () => {
+    test('el service recibe el body parseado (username recortado)', async () => {
         createUserMock.mockResolvedValue({ id: 10 });
 
         const res = await request(app)
@@ -104,7 +104,6 @@ describe('POST /api/usuarios — alta sin contraseña en logs', () => {
             .set(authHeader('ADMINISTRADOR'))
             .send({
                 username: '  nuevo.usuario  ',
-                password: `  ${SECRET_PASSWORD}  `,
                 rol: 'GESTOR',
                 email: 'nuevo@example.com',
             });
@@ -112,12 +111,18 @@ describe('POST /api/usuarios — alta sin contraseña en logs', () => {
         expect(res.status).toBe(201);
         expect(createUserMock).toHaveBeenCalledWith({
             username: 'nuevo.usuario',
-            // La password es una secuencia exacta: no se recorta (los espacios forman parte de ella)
-            password: `  ${SECRET_PASSWORD}  `,
             rol: 'GESTOR',
             email: 'nuevo@example.com',
         }, expect.objectContaining({ role: 'ADMINISTRADOR' }));
+    });
+
+    test('la contraseña de un cliente del contrato anterior se rechaza y no aparece en consola ni en la respuesta', async () => {
+        const res = await request(app).post('/api/usuarios').set(authHeader('ADMINISTRADOR'))
+            .send({ username: 'nuevo', password: SECRET_PASSWORD, rol: 'GESTOR', email: 'nuevo@example.com' });
+        expect(res.status).toBe(400);
+        expect(createUserMock).not.toHaveBeenCalled();
         expect(consoleOutput()).not.toContain(SECRET_PASSWORD);
+        expect(res.text).not.toContain(SECRET_PASSWORD);
     });
 });
 
@@ -150,7 +155,7 @@ describe('authenticate — rechazo sin la credencial en logs', () => {
         createUserMock.mockRejectedValue(new Error(`falló con Cookie: __session=${credencial}; hash $argon2id$v=19$m=19456,t=2,p=1$c2Fs$aGFzaA`));
 
         const res = await request(app).post('/api/usuarios').set(authHeader('ADMINISTRADOR'))
-            .send({ username: 'nuevo', password: SECRET_PASSWORD, rol: 'GESTOR', email: 'nuevo@example.com' });
+            .send({ username: 'nuevo', rol: 'GESTOR', email: 'nuevo@example.com' });
 
         expect(res.status).toBe(500);
         for (const texto of [consoleOutput(), JSON.stringify(res.body)]) {

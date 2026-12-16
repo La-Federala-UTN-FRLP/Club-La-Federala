@@ -42,6 +42,9 @@ test.each<[string, Record<string, string>]>([
 
 test.each([
     ['post', '/api/auth/logout'],
+    ['post', '/api/auth/activar'],
+    ['post', '/api/auth/recuperar'],
+    ['post', '/api/usuarios/3/enlaces/activacion'],
     ['post', '/api/lotes'],
     ['put', '/api/usuarios/3'],
     ['patch', '/api/usuarios/3/desactivar'],

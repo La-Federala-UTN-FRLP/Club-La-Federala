@@ -57,4 +57,28 @@ router.patch(
     validateParams(getUsuarioSchema),
     usuarioController.reactivarUsuario);
 
+// POST /api/Usuarios/:id/enlaces/activacion
+router.post(
+    '/:id/enlaces/activacion',
+    authenticate,
+    authorize('ADMINISTRADOR', 'GESTOR'),
+    validateParams(getUsuarioSchema),
+    usuarioController.emitirEnlaceActivacion);
+
+// POST /api/Usuarios/:id/enlaces/recuperacion
+router.post(
+    '/:id/enlaces/recuperacion',
+    authenticate,
+    authorize('ADMINISTRADOR', 'GESTOR'),
+    validateParams(getUsuarioSchema),
+    usuarioController.emitirEnlaceRecuperacion);
+
+// PATCH /api/Usuarios/:id/enlaces/revocar
+router.patch(
+    '/:id/enlaces/revocar',
+    authenticate,
+    authorize('ADMINISTRADOR', 'GESTOR'),
+    validateParams(getUsuarioSchema),
+    usuarioController.revocarEnlaces);
+
 export const usuarioRoutes = router;

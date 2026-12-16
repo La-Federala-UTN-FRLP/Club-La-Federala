@@ -1,6 +1,6 @@
 # Identidad y acceso (D4)
 
-Decisiones del rediseño de identidades, roles y autenticación (#402, #403, #404, #406, #407) y qué parte está implementada. D4.1 y D4.2 están completas en el código; D4.2 todavía no se desplegó. D4.3 (administración de usuarios, activación y recuperación) no está implementada. El detalle de cada request autenticado está en [backend.md](backend.md#seguridad); las reglas funcionales, en [RN-010](../domain/reglas-negocio.md).
+Decisiones del rediseño de identidades, roles y autenticación (#402, #403, #404, #406, #407) y qué parte está implementada. D4.1 y D4.2 están completas en el código; D4.2 todavía no se desplegó. De D4.3 está implementado el backend de activación y recuperación (D4.3A, #402 y #405); faltan las pantallas, el cambio de la propia contraseña y el alta del primer administrador. El detalle de cada request autenticado está en [backend.md](backend.md#seguridad); las reglas funcionales, en [RN-010](../domain/reglas-negocio.md).
 
 ## Decisiones generales aprobadas
 
@@ -39,8 +39,8 @@ PostgreSQL garantiza la coherencia con dos `CHECK` que Prisma no puede expresar 
 
 | Operación | Resultado |
 |---|---|
-| Crear con contraseña | `ACTIVO`. Es el flujo de prueba previo, que se mantiene hasta que existan los enlaces de activación. |
-| Crear sin contraseña | `PENDIENTE_ACTIVACION`. No puede entrar y todavía no hay forma de activarla; asignarle una contraseña responde `409`. |
+| Crear | `PENDIENTE_ACTIVACION`, sin contraseña. No puede entrar. |
+| Activar con un [enlace](#implementado-en-d43a-backend-activación-y-recuperación) | `ACTIVO`, con la contraseña que eligió su titular y `activadoAt`. |
 | Desactivar | `INACTIVO`. Conserva identidad, inmobiliaria e historial. |
 | Reactivar | `ACTIVO` si tiene `activadoAt`; si no, `PENDIENTE_ACTIVACION`. |
 
@@ -53,7 +53,7 @@ Dar de baja una inmobiliaria corta el acceso de todas sus cuentas sin cambiar su
 | | ADMINISTRADOR | GESTOR | INMOBILIARIA, TECNICO |
 |---|---|---|---|
 | Ver usuarios | Todos | Todos | No |
-| Crear, editar, desactivar y reactivar | Cualquier cuenta | Solo `TECNICO` e `INMOBILIARIA`, y solo con esos roles como destino | No |
+| Crear, editar, desactivar, reactivar, y generar o revocar enlaces | Cualquier cuenta | Solo `TECNICO` e `INMOBILIARIA`, y solo con esos roles como destino | No |
 
 Un GESTOR tampoco puede editar su propia cuenta por esta vía: es una cuenta `GESTOR`.
 
@@ -61,13 +61,13 @@ Un GESTOR tampoco puede editar su propia cuenta por esta vía: es una cuenta `GE
 
 Siempre queda al menos un administrador operativo: rol `ADMINISTRADOR`, estado `ACTIVO` y activación completada. Desactivar o cambiar el rol del último responde `409`.
 
-Crear, editar, desactivar y reactivar cuentas toman primero el mismo lock transaccional de PostgreSQL (`pg_advisory_xact_lock`, `src/services/usuarioLock.ts`) y después leen el rol vigente del actor, el de la cuenta objetivo y los administradores restantes. Bloquear solo la fila del usuario no alcanza: dos administradores que se desactivan entre sí tocan filas distintas. La inmobiliaria a vincular se lee con `FOR SHARE`, que se serializa con su baja. El orden es administración → inmobiliaria → usuario.
+Crear, editar, desactivar y reactivar cuentas, y generar o revocar enlaces, toman primero el mismo lock transaccional de PostgreSQL (`pg_advisory_xact_lock`, `src/services/usuarioLock.ts`) y después leen el rol vigente del actor, el de la cuenta objetivo y los administradores restantes. Bloquear solo la fila del usuario no alcanza: dos administradores que se desactivan entre sí tocan filas distintas. La inmobiliaria a vincular se lee con `FOR SHARE`, que se serializa con su baja. El orden es administración → inmobiliaria → usuario.
 
 Una base sin administradores no bloquea nada: la regla solo actúa cuando una operación le quita esa condición a una cuenta.
 
 ### Auditoría
 
-Registra creación, cambio de rol, de email y de inmobiliaria, desactivación y reactivación: quién, sobre quién, cuándo y los valores anterior y nuevo. El evento se escribe en la misma transacción que el cambio, así que una operación rechazada o revertida no deja rastro. No registra contraseñas, hashes, tokens ni datos personales más allá del email que cambió, ni los cambios de nombre visible. No hay endpoint de consulta. D4.2A agrega el cambio de contraseña y la revocación de sesiones ([detalle](#auditoría-y-logs)).
+Registra creación, cambio de rol, de email y de inmobiliaria, desactivación y reactivación: quién, sobre quién, cuándo y los valores anterior y nuevo. El evento se escribe en la misma transacción que el cambio, así que una operación rechazada o revertida no deja rastro. No registra contraseñas, hashes, tokens ni datos personales más allá del email que cambió, ni los cambios de nombre visible. No hay endpoint de consulta. D4.2A agrega la revocación de sesiones ([detalle](#auditoría-y-logs)) y D4.3A, los [enlaces](#auditoría-de-los-enlaces).
 
 ### Migración
 
@@ -144,7 +144,7 @@ Una cuenta puede tener varias sesiones a la vez y cada una se cierra por separad
 - **Todo `POST`, `PUT`, `PATCH` y `DELETE` lleva `X-CSRF-Protection: 1`**, incluidos login y logout.
 - **`401`** significa que no hay sesión vigente: ir al login. **`403`** conserva la sesión: falta permiso o, con código `CSRF_REJECTED`, la request no pasó el control de origen. **`429`** trae `Retry-After` en segundos. **`500`** no dice nada sobre la sesión: no hay que cerrarla ni mostrar "credenciales inválidas".
 - **Consultas automáticas:** las que no nacen de una acción del usuario (polling, refrescos, chequeos) llevan `X-Session-Activity: passive`, que valida la sesión sin renovarla. `/auth/me` nunca la renueva.
-- Si un administrador cambia su propia contraseña, rol o email, su sesión también se cierra: la respuesta llega bien y el siguiente request da `401`.
+- Si un administrador cambia su propio rol o email, su sesión también se cierra: la respuesta llega bien y el siguiente request da `401`.
 - Iniciar sesión con una cookie vigente cierra la sesión anterior de ese navegador. Un login fallido no la toca.
 
 ### Revocación y concurrencia
@@ -152,7 +152,7 @@ Una cuenta puede tener varias sesiones a la vez y cada una se cierra por separad
 | Cambio | Sesiones que cierra |
 |---|---|
 | Logout | Solo la actual |
-| Desactivar la cuenta, o cambiar contraseña, rol, email o inmobiliaria | Todas las de la cuenta |
+| Desactivar la cuenta, cambiar su rol, email o inmobiliaria, o recuperarla con un enlace | Todas las de la cuenta |
 | Dar de baja la inmobiliaria | Todas las de sus cuentas |
 | Cambiar el nombre visible, o guardar sin cambios | Ninguna |
 
@@ -165,7 +165,7 @@ La revocación va en la misma transacción que el cambio: se confirman los dos o
 
 Si durante un login alguien desactiva y reactiva la cuenta sin cambiar nada más, el login se admite: las credenciales verificadas siguen vigentes al crear la sesión, y no se recupera ninguna anterior.
 
-El orden de locks es administración → inmobiliaria → usuario → sesiones, en todos los caminos. La baja de una inmobiliaria toma también el lock de administración, para que no se le vincule una cuenta mientras se cierran sus sesiones.
+El orden de locks es administración → inmobiliaria → usuario → enlaces → sesiones, en todos los caminos. La baja de una inmobiliaria toma también el lock de administración, para que no se le vincule una cuenta mientras se cierran sus sesiones.
 
 ### Cookies y CSRF
 
@@ -200,7 +200,7 @@ Todos responden el mismo `429`, sin indicar cuál actuó; el motivo queda en el 
 
 ### Auditoría y logs
 
-`AuditoriaUsuario` suma dos acciones: `CAMBIO_PASSWORD`, sin detalles, y `REVOCACION_SESIONES`, con los motivos y la cantidad de sesiones cerradas (solo si había alguna). Los inicios de sesión correctos y rechazados y los `429` van al log estructurado, con `userId` cuando la cuenta existe y sin el email escrito. Nunca se registran contraseñas, hashes, credenciales ni las cabeceras `Cookie` y `Set-Cookie`.
+`AuditoriaUsuario` suma dos acciones: `CAMBIO_PASSWORD`, sin detalles (retirada en D4.3A), y `REVOCACION_SESIONES`, con los motivos y la cantidad de sesiones cerradas (solo si había alguna). Los inicios de sesión correctos y rechazados y los `429` van al log estructurado, con `userId` cuando la cuenta existe y sin el email escrito. Nunca se registran contraseñas, hashes, credenciales ni las cabeceras `Cookie` y `Set-Cookie`.
 
 ### Limpieza
 
@@ -270,6 +270,129 @@ Límites conocidos:
 - A las 12 horas la sesión vence aunque haya actividad. No hay aviso previo.
 - Lo que estaba escrito en un formulario se pierde si la sesión vence antes de guardar. Después de entrar se vuelve a la misma pantalla, pero ninguna escritura se reenvía sola.
 
+## Implementado en D4.3A (backend): activación y recuperación
+
+El titular elige su contraseña y nadie más la conoce. Un operador genera un enlace de un solo uso y lo entrega por un medio externo (WhatsApp, en persona); el sistema no manda correos. **Todavía no hay pantallas:** ni para generar el enlace ni para usarlo (ver [cómo operar mientras tanto](#operar-sin-pantallas)).
+
+### Ciclo de un enlace
+
+| | Activación | Recuperación |
+|---|---|---|
+| Para una cuenta | `PENDIENTE_ACTIVACION` | `ACTIVO` |
+| Duración | 48 horas | 30 minutos |
+| Al generarlo | Nada cambia en la cuenta | La contraseña y las sesiones siguen valiendo |
+| Al usarlo | Fija la contraseña, pasa a `ACTIVO` y registra `activadoAt` | Reemplaza la contraseña y cierra todas las sesiones; `activadoAt` no cambia |
+
+En los dos casos la inmobiliaria de la cuenta tiene que estar operativa, y usar el enlace no inicia sesión: después hay que entrar con la contraseña nueva. Un enlace no sirve para lo que hace el otro.
+
+Cada cuenta tiene como mucho un enlace sin usar de cada tipo. Generar otro invalida el anterior. Además, los enlaces vigentes se revocan al desactivar la cuenta, al cambiar su rol, email o inmobiliaria, al dar de baja su inmobiliaria y a pedido. Reactivar no los recupera: hay que generar uno nuevo.
+
+### Modelo
+
+`EnlaceAcceso` guarda el SHA-256 de una credencial aleatoria de 256 bits, nunca la credencial, que sale una sola vez en la respuesta de la emisión.
+
+| Columna | Significado |
+|---|---|
+| `userId`, `tipo` | De quién es y si es `ACTIVACION` o `RECUPERACION`. |
+| `tokenHash` | SHA-256 de la credencial; único. |
+| `createdById` | Operador que lo generó. |
+| `createdAt`, `expiresAt` | Emisión y vencimiento. |
+| `consumedAt`, `revokedAt` | Cuándo se usó o se revocó. Si las dos son `null` y no venció, está vigente. |
+
+La migración `20261217120000_enlaces_acceso` es aditiva. Incluye dos garantías que Prisma no expresa y que `prisma migrate diff` no compara:
+
+- `EnlaceAcceso_fechas_check`: el vencimiento es posterior a la emisión, y un enlace no puede estar usado y revocado a la vez;
+- `EnlaceAcceso_abierto_key`: índice único parcial por cuenta y tipo sobre los enlaces sin usar ni revocar.
+
+También permite `AuditoriaUsuario.actorId` nulo (ver [Auditoría](#auditoría-de-los-enlaces)). El backend anterior funciona con este esquema, así que volver a él no exige revertir la migración; las cuentas pendientes quedarían sin forma de activarse. En staging, `federala_app` necesita permisos sobre `EnlaceAcceso` y su secuencia, con la misma comprobación que [para `Sesion`](#transición-en-staging).
+
+### Contrato HTTP de los enlaces
+
+| Endpoint | Quién | Éxito | Errores propios |
+|---|---|---|---|
+| `POST /api/usuarios/:id/enlaces/activacion` | ADMINISTRADOR; GESTOR solo para TECNICO e INMOBILIARIA | `201` `{ data: { token, tipo, expiresAt } }` | `403`, `404`, `409` si la cuenta no está pendiente o su inmobiliaria está de baja |
+| `POST /api/usuarios/:id/enlaces/recuperacion` | Ídem | Ídem | Ídem, si la cuenta no está activa |
+| `PATCH /api/usuarios/:id/enlaces/revocar` | Ídem | `200` `{ data: { revocados } }`, también si no había | `403`, `404` |
+| `POST /api/auth/activar` `{ token, password }` | Público | `200` `{ success, message }` | `400`, `429` |
+| `POST /api/auth/recuperar` `{ token, password }` | Público | Ídem | Ídem |
+
+- **La API devuelve el token, no una URL.** El frontend arma `/activar#token=…` o `/recuperar#token=…` con su propia dirección. El fragmento no viaja al servidor, así que no queda en logs, en `Referer` ni en proxies. El backend nunca usa la cabecera `Host` para construir enlaces.
+- **El token se envía solo en el body de un `POST`.** Las dos rutas públicas exigen las cabeceras CSRF, como el resto de la API, y sus respuestas no se guardan en caché.
+- **`400 ENLACE_INVALIDO`** es la única respuesta de un enlace que no sirve: no distingue si no existe, es de otro tipo, venció, se usó, se revocó o la cuenta ya no puede usarlo. Tampoco devuelve datos de la cuenta cuando sale bien.
+- **`400 VALIDATION_ERROR`** indica que la contraseña no cumple la política. No gasta el enlace.
+- No hay una consulta previa para saber si un enlace sirve: se sabe al usarlo.
+
+Un administrador puede generar un enlace para su propia cuenta. Es la única forma de cambiar su contraseña hasta que exista ese flujo (D4.3C).
+
+### Concurrencia
+
+Usar un enlace no toma el lock de administración, para que una persona activando su cuenta no espere a la administración ni al revés. Se ordena con las demás operaciones por la fila de la cuenta:
+
+1. Comprueba que el enlace esté vigente y la cuenta pueda usarlo. Si no, termina sin calcular ningún hash.
+2. Calcula Argon2id, sin transacción ni locks.
+3. En una transacción corta bloquea la inmobiliaria (`FOR SHARE`) y la cuenta (`FOR NO KEY UPDATE`), vuelve a leer todo y marca el enlace como usado con un `UPDATE` condicional. Si algo cambió, no escribe nada.
+
+| A la vez | Resultado |
+|---|---|
+| Dos emisiones del mismo tipo | Se hacen una después de la otra; sirve solo el último enlace. |
+| Dos usos del mismo enlace | Uno fija su contraseña; el otro recibe `ENLACE_INVALIDO`. |
+| Usarlo y regenerarlo, revocarlo, desactivar la cuenta, cambiar su rol, email o inmobiliaria, o dar de baja la inmobiliaria | Si el cambio confirma primero, el enlace ya no sirve. Si el uso confirma primero, el cambio espera y se aplica sobre la cuenta ya activada o recuperada. |
+| Recuperar la cuenta e iniciar sesión con la contraseña anterior | Si la recuperación confirma primero, el login se rechaza. Si el login confirma primero, la recuperación cierra también esa sesión. |
+
+Desactivar también bloquea la cuenta antes de leer su estado: así registra el que tenía de verdad si la activación se confirmó en el medio. El orden de locks es administración → inmobiliaria → usuario → enlaces → sesiones.
+
+### Límites de los enlaces
+
+Son independientes de los del login: agotarlos no impide entrar a nadie. Las dos rutas públicas comparten contadores y solo cuentan los `400`.
+
+| Límite | Máximo |
+|---|---|
+| General | 600 rechazos por minuto en todo el proceso, solo de enlaces que consultaron la base |
+| Por origen | 50 rechazos cada 15 minutos, solo con un origen confiable |
+| Capacidad | El tope de operaciones Argon2id, que sí se comparte con el login |
+
+No protegen la credencial, que no se puede adivinar: acotan las consultas que provoca quien manda enlaces inventados. Cada consulta es una búsqueda por índice único, así que el límite general es alto: agotarlo exige un ataque sostenido, no unos pocos pedidos por segundo. Una contraseña que no cumple la política o un token sin forma de credencial no consultan la base y no cuentan para el general, así que un titular que se equivoca no gasta el cupo de todos. Limitaciones:
+
+- viven en la memoria del proceso, como [los del login](#límites-del-login), y en Cloud Run el límite por origen tampoco actúa;
+- un ataque sostenido que supere el límite general puede demorar las activaciones y recuperaciones mientras dure, y el enlace de recuperación vence a los 30 minutos. Se resuelve del todo cuando el límite por cliente funcione en Cloud Run ([#407](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/issues/407)).
+
+### Auditoría de los enlaces
+
+| Acción | Actor | Detalles |
+|---|---|---|
+| `EMISION_ENLACE` | Operador | Tipo, id del enlace y si reemplaza a uno sin usar |
+| `REVOCACION_ENLACES` | Operador | Motivos y cantidad. Solo si había alguno vigente |
+| `ACTIVACION`, `RECUPERACION` | `null` | Id del enlace y `emitidoPor`, el id del operador que lo generó |
+
+El actor nulo significa que lo hizo quien presentó el enlace, sin una sesión que lo identifique: atribuirlo al operador o al titular sería suponer. El cierre de sesiones por una recuperación también queda sin actor. Ningún evento guarda la credencial, su hash ni una URL. `CAMBIO_PASSWORD` ya no se registra; queda en los eventos anteriores.
+
+### Limpieza de enlaces
+
+El mismo job que limpia las sesiones borra los enlaces que vencieron hace más de 30 días, se hayan usado o no. Los eventos de auditoría quedan.
+
+### Contraseñas fijadas por la administración: retiradas
+
+`POST` y `PUT /api/usuarios` ya no aceptan `password`: responden `400` en vez de ignorarla, para que quien todavía la mande sepa que no se fijó. Toda cuenta creada por la API nace `PENDIENTE_ACTIVACION`. Las cuentas que ya estaban activas no cambian y el frontend actual no usaba esa función.
+
+Los seeds de desarrollo, QA y demo siguen creando cuentas activas con contraseña, pero escriben directo en la base, con sus propias protecciones: no hay ninguna excepción en la API. Al rotar una contraseña también revocan los enlaces.
+
+### Operar sin pantallas
+
+Hasta D4.3B los enlaces se generan y se usan por API. Desde el sitio, con la sesión de un operador abierta, en la consola del navegador:
+
+```js
+const api = (ruta, body) => fetch(`/api${ruta}`, {
+  method: 'POST',
+  headers: { 'X-CSRF-Protection': '1', 'Content-Type': 'application/json' },
+  body: JSON.stringify(body ?? {}),
+}).then((r) => r.json());
+
+await api('/usuarios/<id>/enlaces/activacion');               // operador: devuelve data.token
+await api('/auth/activar', { token: '<token>', password: '<contraseña>' }); // titular
+```
+
+El token vale como la contraseña mientras esté vigente: entregarlo solo a su titular, por un canal privado, sin dejarlo en tickets ni capturas.
+
 ## Transición desde JWT y bcrypt
 
 Un hash bcrypt no se puede convertir a Argon2id sin conocer la contraseña, así que hay que fijar una nueva. Es viable porque local, QA y staging solo tienen cuentas ficticias. Ningún procedimiento borra ni recrea usuarios: conservan id, inmobiliaria, historial y auditoría. **No usar una contraseña común para varias cuentas.**
@@ -277,9 +400,9 @@ Un hash bcrypt no se puede convertir a Argon2id sin conocer la contraseña, así
 | Entorno | Procedimiento |
 |---|---|
 | Local | Volver a correr `npm run seed:qa` para las cuentas con las que se entra. `npm run seed:core` renueva las suyas con contraseñas aleatorias que nadie conoce: no sirven para iniciar sesión. |
-| QA local | Volver a correr `npm run seed:qa`, con las `QA_PASS_*` de `.env.qa`. También cierra las sesiones abiertas de esas cuentas. |
+| QA local | Volver a correr `npm run seed:qa`, con las `QA_PASS_*` de `.env.qa`. También cierra las sesiones y revoca los enlaces de esas cuentas. |
 | Staging, cuentas demo | `staging-seed plan` y `apply` con `--rotate-passwords`. Genera una contraseña por cuenta y la entrega en un sobre cifrado: [dataset-demo-staging.md](../cloud/g4/dataset-demo-staging.md). |
-| Otras cuentas | Un administrador que ya pueda entrar les fija una contraseña con `PUT /api/usuarios/:id`. |
+| Otras cuentas | Un administrador que ya pueda entrar les genera un enlace de recuperación ([cómo, sin pantallas](#operar-sin-pantallas)). |
 | Nadie puede entrar | Restablecer una sola cuenta `ADMINISTRADOR` con el procedimiento de abajo y, desde ella, las demás. |
 
 **Restablecer una cuenta desde la base.** Solo para cuentas ficticias de desarrollo o staging; lo ejecuta una persona con acceso de escritura, después de revisar el resultado del `SELECT`:
@@ -292,6 +415,8 @@ Un hash bcrypt no se puede convertir a Argon2id sin conocer la contraseña, así
    UPDATE "User" SET "password" = '<hash>' WHERE "email" = '<email>';
    UPDATE "Sesion" SET "revokedAt" = now() AT TIME ZONE 'UTC'
     WHERE "revokedAt" IS NULL AND "userId" = (SELECT "id" FROM "User" WHERE "email" = '<email>');
+   UPDATE "EnlaceAcceso" SET "revokedAt" = now() AT TIME ZONE 'UTC'
+    WHERE "consumedAt" IS NULL AND "revokedAt" IS NULL AND "userId" = (SELECT "id" FROM "User" WHERE "email" = '<email>');
    COMMIT;  -- ROLLBACK si el SELECT no devolvió exactamente la cuenta esperada
    ```
    Cada `UPDATE` de `User` tiene que afectar una fila. La cuenta debe estar `ACTIVO` y con `activadoAt`; este paso no la activa.
@@ -306,24 +431,25 @@ La API y el frontend nuevos se publican juntos: ninguno funciona con la versión
 **Antes del CD**
 
 1. **Backup a demanda** de Cloud SQL, y confirmar que terminó ([backups](../cloud/g5/recuperacion.md)).
-2. **Permisos.** La migración no otorga ninguno: `federala_app` accede a `Sesion` solo si los privilegios por defecto de `federala_migrate` cubren las tablas y secuencias nuevas. Comprobarlo antes, porque el CD no se detiene entre la migración y la API:
+2. **Permisos.** La migración no otorga ninguno: `federala_app` accede a `Sesion` y `EnlaceAcceso` solo si los privilegios por defecto de `federala_migrate` cubren las tablas y secuencias nuevas. Comprobarlo antes, porque el CD no se detiene entre la migración y la API:
    ```sql
    -- Esperado: una fila para tablas (r) y otra para secuencias (S) que incluyan a federala_app
    SELECT pg_get_userbyid(defaclrole) AS otorga, defaclobjtype AS tipo, defaclacl AS permisos FROM pg_default_acl;
    ```
-   Si no los cubren, acordar el `GRANT` con quien administra la base y aplicarlo apenas termine el Job `migrate`. Sin esos permisos el login falla con `500`.
+   Si no los cubren, acordar el `GRANT` con quien administra la base y aplicarlo apenas termine el Job `migrate`. Sin los de `Sesion` falla el login; sin los de `EnlaceAcceso`, los enlaces y la rotación de las cuentas demo del paso 5.
 3. **Configuración del servicio:** `FRONTEND_URL` igual a `https://la-federala-staging-utn.web.app`, sin barra final. `JWT_SECRET` queda como está: la API nueva lo ignora.
 
 **CD y restablecimiento**
 
 4. **Ejecutar el CD** en modo `deploy`. El smoke comprueba, sin iniciar sesión, el `401` sin sesión, el rechazo CSRF y que el origen del sitio esté autorizado, primero contra Cloud Run y después a través de Hosting.
    - La primera publicación con un rewrite a Cloud Run puede exigir al deployer un permiso que hoy no está confirmado. Si `deploy-hosting` falla por eso, la API nueva ya tiene el tráfico: resolver el permiso y volver a ejecutar el CD.
-   - Con la tabla ya creada, confirmar los permisos reales:
+   - Con las tablas ya creadas, confirmar los permisos reales:
    ```sql
-   -- Esperado: las dos columnas en true
-   SELECT bool_and(has_table_privilege('federala_app', '"Sesion"', p)) AS tabla,
-          has_sequence_privilege('federala_app', '"Sesion_id_seq"', 'USAGE') AS secuencia
-   FROM unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS p;
+   -- Esperado: dos filas, con las dos columnas en true
+   SELECT t, bool_and(has_table_privilege('federala_app', format('%I', t), p)) AS tabla,
+          has_sequence_privilege('federala_app', format('%I', t || '_id_seq'), 'USAGE') AS secuencia
+   FROM unnest(ARRAY['Sesion', 'EnlaceAcceso']) AS t, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) AS p
+   GROUP BY t;
    ```
 5. **Restablecer las contraseñas** con la [sección anterior](#transición-desde-jwt-y-bcrypt).
 
@@ -338,16 +464,15 @@ La API y el frontend nuevos se publican juntos: ninguno funciona con la versión
 ## Pendiente
 
 - **Validar D4.2 en staging** ([qué falta comprobar](#firebase-hosting-qué-falta-comprobar)). Hasta entonces #407 sigue abierto.
-- Enlaces de activación y de recuperación, y cambio de la propia contraseña.
-- Pantalla de Usuarios, rediseño de Mi Cuenta y gestión visual de sesiones (#402).
-- Comando productivo para crear el primer administrador (#403).
+- **D4.3B:** pantalla de Usuarios, con la emisión de enlaces, y las pantallas `/activar` y `/recuperar` (#402, #405).
+- **D4.3C:** cambio de la propia contraseña, rediseño de Mi Cuenta, gestión visual de sesiones y comando productivo para crear el primer administrador (#403).
 - Límite de intentos por origen en Cloud Run: requiere validar la IP del cliente en la topología definitiva.
 
 MFA y correo transaccional quedan fuera y no tienen una decisión registrada.
 
 ## Política de contraseñas: a confirmar con el Club
 
-La API acepta entre 6 y 128 caracteres y no exige composición. El mínimo de 6 es el que ya existía y **es transitorio**: hay que acordar la política definitiva con el Club antes de la salida a producción. El máximo es una protección técnica, para no calcular hashes de textos arbitrariamente largos. El login valida hoy el mismo rango: si se sube el mínimo hay que separar antes esa validación, o las cuentas con una contraseña más corta no podrían entrar.
+La API acepta entre 6 y 128 caracteres y no exige composición. El mínimo de 6 es el que ya existía y **es transitorio**: hay que acordar la política definitiva con el Club antes de la salida a producción. El máximo es una protección técnica, para no calcular hashes de textos arbitrariamente largos. Solo se aplica al fijar una contraseña: el login acepta cualquiera de hasta 128 caracteres, así que subir el mínimo no deja afuera a las cuentas que ya existen. La contraseña se usa exacta: no se recorta, normaliza ni trunca.
 
 ## Firebase Hosting: qué falta comprobar
 

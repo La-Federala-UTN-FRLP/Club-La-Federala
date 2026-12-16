@@ -49,7 +49,7 @@ tags:
   - name: Health
     description: Liveness del proceso.
   - name: Auth
-    description: Inicio, consulta y cierre de sesión.
+    description: Inicio, consulta y cierre de sesión. Activación y recuperación de la cuenta con un enlace.
   - name: Lotes
   - name: Promociones
     description: >-
@@ -159,6 +159,76 @@ paths:
         '403': { $ref: '#/components/responses/CsrfRejected' }
         '413': { $ref: '#/components/responses/PayloadTooLarge' }
         '429': { $ref: '#/components/responses/TooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /auth/activar:
+    post:
+      tags: [Auth]
+      operationId: activarCuenta
+      summary: Activar la cuenta con un enlace
+      description: >-
+        El titular elige su contraseña con el enlace que le entregó un operador
+        (`POST /usuarios/{id}/enlaces/activacion`). La cuenta pasa a ACTIVO. No inicia sesión: después hay
+        que usar `POST /auth/login`.
+
+
+        El token viaja solo en el body. El enlace se usa una vez; una contraseña rechazada (`VALIDATION_ERROR`)
+        no lo gasta.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UsarEnlaceRequest' }
+      responses:
+        '200':
+          description: Cuenta activada
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  message: { type: string }
+        '400': { $ref: '#/components/responses/EnlaceRechazado' }
+        '403': { $ref: '#/components/responses/CsrfRejected' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/EnlaceTooManyRequests' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /auth/recuperar:
+    post:
+      tags: [Auth]
+      operationId: recuperarCuenta
+      summary: Recuperar el acceso con un enlace
+      description: >-
+        Reemplaza la contraseña de una cuenta ACTIVO con el enlace que entregó un operador
+        (`POST /usuarios/{id}/enlaces/recuperacion`). Cierra todas las sesiones de la cuenta y no inicia
+        una nueva. Hasta que se usa el enlace, la contraseña y las sesiones anteriores siguen valiendo.
+
+
+        El token viaja solo en el body. El enlace se usa una vez; una contraseña rechazada (`VALIDATION_ERROR`)
+        no lo gasta.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UsarEnlaceRequest' }
+      responses:
+        '200':
+          description: Contraseña actualizada
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  message: { type: string }
+        '400': { $ref: '#/components/responses/EnlaceRechazado' }
+        '403': { $ref: '#/components/responses/CsrfRejected' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/EnlaceTooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
   /auth/logout:
     post:
@@ -2245,9 +2315,9 @@ paths:
       operationId: crearUsuario
       summary: Crear usuario
       description: >-
-        Un GESTOR solo crea cuentas TECNICO o INMOBILIARIA (403). Con contraseña la cuenta nace ACTIVO;
-        sin contraseña, PENDIENTE_ACTIVACION, y no puede entrar (el mecanismo de activación todavía no
-        existe). Email ya registrado, también por una cuenta inactiva, o inmobiliaria dada de baja → 409;
+        Un GESTOR solo crea cuentas TECNICO o INMOBILIARIA (403). La cuenta nace PENDIENTE_ACTIVACION y no
+        puede entrar hasta que su titular elige una contraseña con un enlace de activación. Enviar
+        `password` → 400. Email ya registrado, también por una cuenta inactiva, o inmobiliaria dada de baja → 409;
         inmobiliaria inexistente → 404; inmobiliaria incoherente con el rol → 400.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ sesion: [] }]
@@ -2313,12 +2383,12 @@ paths:
         INMOBILIARIA y solo asigna esos roles (403). Al pasar a INMOBILIARIA hay que informar
         inmobiliariaId (400 si falta); al dejar ese rol la cuenta se desvincula sola. Cambiar la
         inmobiliaria no transfiere registros comerciales. 409: email ya registrado, inmobiliaria dada de
-        baja, contraseña para una cuenta que nunca se activó, o cambio de rol del último ADMINISTRADOR
-        operativo. El estado no se cambia por esta operación.
+        baja, o cambio de rol del último ADMINISTRADOR operativo. El estado no se cambia por esta
+        operación, y tampoco la contraseña: enviar `password` → 400.
 
 
-        Cambiar contraseña, rol, email o inmobiliaria cierra todas las sesiones de la cuenta, también la
-        propia si es la de quien hace el cambio. Cambiar solo `username` no.
+        Cambiar rol, email o inmobiliaria cierra todas las sesiones de la cuenta, también la propia si es la
+        de quien hace el cambio, y revoca sus enlaces de activación y recuperación. Cambiar solo `username` no.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ sesion: [] }]
       requestBody:
@@ -2347,7 +2417,8 @@ paths:
       operationId: desactivarUsuario
       summary: Desactivar usuario
       description: >-
-        La cuenta pasa a INACTIVO: no puede iniciar sesión y todas las que tenía abiertas se cierran. Conserva
+        La cuenta pasa a INACTIVO: no puede iniciar sesión, todas las que tenía abiertas se cierran y sus
+        enlaces de activación y recuperación se revocan. Conserva
         su identidad, su email y sus registros; no existe el borrado de usuarios. Un GESTOR solo
         desactiva cuentas TECNICO o INMOBILIARIA (403). 409 si ya está inactiva o si es el último
         ADMINISTRADOR operativo.
@@ -2374,7 +2445,7 @@ paths:
       summary: Reactivar usuario
       description: >-
         Vuelve a ACTIVO si la cuenta había completado su activación; si no, a PENDIENTE_ACTIVACION. No
-        recupera sesiones: hay que iniciar una nueva. Un
+        recupera sesiones ni enlaces anteriores. Un
         GESTOR solo reactiva cuentas TECNICO o INMOBILIARIA (403). 409 si no está inactiva.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ sesion: [] }]
@@ -2389,6 +2460,97 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /usuarios/{id}/enlaces/activacion:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [Usuarios]
+      operationId: emitirEnlaceActivacion
+      summary: Generar un enlace de activación
+      description: >-
+        Para una cuenta PENDIENTE_ACTIVACION. Vence a las 48 horas y se usa una vez en
+        `POST /auth/activar`. Generar otro invalida el anterior. La API devuelve el token y no una URL: el
+        frontend arma `/activar#token=<token>` con su propia dirección.
+
+
+        Un GESTOR solo lo genera para cuentas TECNICO o INMOBILIARIA (403). 409 si la cuenta no está
+        pendiente o su inmobiliaria está dada de baja.
+      x-roles: [ADMINISTRADOR, GESTOR]
+      security: [{ sesion: [] }]
+      responses:
+        '201':
+          description: Enlace generado. Es la única respuesta que contiene el token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnlaceEmitidoResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /usuarios/{id}/enlaces/recuperacion:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [Usuarios]
+      operationId: emitirEnlaceRecuperacion
+      summary: Generar un enlace de recuperación
+      description: >-
+        Para una cuenta ACTIVO. Vence a los 30 minutos y se usa una vez en `POST /auth/recuperar`.
+        Generar otro invalida el anterior. No cierra sesiones ni cambia la contraseña vigente. La API
+        devuelve el token y no una URL: el frontend arma `/recuperar#token=<token>` con su propia dirección.
+
+
+        Un GESTOR solo lo genera para cuentas TECNICO o INMOBILIARIA (403). 409 si la cuenta no está
+        activa o su inmobiliaria está dada de baja.
+      x-roles: [ADMINISTRADOR, GESTOR]
+      security: [{ sesion: [] }]
+      responses:
+        '201':
+          description: Enlace generado. Es la única respuesta que contiene el token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EnlaceEmitidoResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /usuarios/{id}/enlaces/revocar:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    patch:
+      tags: [Usuarios]
+      operationId: revocarEnlaces
+      summary: Revocar los enlaces vigentes
+      description: >-
+        Anula los enlaces de activación o recuperación sin generar otro. Es idempotente: responde 200
+        también si no había ninguno vigente. Un GESTOR solo opera sobre cuentas TECNICO o INMOBILIARIA (403).
+      x-roles: [ADMINISTRADOR, GESTOR]
+      security: [{ sesion: [] }]
+      responses:
+        '200':
+          description: Enlaces revocados
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message, data]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  message: { type: string }
+                  data:
+                    type: object
+                    required: [revocados]
+                    properties:
+                      revocados: { type: integer, minimum: 0 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '500': { $ref: '#/components/responses/InternalError' }
 
   # ============================================================ FRACCIONES
@@ -3012,6 +3174,39 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
           example: { success: false, code: TOO_MANY_REQUESTS, message: Demasiados intentos de inicio de sesión. Intentá nuevamente más tarde. }
+    EnlaceRechazado:
+      description: >-
+        `ENLACE_INVALIDO`: el enlace no sirve. Es la misma respuesta si no existe, es de otro tipo, venció,
+        se usó, se revocó o la cuenta no puede usarlo. `VALIDATION_ERROR`: el body o la contraseña nueva no
+        cumplen el contrato.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/ValidationErrorResponse'
+              - $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            enlace:
+              value: { success: false, code: ENLACE_INVALIDO, message: El enlace no es válido o ya no está disponible. Pedí uno nuevo a la administración. }
+            validacion:
+              value:
+                success: false
+                code: VALIDATION_ERROR
+                message: Datos inválidos
+                errors: [{ field: password, message: La contraseña debe tener al menos 6 caracteres }]
+    EnlaceTooManyRequests:
+      description: >-
+        Demasiadas solicitudes con enlaces rechazados (60 por minuto en total, y 50 cada 15 minutos por
+        origen cuando el servidor puede identificarlo) o sin capacidad para procesar la contraseña. Es
+        independiente del límite del login y no gasta el enlace.
+      headers:
+        Retry-After:
+          description: Segundos hasta poder reintentar.
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example: { success: false, code: TOO_MANY_REQUESTS, message: 'Demasiadas solicitudes. Esperá unos minutos y volvé a intentar con el mismo enlace.' }
     InternalError:
       description: Error inesperado. El detalle queda solo en el log del servidor.
       content:
@@ -3179,7 +3374,8 @@ components:
         devolvió una salida que no pasó la validación. Solo lo devuelve `POST /reportes/resumen`
         (CCLF-37), siempre con status 502. Los reportes y sus exportaciones no dependen de la IA y
         nunca lo devuelven. Ejemplo de body en `#/components/examples/AiUnavailable`.
-      enum: [BAD_REQUEST, VALIDATION_ERROR, UNAUTHORIZED, FORBIDDEN, CSRF_REJECTED, NOT_FOUND, CONFLICT, CONFLICT_UNIQUE, CONFLICT_FK, PAYLOAD_TOO_LARGE, TOO_MANY_REQUESTS, AI_UNAVAILABLE, INTERNAL_ERROR]
+        `ENLACE_INVALIDO`: solo en `POST /auth/activar` y `POST /auth/recuperar`.
+      enum: [BAD_REQUEST, VALIDATION_ERROR, UNAUTHORIZED, FORBIDDEN, CSRF_REJECTED, NOT_FOUND, CONFLICT, CONFLICT_UNIQUE, CONFLICT_FK, PAYLOAD_TOO_LARGE, TOO_MANY_REQUESTS, ENLACE_INVALIDO, AI_UNAVAILABLE, INTERNAL_ERROR]
     ErrorResponse:
       type: object
       required: [success, code, message]
@@ -3297,7 +3493,13 @@ components:
       required: [email, password]
       properties:
         email: { type: string, format: email, description: Se normaliza (trim y minúsculas) }
-        password: { type: string, minLength: 6, maxLength: 128, description: Se usa exacta }
+        password: { type: string, minLength: 1, maxLength: 128, description: Se usa exacta }
+    UsarEnlaceRequest:
+      type: object
+      required: [token, password]
+      properties:
+        token: { type: string, description: El que entregó el operador. Nunca va en la URL de un request. }
+        password: { type: string, minLength: 6, maxLength: 128, description: Contraseña nueva. Se usa exacta. }
     SesionResponse:
       type: object
       required: [success, data]
@@ -4442,7 +4644,6 @@ components:
       required: [username, rol, email]
       properties:
         username: { type: string, minLength: 1, maxLength: 30, description: Nombre visible; puede repetirse }
-        password: { type: string, minLength: 6, maxLength: 128, description: Sin contraseña la cuenta nace PENDIENTE_ACTIVACION }
         rol: { $ref: '#/components/schemas/Rol' }
         email: { type: string, format: email, maxLength: 100, description: Identificador de acceso único (se normaliza) }
         inmobiliariaId:
@@ -4454,10 +4655,22 @@ components:
       minProperties: 1
       properties:
         username: { type: string, minLength: 1, maxLength: 30 }
-        password: { type: string, minLength: 6, maxLength: 128 }
         rol: { $ref: '#/components/schemas/Rol' }
         email: { type: string, format: email, maxLength: 100 }
         inmobiliariaId: { allOf: [{ $ref: '#/components/schemas/IdEntrada' }], nullable: true }
+    EnlaceEmitidoResponse:
+      type: object
+      required: [success, message, data]
+      properties:
+        success: { type: boolean, enum: [true] }
+        message: { type: string }
+        data:
+          type: object
+          required: [token, tipo, expiresAt]
+          properties:
+            token: { type: string, description: Credencial de un solo uso. No se puede volver a consultar. }
+            tipo: { type: string, enum: [ACTIVACION, RECUPERACION] }
+            expiresAt: { type: string, format: date-time }
     UsuarioMutacionResponse:
       type: object
       required: [success, message, data]

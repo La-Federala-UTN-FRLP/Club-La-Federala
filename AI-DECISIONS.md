@@ -5529,6 +5529,58 @@ Pendiente: comprobar el rewrite, la cookie y los permisos del deployer en stagin
 - Tests nuevos: `AuthProvider.test.jsx`, `http.test.js` y `activity.test.js`.
 - Validación local: 41 archivos y 356/356 tests del frontend; preparación 9/9; baseline de ESLint sin errores nuevos; builds genérico y de Hosting, sin URL de backend en el bundle; backend con 134 suites unitarias y 4789/4789 tests, typecheck, build y `prisma validate`; integración completa sobre PostgreSQL 17, 30 suites y 511/511 tests; seeds base y QA, y `qa:api` 38/38; tests de los scripts del CD 76/76; imágenes de runtime y de migraciones construidas, con las migraciones aplicadas, el arranque en modo producción y la comprobación de sesión del smoke. Recorrido en Chrome con login real a través del proxy de Vite, 26/26 comprobaciones: ingreso, recarga, dos pestañas, 403, sesión cerrada desde el servidor, backend caído, logout fallido y documentos, con el almacenamiento simulado. No se hizo ninguna prueba en staging.
 
+### AI-074 — D4.3A: activación y recuperación de cuentas con enlaces (#402, #405)
+
+**Fecha:** 2026-12-15
+**Área:** Backend / Identidad y acceso, Seguridad / Prisma; OpenAPI
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+Una cuenta nueva solo se podía usar si quien la creaba le fijaba la contraseña, y la única forma de recuperar el acceso era que un administrador eligiera otra. En los dos casos el operador conocía la contraseña de otra persona. Una cuenta creada sin contraseña quedaba pendiente, sin forma de activarse.
+
+#### Prompt / intención
+
+Implementar el ciclo de vida de las credenciales en el backend: enlaces de un solo uso, activación, recuperación asistida, revocación, auditoría y limpieza, sobre la arquitectura de D4.1 y D4.2. Sin pantallas, correo, cambio de la propia contraseña ni alta del primer administrador.
+
+#### Propuesta generada por IA
+
+- **Un modelo, `EnlaceAcceso`,** con el hash de una credencial de 256 bits. El estado se deduce de las fechas.
+- **Un índice único parcial** garantiza en la base un solo enlace abierto por cuenta y tipo.
+- **Usar un enlace no toma el lock global de administración:** se ordena con el resto por la fila de la cuenta, con Argon2id fuera de la transacción.
+- **Un único error público** para cualquier enlace que no sirve.
+
+#### Validación humana
+
+El responsable definió de antemano los dos flujos, los plazos, las causas de revocación, la matriz de permisos, los endpoints de referencia y el alcance. Los puntos que la IA resolvió por su cuenta (abajo) quedan para su revisión en el PR.
+
+#### Decisión adoptada
+
+Definido por el responsable: activación de 48 horas, recuperación de 30 minutos, uso único, ninguna sesión automática, cierre de todas las sesiones al recuperar y retención de 30 días.
+
+Resuelto en la implementación:
+
+- **Las contraseñas fijadas por la administración se retiran ahora, sin período de transición.** El frontend no las usaba y los seeds escriben directo en la base. La API rechaza `password` con `400` en vez de ignorarla.
+- **La API devuelve el token, no una URL:** la arma el frontend, sin depender de `Host` ni de configuración nueva.
+- **`AuditoriaUsuario.actorId` admite nulo** para lo que hace quien presenta un enlace. La alternativa era atribuirlo al operador o al titular, sin saber quién fue.
+- **`PATCH /usuarios/:id/enlaces/revocar`,** para anular un enlace entregado a la persona equivocada sin generar otro.
+- **Desactivar bloquea la cuenta antes de leer su estado,** para no auditar uno viejo si la activación se confirma a la vez.
+- **Un administrador puede generar un enlace de recuperación para sí mismo,** hasta que exista el cambio de la propia contraseña.
+- **El login deja de validar el mínimo de la política** y responde `401` a una contraseña corta. Así la política puede cambiar sin dejar afuera a nadie.
+- **Límites propios para las rutas de enlaces,** separados de los del login.
+
+Alternativas descartadas: una tabla por tipo de enlace (mismos datos y reglas); tomar el lock de administración al usar un enlace (haría esperar a la administración por solicitudes públicas); una consulta previa de validez (otra superficie pública que no hace falta).
+
+Riesgos aceptados: los contadores son por proceso y un ataque sostenido puede demorar activaciones y recuperaciones, no el login; hasta que haya pantallas, los enlaces se operan por API; la entrega del enlace por un canal seguro depende del operador.
+
+Pendiente: pantallas de Usuarios, activación y recuperación (D4.3B); cambio de la propia contraseña, Mi Cuenta y primer administrador (D4.3C). El número AI-073 está en uso en el PR #450.
+
+#### Evidencia / archivos relacionados
+
+- Backend: `prisma/migrations/20261217120000_enlaces_acceso/`, `src/services/enlaceAcceso.service.ts`, `usuario.service.ts` y `usuarioLock.ts`, `src/utils/credencial.ts`, `src/middlewares/enlaceRateLimit.middleware.ts`, `src/controllers/auth.controller.ts` y `usuario.controller.ts`, `documents/documentacionApi.yaml`.
+- Documentación: `docs/architecture/identidad-y-acceso.md` (sección D4.3A) y RN-010.
+- Tests nuevos: `tests/integration/enlaces.int.test.ts` y `enlaces.concurrencia.int.test.ts`; `tests/unit/security/enlaces.http.test.ts`.
+- Validación local: typecheck, build y `prisma validate` sin errores; 4.835 pruebas unitarias y 575 de integración sobre PostgreSQL 17 descartable; pruebas de concurrencia repetidas tres veces; migración aplicada sobre una base con el esquema anterior y datos, sin diferencias con `schema.prisma`; `qa:api` 38/38; seeds base, QA y demo (con rotación y limpieza); recorrido HTTP con el backend compilado. Sin pruebas en staging.
 ### AI-073 — Prioridades, búsqueda remota de personas y permisos del mapa (#410)
 
 - **Fecha:** 2026-12-15.

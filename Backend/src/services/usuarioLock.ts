@@ -12,10 +12,11 @@
 // Se libera solo al terminar la transacción. Es un lock de PostgreSQL: vale entre instancias del
 // backend. La administración de cuentas es esporádica, así que serializarla no tiene costo práctico.
 //
-// La baja de una inmobiliaria también lo toma, porque cierra las sesiones de todas sus cuentas (D4.2A).
+// La baja de una inmobiliaria también lo toma, porque cierra las sesiones (D4.2A) y revoca los enlaces
+// (D4.3A) de todas sus cuentas.
 //
-// Orden de bloqueos: administración de usuarios → inmobiliaria → usuario → sesiones. El login no toma el
-// primero, pero respeta el orden de los demás (bloquearCuentaParaSesion).
+// Orden de bloqueos: administración de usuarios → inmobiliaria → usuario → enlaces → sesiones. El login y
+// el uso de un enlace no toman el primero, pero respetan el orden de los demás.
 import { EstadoOperativo, Prisma } from '../generated/prisma';
 
 // Clave arbitraria y fija; no debe reutilizarse para otro advisory lock.
@@ -54,4 +55,20 @@ export async function bloquearCuentaParaSesion(
     await tx.$queryRaw`SELECT "id" FROM "Inmobiliaria" WHERE "id" = ${cuenta.inmobiliariaId} FOR SHARE`;
   }
   await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${cuenta.id} FOR SHARE`;
+}
+
+/**
+ * Ídem, para quien va a cambiar la cuenta según su estado: emitir o usar un enlace y desactivar (D4.3A).
+ * Usar un enlace no toma el lock de administración, así que es esta fila la que lo ordena con esos cambios,
+ * con otro uso simultáneo y con el login. Es el modo que ya toma un UPDATE, pero antes de leer. No usa
+ * FOR UPDATE, que además frenaría a quien solo referencia la cuenta, como la auditoría o un archivo subido.
+ */
+export async function bloquearCuentaParaCambio(
+  tx: Prisma.TransactionClient,
+  cuenta: { id: number; inmobiliariaId: number | null },
+): Promise<void> {
+  if (cuenta.inmobiliariaId !== null) {
+    await tx.$queryRaw`SELECT "id" FROM "Inmobiliaria" WHERE "id" = ${cuenta.inmobiliariaId} FOR SHARE`;
+  }
+  await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${cuenta.id} FOR NO KEY UPDATE`;
 }

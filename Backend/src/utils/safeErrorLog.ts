@@ -43,10 +43,10 @@ const REDACTIONS: ReadonlyArray<[RegExp, string]> = [
     [/\$argon2(?:id|i|d)\$[^\s"']+/gi, '***hash***'],
     // JWT sueltos (header.payload.signature en base64url): los de las APIs de Google
     [/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '***jwt***'],
-    // Firmas de URL de GCS y tokens de Supabase en query string. No loguear el enlace completo.
+    // Firmas de URL de GCS, tokens de Supabase en query string y enlaces de acceso (#token=). No loguear el enlace completo.
     [/([?&]X-Goog-Signature=)[^&\s]*/gi, '$1***'],
     [/([?&]X-Goog-Credential=)[^&\s]*/gi, '$1***'],
-    [/([?&]token=)[^&\s]*/gi, '$1***'],
+    [/([?&#]token=)[^&\s]*/gi, '$1***'],
 ];
 
 export function redactSecrets(text: string): string {

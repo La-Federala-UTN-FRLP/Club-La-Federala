@@ -1,10 +1,10 @@
 import prisma from '../config/prisma';
 import type { Rol, UserData, PostUsuarioRequest, PostUsuarioResponse, PutUsuarioRequest, PutUsuarioResponse } from '../types/interfacesCCLF';
-import { AccionAuditoriaUsuario, EstadoUsuario, Prisma } from '../generated/prisma';
+import { AccionAuditoriaUsuario, EstadoUsuario, Prisma, TipoEnlaceAcceso } from '../generated/prisma';
 import { assertInmobiliariaOperativa } from '../utils/inmobiliaria.utils';
-import { bloquearAdministracionUsuarios, bloquearInmobiliariaParaVincular } from './usuarioLock';
+import { bloquearAdministracionUsuarios, bloquearCuentaParaCambio, bloquearInmobiliariaParaVincular } from './usuarioLock';
 import { registrarEvento, type UsuarioActor } from './auditoriaUsuario.service';
-import { hashPassword } from './password.service';
+import { crearEnlace, revocarEnlacesDeUsuario, type EnlaceEmitido } from './enlaceAcceso.service';
 import { revocarSesionesDeUsuario } from './sesion.service';
 
 // Lo único que sale de este servicio: una selección explícita, para que un campo sensible nuevo del
@@ -150,16 +150,18 @@ async function leerObjetivo(tx: Prisma.TransactionClient, rolActor: Rol, id: num
     return objetivo;
 }
 
+/** Enlaces y sesiones dejan de valer juntos: los abrió una identidad que ya no es la misma. */
+async function cerrarAccesos(tx: Prisma.TransactionClient, actor: UsuarioActor, id: number, motivos: AccionAuditoriaUsuario[]): Promise<void> {
+    await revocarEnlacesDeUsuario(tx, actor, id, motivos);
+    await revocarSesionesDeUsuario(tx, actor, id, motivos);
+}
+
 /**
- * Crear usuario. Transitorio hasta que existan los enlaces de activación: con contraseña, la cuenta
- * nace ACTIVO (el flujo que ya se usaba para probar); sin contraseña, nace PENDIENTE_ACTIVACION y no
- * puede entrar ni hay todavía forma de activarla.
+ * Crear usuario. La cuenta nace PENDIENTE_ACTIVACION y sin contraseña: la elige su titular con un enlace
+ * de activación (emitirEnlace). Quien la crea nunca la conoce.
  */
 export async function createUser(req: PostUsuarioRequest, actor: UsuarioActor): Promise<PostUsuarioResponse> {
     const email = req.email.toLowerCase().trim();
-    // Fuera de la transacción: el hash es lento a propósito y no debe retener el lock.
-    const password = req.password ? await hashPassword(req.password) : null;
-
     const usuario = await administrar(actor, async (tx, rolActor) => {
         assertPuedeAsignarRol(rolActor, req.rol);
         const inmobiliariaId = resolverInmobiliaria(req.rol, req.inmobiliariaId, null);
@@ -172,9 +174,7 @@ export async function createUser(req: PostUsuarioRequest, actor: UsuarioActor): 
                 email,
                 role: req.rol,
                 inmobiliariaId,
-                password,
-                estado: password === null ? 'PENDIENTE_ACTIVACION' : 'ACTIVO',
-                activadoAt: password === null ? null : new Date(),
+                estado: 'PENDIENTE_ACTIVACION',
             },
             select: USUARIO_PUBLICO,
         });
@@ -186,14 +186,12 @@ export async function createUser(req: PostUsuarioRequest, actor: UsuarioActor): 
 
 /**
  * Actualizar usuario. Solo los campos del contrato llegan a Prisma (el rol público `rol` se persiste
- * como role). El estado no se cambia por acá: tiene sus propias operaciones.
+ * como role). El estado y la contraseña no se cambian por acá: tienen sus propias operaciones.
  *
- * Cambiar contraseña, rol, email o inmobiliaria cierra todas las sesiones de la cuenta, también si es la
- * de quien hace el cambio. Cambiar solo el nombre visible, no.
+ * Cambiar rol, email o inmobiliaria cierra todas las sesiones de la cuenta y revoca sus enlaces, también si
+ * es la de quien hace el cambio. Cambiar solo el nombre visible, no.
  */
 export async function updateUser(id: number, req: PutUsuarioRequest, actor: UsuarioActor): Promise<PutUsuarioResponse> {
-    const password = req.password ? await hashPassword(req.password) : undefined;
-
     const user = await administrar(actor, async (tx, rolActor) => {
         if (req.rol !== undefined) assertPuedeAsignarRol(rolActor, req.rol);
         const objetivo = await leerObjetivo(tx, rolActor, id);
@@ -202,10 +200,6 @@ export async function updateUser(id: number, req: PutUsuarioRequest, actor: Usua
         const email = req.email?.toLowerCase().trim() ?? objetivo.email;
         const inmobiliariaId = resolverInmobiliaria(role, req.inmobiliariaId, objetivo.inmobiliariaId);
 
-        // Fijar una contraseña no puede ser una forma de activar la cuenta sin su mecanismo.
-        if (password !== undefined && objetivo.activadoAt === null) {
-            throw errorHttp(409, 'La cuenta todavía no completó su activación: no se le puede asignar una contraseña');
-        }
         if (email !== objetivo.email) await assertEmailDisponible(tx, email);
         // Solo al vincular: conservar la asociación con una inmobiliaria dada de baja es válido.
         if (inmobiliariaId !== null && inmobiliariaId !== objetivo.inmobiliariaId) await assertInmobiliariaVinculable(tx, inmobiliariaId);
@@ -218,7 +212,6 @@ export async function updateUser(id: number, req: PutUsuarioRequest, actor: Usua
                 email,
                 inmobiliariaId,
                 ...(req.username !== undefined && { username: req.username.trim() }),
-                ...(password !== undefined && { password }),
             },
             select: USUARIO_PUBLICO,
         });
@@ -232,11 +225,7 @@ export async function updateUser(id: number, req: PutUsuarioRequest, actor: Usua
         await registrarCambio('CAMBIO_ROL', objetivo.role, role);
         await registrarCambio('CAMBIO_EMAIL', objetivo.email, email);
         await registrarCambio('CAMBIO_INMOBILIARIA', objetivo.inmobiliariaId, inmobiliariaId);
-        if (password !== undefined) {
-            await registrarEvento(tx, actor, id, 'CAMBIO_PASSWORD');
-            cambios.push('CAMBIO_PASSWORD');
-        }
-        if (cambios.length > 0) await revocarSesionesDeUsuario(tx, actor, id, cambios);
+        if (cambios.length > 0) await cerrarAccesos(tx, actor, id, cambios);
         return actualizado;
     });
     return { user, message: 'El usuario se actualizo con exito' };
@@ -254,14 +243,19 @@ async function cambiarEstado(
     return user;
 }
 
-/** Desactivar: la cuenta deja de entrar, sus sesiones se cierran y conserva identidad, relaciones e historial. */
+/**
+ * Desactivar: la cuenta deja de entrar, sus sesiones y enlaces dejan de valer y conserva identidad,
+ * relaciones e historial.
+ */
 export async function desactivarUsuario(id: number, actor: UsuarioActor): Promise<PutUsuarioResponse> {
     const user = await administrar(actor, async (tx, rolActor) => {
+        await bloquearCuentaParaCambio(tx, await leerObjetivo(tx, rolActor, id));
+        // Se relee: pudo terminar de activarse mientras se esperaba.
         const objetivo = await leerObjetivo(tx, rolActor, id);
         if (objetivo.estado === 'INACTIVO') throw errorHttp(409, 'El usuario ya está inactivo');
         await assertQuedaAdministradorOperativo(tx, objetivo, { estado: 'INACTIVO' });
         const desactivado = await cambiarEstado(tx, actor, objetivo, 'INACTIVO', 'DESACTIVACION');
-        await revocarSesionesDeUsuario(tx, actor, id, ['DESACTIVACION']);
+        await cerrarAccesos(tx, actor, id, ['DESACTIVACION']);
         return desactivado;
     });
     return { user, message: 'Usuario desactivado con éxito' };
@@ -269,7 +263,7 @@ export async function desactivarUsuario(id: number, actor: UsuarioActor): Promis
 
 /**
  * Reactivar: vuelve a ACTIVO si alguna vez completó la activación; si no, a PENDIENTE_ACTIVACION. No
- * recupera sesiones: hay que iniciar una nueva.
+ * recupera sesiones ni enlaces anteriores.
  */
 export async function reactivarUsuario(id: number, actor: UsuarioActor): Promise<PutUsuarioResponse> {
     const user = await administrar(actor, async (tx, rolActor) => {
@@ -278,4 +272,24 @@ export async function reactivarUsuario(id: number, actor: UsuarioActor): Promise
         return cambiarEstado(tx, actor, objetivo, objetivo.activadoAt === null ? 'PENDIENTE_ACTIVACION' : 'ACTIVO', 'REACTIVACION');
     });
     return { user, message: 'Usuario reactivado con éxito' };
+}
+
+// ==============================
+// Enlaces de acceso
+// ==============================
+
+/**
+ * Emite un enlace de activación o de recuperación para que el titular fije su contraseña. El anterior del
+ * mismo tipo deja de servir. Emitir no cierra sesiones ni cambia la contraseña vigente.
+ */
+export function emitirEnlace(id: number, tipo: TipoEnlaceAcceso, actor: UsuarioActor): Promise<EnlaceEmitido> {
+    return administrar(actor, async (tx, rolActor) => crearEnlace(tx, actor, await leerObjetivo(tx, rolActor, id), tipo));
+}
+
+/** Anula los enlaces vigentes sin emitir otro: por ejemplo, si se entregó a la persona equivocada. */
+export function revocarEnlaces(id: number, actor: UsuarioActor): Promise<number> {
+    return administrar(actor, async (tx, rolActor) => {
+        const objetivo = await leerObjetivo(tx, rolActor, id);
+        return revocarEnlacesDeUsuario(tx, actor, objetivo.id, ['SOLICITUD']);
+    });
 }
