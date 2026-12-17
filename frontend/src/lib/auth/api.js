@@ -1,4 +1,4 @@
-// Adapter de autenticación: los tres endpoints de sesión y sus mensajes.
+// Adapter de autenticación: los endpoints de sesión, el uso de enlaces de acceso y sus mensajes.
 // Usan apiFetch y no http(): acá un 401 no significa que venció una sesión abierta.
 
 import { apiFetch } from "../http/http";
@@ -71,6 +71,47 @@ export async function apiLogin({ email, password }) {
   const res = await request("/auth/login", { method: "POST", body: { email, password } });
   if (!res.ok) throw await loginError(res);
   return readUser(res);
+}
+
+// Mismo texto que el backend para cualquier enlace que no sirve: no distingue si no existe, venció, se usó
+// o se revocó, ni dice de qué cuenta es.
+export const ENLACE_INVALIDO = "El enlace no es válido o ya no está disponible. Pedí uno nuevo a la administración.";
+
+async function usarEnlaceError(res) {
+  const json = await res.json().catch(() => null);
+  switch (res.status) {
+    case 400: {
+      if (json?.code === "ENLACE_INVALIDO") return Object.assign(fail(400, ENLACE_INVALIDO), { terminal: true });
+      // VALIDATION_ERROR: la contraseña no cumple la política. El enlace no se gastó.
+      const detalle = (Array.isArray(json?.errors) ? json.errors : [])
+        .filter(({ field }) => field === "password").map(({ message }) => message).join(". ");
+      return fail(400, detalle || "Revisá la contraseña nueva.");
+    }
+    case 403:
+      return fail(403, "El servidor rechazó el pedido por seguridad. Recargá la página desde el enlace original e intentá de nuevo.");
+    case 429:
+      // El límite no gasta el enlace, pero el enlace puede vencer mientras se espera.
+      return Object.assign(
+        fail(429, `Hubo demasiados intentos. ${esperaLegible(res)} y volvé a intentar con este mismo enlace. Si mientras tanto venció, pedí uno nuevo a la administración.`),
+        { retryAfterSeconds: Number(res.headers.get("Retry-After")) || null },
+      );
+    default:
+      return fail(res.status, SIN_SERVICIO);
+  }
+}
+
+/**
+ * Usa un enlace de ACTIVACION o RECUPERACION para fijar la contraseña. No inicia sesión ni devuelve datos de
+ * la cuenta. Ruta pública: va por apiFetch y no por http(), porque un 401 acá no habla de la sesión que
+ * pueda haber abierta en el navegador. El token viaja solo en el body del POST.
+ *
+ * Errores: `terminal` (el enlace no sirve: no reintentar con el mismo), `retryAfterSeconds` en el 429.
+ */
+export async function apiUsarEnlace(tipo, { token, password }) {
+  const ruta = tipo === "ACTIVACION" ? "/auth/activar" : tipo === "RECUPERACION" ? "/auth/recuperar" : null;
+  if (!ruta) throw new Error(`Tipo de enlace inválido: ${tipo}`);
+  const res = await request(ruta, { method: "POST", body: { token, password } });
+  if (!res.ok) throw await usarEnlaceError(res);
 }
 
 /** Cierra la sesión en el backend. Si no lo confirma, lanza: la sesión puede seguir abierta. */

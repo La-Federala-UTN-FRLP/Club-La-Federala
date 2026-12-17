@@ -1,0 +1,96 @@
+/* Pantallas públicas de acceso (Login, activar y recuperar): foto del Club, logo y tarjeta verde translúcida.
+   Antes vivía como <style> dentro de Login.jsx; se movió para compartirla. Cada regla va bajo .lf-login: como <style> en el body ganaba a
+   Bootstrap por orden de carga; como archivo importado se carga antes, y la especificidad lo reemplaza. */
+:root{
+  --lf-card-bg: rgba(18,40,28,.55);   /* verde oscuro translúcido */
+  --lf-card-border: rgba(255,255,255,.18);
+  --lf-primary:#0ea37a;
+  --lf-primary-strong:#0b8b67;
+  --lf-text:#e9f5ef;
+  --lf-text-dim:#cfe3da;
+}
+
+.lf-login{
+  min-height:100vh;
+  background-position:center;
+  background-size:cover;
+  background-repeat:no-repeat;
+  position:relative;
+}
+
+.lf-login .lf-scrim{
+  position:absolute; inset:0;
+  background: linear-gradient(180deg, rgba(0,0,0,.25) 0%, rgba(0,0,0,.45) 35%, rgba(0,0,0,.55) 100%);
+}
+
+.lf-login .lf-card{
+  position:relative; z-index:1;
+  width:min(92vw, 520px);
+  border:1px solid var(--lf-card-border);
+  border-radius:18px;
+  background:var(--lf-card-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color:var(--lf-text);
+}
+
+.lf-login .lf-logo{ height:96px; object-fit:contain; }
+.lf-login .lf-wordmark{ line-height:1; text-align:center; }
+.lf-login .lf-brand{ font-family:Georgia, 'Times New Roman', serif; font-weight:600; font-size:28px; letter-spacing:.3px; }
+.lf-login .lf-sub{ font-size:12px; opacity:.9; margin-top:4px; }
+
+.lf-login .lf-title{ font-size:18px; font-weight:600; color:var(--lf-text); position:relative; }
+.lf-login .lf-title::after{ content:""; display:block; width:44px; height:2px; background:var(--lf-primary); border-radius:2px; margin-top:8px; }
+
+.lf-login .lf-label{ font-size:12px; color:var(--lf-text-dim); }
+.lf-login .lf-input{
+  border-radius:10px;
+  border:1px solid rgba(255,255,255,.22);
+  background:rgba(255,255,255,.08);
+  color:var(--lf-text);
+  height:42px;
+}
+.lf-login .lf-input::placeholder{ color:rgba(233,245,239,.7); }
+.lf-login .lf-input:focus{
+  border-color: rgba(14,163,122,.75);
+  box-shadow: 0 0 0 .25rem rgba(14,163,122,.15);
+  background: rgba(255,255,255,.12);
+}
+
+.lf-login .lf-password-toggle{
+  border-radius: 0 10px 10px 0;
+  border-color: rgba(255, 255, 255, 0.22);
+  background-color: rgba(255, 255, 255, 0.08);
+  color: var(--lf-text);
+}
+
+.lf-login .lf-password-toggle:hover{
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+
+.lf-login .lf-btn{
+  height:44px; border-radius:10px; border:0;
+  background: linear-gradient(180deg, var(--lf-primary), var(--lf-primary-strong));
+  color:#fff; font-weight:600; letter-spacing:.2px;
+  box-shadow: 0 6px 18px rgba(14,163,122,.35);
+}
+
+.lf-login .lf-link{ color:var(--lf-text); text-decoration:none; font-size:12px; opacity:.95; }
+.lf-login .lf-link:hover{ text-decoration:underline; }
+.lf-login .lf-footer{ color:var(--lf-text-dim); font-size:12px; }
+
+@media (max-width:520px){
+  .lf-login .lf-brand{ font-size:24px; }
+}
+
+/* Activar y recuperar: textos, aviso de sesión abierta y botón como enlace */
+.lf-login .lf-texto{ color:var(--lf-text); font-size:14px; line-height:1.5; margin:0 0 12px; }
+.lf-login .lf-ayuda{ color:var(--lf-text-dim); font-size:12px; margin:4px 0 0; }
+.lf-login .lf-aviso{
+  border:1px solid rgba(255,255,255,.22); background:rgba(255,255,255,.08);
+  border-radius:10px; padding:10px 12px; margin:0 0 12px;
+  color:var(--lf-text); font-size:13px; line-height:1.45;
+}
+.lf-login .lf-btn--link{ display:flex; align-items:center; justify-content:center; text-decoration:none; }
+.lf-login .lf-btn--link:hover, .lf-login .lf-btn--link:focus-visible{ color:#fff; }
