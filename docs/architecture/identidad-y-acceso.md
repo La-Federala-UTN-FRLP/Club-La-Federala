@@ -1,6 +1,6 @@
 # Identidad y acceso (D4)
 
-Decisiones del rediseño de identidades, roles y autenticación (#402, #403, #404, #406, #407) y qué parte está implementada. D4.1 y D4.2 están completas en el código; D4.2 todavía no se desplegó. De D4.3 está implementado el backend de activación y recuperación (D4.3A, #402 y #405); faltan las pantallas, el cambio de la propia contraseña y el alta del primer administrador. El detalle de cada request autenticado está en [backend.md](backend.md#seguridad); las reglas funcionales, en [RN-010](../domain/reglas-negocio.md).
+Decisiones del rediseño de identidades, roles y autenticación (#402, #403, #404, #406, #407) y qué parte está implementada. D4.1 y D4.2 están completas en el código; D4.2 todavía no se desplegó. De D4.3 están implementados el backend de activación y recuperación (D4.3A, #402 y #405) y sus pantallas, con la administración de Usuarios (D4.3B); faltan el cambio de la propia contraseña y el alta del primer administrador (D4.3C). El detalle de cada request autenticado está en [backend.md](backend.md#seguridad); las reglas funcionales, en [RN-010](../domain/reglas-negocio.md).
 
 ## Decisiones generales aprobadas
 
@@ -272,7 +272,7 @@ Límites conocidos:
 
 ## Implementado en D4.3A (backend): activación y recuperación
 
-El titular elige su contraseña y nadie más la conoce. Un operador genera un enlace de un solo uso y lo entrega por un medio externo (WhatsApp, en persona); el sistema no manda correos. **Todavía no hay pantallas:** ni para generar el enlace ni para usarlo (ver [cómo operar mientras tanto](#operar-sin-pantallas)).
+El titular elige su contraseña y nadie más la conoce. Un operador genera un enlace de un solo uso y lo entrega por un medio externo (WhatsApp, en persona); el sistema no manda correos. Las pantallas para generarlo y usarlo son de [D4.3B](#implementado-en-d43b-frontend-usuarios-activación-y-recuperación).
 
 ### Ciclo de un enlace
 
@@ -376,22 +376,48 @@ El mismo job que limpia las sesiones borra los enlaces que vencieron hace más d
 
 Los seeds de desarrollo, QA y demo siguen creando cuentas activas con contraseña, pero escriben directo en la base, con sus propias protecciones: no hay ninguna excepción en la API. Al rotar una contraseña también revocan los enlaces.
 
-### Operar sin pantallas
+## Implementado en D4.3B (frontend): Usuarios, activación y recuperación
 
-Hasta D4.3B los enlaces se generan y se usan por API. Desde el sitio, con la sesión de un operador abierta, en la consola del navegador:
+### Módulo Usuarios
 
-```js
-const api = (ruta, body) => fetch(`/api${ruta}`, {
-  method: 'POST',
-  headers: { 'X-CSRF-Protection': '1', 'Content-Type': 'application/json' },
-  body: JSON.stringify(body ?? {}),
-}).then((r) => r.json());
+`/usuarios`, privada, con `USERS_ACCESS` (ADMINISTRADOR y GESTOR) y en el sidebar después de Personas. Reutiliza `TablaBase`, `FilterBarBase`, `NiceSelect`, `EditarBase` y `EliminarBase`, como Inmobiliarias y Personas. El adapter es `frontend/src/lib/api/usuarios.js`, sobre `http()` de D4.2.
 
-await api('/usuarios/<id>/enlaces/activacion');               // operador: devuelve data.token
-await api('/auth/activar', { token: '<token>', password: '<contraseña>' }); // titular
-```
+- **Carga:** un `GET /usuarios` (el backend no pagina) y el catálogo de inmobiliarias operativas para elegir en el alta y la edición. Filtros y búsqueda son locales. No hay consultas por fila.
+- **Después de una operación** la fila se reemplaza por la cuenta que devolvió el backend. Un `404` o `409` recarga el listado en segundo plano y conserva los filtros.
+- **Qué se ofrece** lo decide `canAdministrarCuenta` (`rbac.ui.js`), con la misma regla que `usuario.service`. Es solo presentación: el backend autoriza cada operación. `USERS_DELETE` es heredado y no se usa.
+- **Inmobiliaria de baja:** la proyección pública de la cuenta trae `inmobiliaria.estadoOperativo`. La tabla marca "De baja · sin acceso" y no ofrece enlaces, sin depender del catálogo.
+- **Alta:** solo `username`, `email`, `rol` e `inmobiliariaId`. Si no llega la respuesta, no se reintenta el `POST`: se pide revisar el listado. Crear la cuenta y emitir el enlace son operaciones separadas; si falla el enlace, se reintenta solo el enlace.
+- **Edición:** solo viajan los campos que cambiaron. Avisa cuando el cambio cierra sesiones y revoca enlaces. Un error deja el formulario abierto con lo escrito.
+- **La propia cuenta:** después de editarla o desactivarla, `AuthProvider.refresh()` vuelve a leer `/auth/me`. Si el backend revocó la sesión, se cierra y lleva al login; si solo cambió el nombre, se actualiza sin desmontar la pantalla.
+- **Ficha de inmobiliaria:** "Usuarios asociados" reutiliza el mismo listado, solo con la ficha abierta y con `USERS_VIEW`. Si falla, el error queda en esa sección. "Gestionar usuarios" abre `/usuarios?inmobiliariaId=`; el id se valida, y si la inmobiliaria está operativa el alta la propone.
 
-El token vale como la contraseña mientras esté vigente: entregarlo solo a su titular, por un canal privado, sin dejarlo en tickets ni capturas.
+### La credencial en el navegador del operador
+
+- Vive solo en el estado del diálogo que la muestra (`useEmisionEnlace`): no pasa a la tabla, al usuario, a toasts, a storage ni a logs.
+- Se descarta al cerrar el diálogo y al regenerar. Una respuesta que llega después de cerrar, o de una sesión que cambió (incluida la lectura del cuerpo), no se muestra.
+- El enlace se arma con `URL`, el origen de la aplicación y la credencial validada en el fragmento: `/activar#token=…` o `/recuperar#token=…`.
+- "Copiado" solo aparece si el portapapeles lo confirma. Si no, el enlace queda seleccionado para copiarlo a mano.
+- El vencimiento que se muestra es el `expiresAt` de la respuesta.
+
+### Pantallas públicas `/activar` y `/recuperar`
+
+Fuera del Layout y sin sesión. Comparten con el Login la foto, el logo y la tarjeta (`components/Acceso/PantallaAcceso`), y un formulario con contraseña, confirmación y visibilidad (`autocomplete="new-password"`, sin medidor de fortaleza). Muestran la política vigente (6 a 128 caracteres, provisoria) desde `lib/validations/password.js`. La confirmación no se envía.
+
+- **Fragmento:** se lee una vez, queda en memoria y se quita de la URL con `replace` de React Router. Antes de leerlo se espera a que `AuthProvider` termine de comprobar la sesión, que vuelve a montar la aplicación. StrictMode no lo pierde. Al recargar ya no está, y se pide volver a abrir el enlace original.
+- **Uso:** solo al enviar, por `POST` con `{ token, password }` (`apiFetch`: un `401` acá no cierra ninguna sesión). Un token sin forma de credencial no se envía.
+- **Estados:** `ENLACE_INVALIDO` da un único mensaje y descarta la credencial. Ante un error de conexión, del servidor, de política o un `429`, la credencial se conserva para reintentar. El `429` respeta `Retry-After` y aclara que, si el enlace venció, hay que pedir otro.
+- **Al terminar** no se inicia sesión: se ofrece ir al login. Si en el navegador hay otra sesión abierta, se avisa y no se cierra sola; recién a pedido se cierra (`logout`) y se va al login, para no entrar con otra identidad. Si era la misma cuenta y se recuperó, el backend ya la había cerrado.
+- **Login:** conserva su diseño y aclara "¿Olvidaste tu contraseña? Contactá a la administración." La recuperación sigue siendo asistida.
+
+### Diálogos
+
+`useDialogoTeclado` mantiene el foco dentro del diálogo de arriba (Tab y Shift+Tab giran), lo mueve adentro al abrir y lo devuelve al cerrar. Escape cierra solo ese diálogo. Lo usan los diálogos de Usuarios y, con `closeOnEscape`, `EditarBase` y `EliminarBase`: los demás módulos no cambian.
+
+### Limitaciones
+
+- Si durante el uso de un enlace cambia la sesión del navegador (por ejemplo, un logout en otra pestaña), la aplicación se vuelve a montar y la credencial en memoria se pierde: hay que volver a abrir el enlace.
+- El contador del límite de intentos de los enlaces es por proceso y por origen, como el del login.
+- La política de contraseñas sigue siendo [provisoria](#política-de-contraseñas-a-confirmar-con-el-club).
 
 ## Transición desde JWT y bcrypt
 
@@ -402,7 +428,7 @@ Un hash bcrypt no se puede convertir a Argon2id sin conocer la contraseña, así
 | Local | Volver a correr `npm run seed:qa` para las cuentas con las que se entra. `npm run seed:core` renueva las suyas con contraseñas aleatorias que nadie conoce: no sirven para iniciar sesión. |
 | QA local | Volver a correr `npm run seed:qa`, con las `QA_PASS_*` de `.env.qa`. También cierra las sesiones y revoca los enlaces de esas cuentas. |
 | Staging, cuentas demo | `staging-seed plan` y `apply` con `--rotate-passwords`. Genera una contraseña por cuenta y la entrega en un sobre cifrado: [dataset-demo-staging.md](../cloud/g4/dataset-demo-staging.md). |
-| Otras cuentas | Un administrador que ya pueda entrar les genera un enlace de recuperación ([cómo, sin pantallas](#operar-sin-pantallas)). |
+| Otras cuentas | Un administrador que ya pueda entrar les genera un enlace de recuperación desde [Usuarios](#módulo-usuarios). |
 | Nadie puede entrar | Restablecer una sola cuenta `ADMINISTRADOR` con el procedimiento de abajo y, desde ella, las demás. |
 
 **Restablecer una cuenta desde la base.** Solo para cuentas ficticias de desarrollo o staging; lo ejecuta una persona con acceso de escritura, después de revisar el resultado del `SELECT`:
@@ -464,8 +490,8 @@ La API y el frontend nuevos se publican juntos: ninguno funciona con la versión
 ## Pendiente
 
 - **Validar D4.2 en staging** ([qué falta comprobar](#firebase-hosting-qué-falta-comprobar)). Hasta entonces #407 sigue abierto.
-- **D4.3B:** pantalla de Usuarios, con la emisión de enlaces, y las pantallas `/activar` y `/recuperar` (#402, #405).
-- **D4.3C:** cambio de la propia contraseña, rediseño de Mi Cuenta, gestión visual de sesiones y comando productivo para crear el primer administrador (#403).
+- **D4.3C:** cambio de la propia contraseña, rediseño de Mi Cuenta, gestión visual de sesiones y comando productivo para crear el primer administrador (#403). También la relación `createdById` de `EnlaceAcceso` y las observaciones pendientes de la revisión de #451.
+- **Despliegue de identidad:** D4.1 a D4.3 se despliegan juntas al completar D4.3C y validar D4.4 (permisos efectivos de PostgreSQL y límites en Cloud Run).
 - Límite de intentos por origen en Cloud Run: requiere validar la IP del cliente en la topología definitiva.
 
 MFA y correo transaccional quedan fuera y no tienen una decisión registrada.
