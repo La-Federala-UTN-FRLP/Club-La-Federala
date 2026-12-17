@@ -6,7 +6,10 @@ const ok = (data) => ({ data });
 
 const toNumberOrNull = (v) => (v === "" || v == null ? null : Number(v));
 
-const fromApi = (row = {}) => {
+/** Moneda pactada de la venta (AI-067): solo ARS o USD. Si no viene, undefined: no se inventa una. */
+const monedaFromApi = (m) => (m === "ARS" || m === "USD" ? m : undefined);
+
+export const fromApi = (row = {}) => {
   const lotId =
     row.lotId ?? row.loteId ?? row.lote_id ?? row.lote ?? row.lot ?? null;
   const lotMapId =
@@ -38,6 +41,8 @@ const fromApi = (row = {}) => {
     lotMapId: lotMapId ?? null,
     lote: ensureLote(),
     monto: row.monto != null ? (typeof row.monto === "number" ? row.monto : Number(row.monto)) : (row.amount != null ? Number(row.amount) : null),
+    // #430: sin esto toda la app recibía la venta sin moneda y caía en USD o en la moneda del plan.
+    moneda: monedaFromApi(row.moneda),
     fechaVenta: row.fechaVenta ?? row.date ?? row.fecha ?? null,
     estado: row.estado ?? row.status ?? null,
     estadoCobro: row.estadoCobro ?? null,
@@ -74,6 +79,8 @@ const fromApi = (row = {}) => {
     // solo si existen para que el listado sirva de fallback completo (p. ej. VentaVerCard).
     ...(row.comprador ? { comprador: row.comprador } : {}),
     ...(row.inmobiliaria && typeof row.inmobiliaria === "object" ? { inmobiliaria: row.inmobiliaria } : {}),
+    // Reserva que consumió la venta (AI-067): fija su moneda; la edición no ofrece rectificarla.
+    ...(row.reservaConsumo && typeof row.reservaConsumo === "object" ? { reservaConsumo: row.reservaConsumo } : {}),
   };
 };
 
@@ -246,6 +253,8 @@ async function apiUpdate(id, payload) {
   // loteId no se envía: la venta no cambia de lote (#397).
   if (payload.fechaVenta != null) body.fechaVenta = payload.fechaVenta;
   if (payload.monto != null) body.monto = payload.monto;
+  // Rectificación de la moneda (AI-067): viaja junto con el monto; el backend la valida.
+  if (payload.moneda != null) body.moneda = payload.moneda;
   if (payload.estado != null) body.estado = payload.estado;
   if (payload.estadoCobro != null) body.estadoCobro = payload.estadoCobro;
   if (payload.plazoEscritura != null) body.plazoEscritura = payload.plazoEscritura;

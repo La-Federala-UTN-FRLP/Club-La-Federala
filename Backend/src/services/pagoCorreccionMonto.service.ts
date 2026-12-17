@@ -1,6 +1,7 @@
 // Corrección del monto de una venta (AI-063, RN-008, M2): operación explícita, solo INICIADA, sin
-// pagos ni recargos. Cambia el monto, cierra el plan vigente y crea la versión siguiente sobre el nuevo
-// capital (monto − seña), y registra la corrección. PUT /ventas sigue sin cambiar el monto con plan.
+// pagos ni recargos y con el plan en la moneda de la venta (AI-071). Cambia el monto, cierra el plan
+// vigente y crea la versión siguiente sobre el nuevo capital (monto − seña), y registra la corrección.
+// PUT /ventas sigue sin cambiar el monto con un plan vigente en la moneda de la venta.
 import type { Prisma } from '@prisma/client';
 import { Decimal } from '../generated/prisma/runtime/library';
 import { z } from 'zod';
@@ -48,20 +49,29 @@ function errorCon(statusCode: number, mensaje: string): Error & { statusCode?: n
  * bajo el lock). El contexto de pagos las usa para habilitar el formulario; el servidor las vuelve a
  * evaluar siempre con la venta bloqueada.
  */
+/**
+ * AI-071: la corrección recalcula el plan como monto nuevo − seña, importes de la moneda de la venta.
+ * Con el plan en otra moneda no hay tipo de cambio para hacerlo: se rechaza con este motivo.
+ */
+export function mensajeCorreccionMontoMonedaDistinta(monedaPlan: string, monedaVenta: string): string {
+  return `El plan está en ${monedaPlan} y la venta en ${monedaVenta}: corregí el monto de la venta y, si hace falta, reemplazá el plan. No se hicieron cambios.`;
+}
+
 export async function motivoNoCorregibleMonto(
   db: Prisma.TransactionClient,
   ventaId: number,
-  venta: { estado: string; estadoOperativo: string }
+  venta: { estado: string; estadoOperativo: string; moneda: string }
 ): Promise<string | null> {
   if (venta.estadoOperativo === 'ELIMINADO') return 'La venta está eliminada';
   if (venta.estado !== 'INICIADA') return MENSAJE_CORRECCION_MONTO_ESTADO;
   const [plan, pagos, recargos, documentos] = await Promise.all([
-    db.planPago.findFirst({ where: { ventaId, esVigente: true }, select: { id: true } }),
+    db.planPago.findFirst({ where: { ventaId, esVigente: true }, select: { id: true, moneda: true } }),
     db.pagoRegistrado.count({ where: { ventaId } }),
     db.cuotaPlanPago.count({ where: { planPago: { ventaId }, montoRecargoManual: { gt: 0 } } }),
     db.archivos.count({ where: { ventaId, tipo: { in: ['BOLETO', 'ESCRITURA'] }, estadoOperativo: 'OPERATIVO' } }),
   ]);
   if (!plan) return MENSAJE_CORRECCION_MONTO_SIN_PLAN;
+  if (plan.moneda !== venta.moneda) return mensajeCorreccionMontoMonedaDistinta(plan.moneda, venta.moneda);
   if (pagos > 0) return MENSAJE_CORRECCION_MONTO_CON_PAGOS;
   if (recargos > 0) return MENSAJE_CORRECCION_MONTO_CON_RECARGOS;
   if (documentos > 0) return MENSAJE_CORRECCION_MONTO_CON_DOCUMENTO;

@@ -20,8 +20,8 @@ const VENTA_INCLUDE = {
     lote: { include: { propietario: true, fraccion: { select: { numero: true } } } },
     inmobiliaria: true,
     /**
-     * Plan vigente (tabla ventas: Con plan / Sin plan; acceso Pagos en canceladas). Su moneda es la de
-     * la venta (Venta.moneda, AI-067); una diferencia es una financiación en revisión (M3).
+     * Plan vigente (tabla ventas: Con plan / Sin plan; acceso Pagos en canceladas). Tiene moneda
+     * propia (AI-071), que puede diferir de Venta.moneda: la ficha muestra cada importe en la suya.
      */
     planPagos: {
         where: { esVigente: true },
@@ -499,11 +499,16 @@ export const MENSAJE_MONTO_CON_PLAN_VIGENTE =
  * vigente, tenga o no pagos y aunque esté totalmente pagado. Se decide con la venta bloqueada, sobre
  * el monto y el plan vigentes. Reenviar el mismo monto no es un cambio: se quita del update y no se
  * rechaza. No se ajustan cuotas ni importes del plan.
+ *
+ * AI-071: un plan en otra moneda que la venta no se armó sobre su monto (no hay tipo de cambio ni
+ * comparación entre ellos), así que no lo bloquea. Es el camino para corregir el monto en ese caso,
+ * porque la corrección de monto (monto − seña) no aplica entre monedas distintas.
  */
 async function validarCambioDeMonto(
     tx: Prisma.TransactionClient,
     ventaId: number,
     montoActual: Prisma.Decimal,
+    monedaVenta: string,
     montoNuevo: unknown,
     data: Record<string, unknown>,
 ): Promise<void> {
@@ -511,7 +516,10 @@ async function validarCambioDeMonto(
         delete data.monto;
         return;
     }
-    const planVigente = await tx.planPago.findFirst({ where: { ventaId, esVigente: true }, select: { id: true } });
+    const planVigente = await tx.planPago.findFirst({
+        where: { ventaId, esVigente: true, moneda: monedaVenta as any },
+        select: { id: true },
+    });
     if (planVigente) {
         const error = new Error(MENSAJE_MONTO_CON_PLAN_VIGENTE);
         (error as any).statusCode = 409;
@@ -676,7 +684,7 @@ export async function updateVenta(id: number, updateData: PutVentaRequest): Prom
                 }
                 const rectificaMoneda = await validarRectificacionMoneda(tx, id, bloqueada.moneda, updateData, data);
                 if (cambiaMonto && !rectificaMoneda) {
-                    await validarCambioDeMonto(tx, id, bloqueada.monto, updateData.monto, data);
+                    await validarCambioDeMonto(tx, id, bloqueada.monto, bloqueada.moneda, updateData.monto, data);
                 }
                 const yaCancelada = esCancelacion && bloqueada.estado === EstadoVenta.CANCELADA;
                 if (yaCancelada) {

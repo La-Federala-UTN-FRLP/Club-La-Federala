@@ -1,6 +1,6 @@
 // src/services/pago.service.ts
 import prisma from '../config/prisma';
-import type { Prisma } from '../generated/prisma';
+import type { Moneda, Prisma } from '../generated/prisma';
 import {
   calcularMontoFinanciado,
   calcularMontoTotalExigible,
@@ -208,12 +208,20 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
     }
   }
 
-  const montoTotalPagado = roundMoney2(sumPagosRegistrados + montoSena);
+  // AI-071: el resumen (pagado, planificado, saldo) está en la moneda del plan vigente, o en la de la
+  // venta si no hay plan. La seña está en la moneda de la venta (la de su reserva): solo se suma si
+  // coincide. Con el plan en otra moneda figura aparte en el historial, con su propia moneda.
+  const monedaResumen = planVigente?.moneda ?? venta.moneda;
+  const senaEnMonedaResumen = monedaResumen === venta.moneda;
+  const montoTotalPagado = roundMoney2(sumPagosRegistrados + (senaEnMonedaResumen ? montoSena : 0));
   const montoVentaNum = toNum(venta.monto);
 
   if (vigenteAmbiguo) {
     // Sin un plan vigente único no hay saldo confirmado: no se elige uno ni se suman.
     saldoPendienteTotal = null;
+  } else if (planVigente && planVigente.moneda !== venta.moneda) {
+    // Plan en otra moneda: el saldo es el de sus cuotas; no se compara con el monto ni con la seña.
+    saldoPendienteTotal = roundMoney2(sumSaldoCuotasPlanVigente);
   } else if (planVigente) {
     const planTotal = toNum(planVigente.montoTotalPlanificado);
     const cierraNetoConSeña = igualesImportes(sumarImportes(planTotal, montoSena), montoVentaNum);
@@ -292,6 +300,8 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
             ventaId: venta.id,
             fechaPago: reservaOrigen.fechaReserva,
             monto: montoSena,
+            // AI-071: la seña está en la moneda de la venta, que puede no ser la del plan.
+            moneda: venta.moneda,
             medioPago: 'OTRO' as const,
             referencia: null as string | null,
             observacion: null as string | null,
@@ -359,7 +369,7 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
       numero: venta.numero,
       fechaVenta: venta.fechaVenta,
       monto: toNum(venta.monto),
-      // AI-067: moneda pactada de la venta; el plan (y sus cuotas, pagos y recargos) la hereda.
+      // Moneda pactada de la venta (AI-067): la de su monto y su seña. El plan tiene la suya (AI-071).
       moneda: venta.moneda,
       estado: venta.estado,
       estadoCobro: venta.estadoCobro,
@@ -423,7 +433,7 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
 interface CreatePlanPayload {
   nombre: string;
   tipoFinanciacion: string;
-  /** Opcional (AI-067): el plan hereda la moneda de la venta; si viene, debe ser esa. */
+  /** Opcional (AI-071): moneda propia del plan; si no viene, la de la venta. */
   moneda?: string;
   cantidadCuotas: number;
   montoTotalPlanificado: number;
@@ -440,11 +450,16 @@ interface CreatePlanPayload {
   observaciones?: string;
 }
 
-/** AI-067: la financiación hereda la moneda de la venta; no se crea un plan en otra moneda. */
-export function mensajeMonedaPlanDistinta(monedaVenta: string): string {
-  return `La venta está pactada en ${monedaVenta}: el plan de pagos se crea en esa moneda. Revisá la venta y volvé a armar el cronograma. No se hicieron cambios.`;
-}
+export const MENSAJE_MONEDA_VENTA_CAMBIO =
+  'La moneda de la venta cambió mientras se creaba el plan. Actualizá la página y volvé a armar el cronograma. No se hicieron cambios.';
 
+/**
+ * Alta del plan inicial. Moneda (AI-071, reemplaza la herencia obligatoria de AI-067): el plan tiene
+ * moneda propia, elegida al crearlo (por defecto, la de la venta). Cuotas, pagos y recargos van en la
+ * moneda del plan. Si coincide con la de la venta, el total es exactamente monto − seña (#401); si no,
+ * no hay tipo de cambio para comparar y el total no se controla contra la venta (sí el cronograma
+ * contra el total, en el esquema). Nunca se convierte entre monedas.
+ */
 export async function createPlanPagoInicial(
   ventaId: number,
   payload: CreatePlanPayload,
@@ -475,18 +490,16 @@ export async function createPlanPagoInicial(
   }
   assertVentaAdmitePlanes(venta);
 
-  if (payload.moneda != null && payload.moneda !== venta.moneda) {
-    const error = new Error(mensajeMonedaPlanDistinta(venta.moneda)) as Error & { statusCode?: number };
-    error.statusCode = 409;
-    throw error;
-  }
+  // El contrato HTTP la valida como ARS o USD (Zod, `createPlanPagoSchema`).
+  const monedaPlan = (payload.moneda ?? venta.moneda) as Moneda;
+  const mismaMonedaQueVenta = monedaPlan === venta.moneda;
 
   const montoVenta = toNum(venta.monto);
   const rc = venta.reservaConsumo;
   const montoSena =
     rc?.sena != null && toNum(rc.sena) > 0 ? roundMoney2(toNum(rc.sena)) : 0;
 
-  if (montoSena > montoVenta) {
+  if (mismaMonedaQueVenta && montoSena > montoVenta) {
     const error = new Error(
       'La seña de la reserva no puede superar el monto de la venta'
     ) as Error & { statusCode?: number };
@@ -494,9 +507,10 @@ export async function createPlanPagoInicial(
     throw error;
   }
 
-  // #401 (AI-064): el capital del plan inicial es exactamente venta − seña, sin tolerancia.
+  // #401 (AI-064): el capital del plan inicial es exactamente venta − seña, sin tolerancia. Solo con el
+  // plan en la moneda de la venta (AI-071): en otra moneda no hay base comparable.
   const saldoAPlanificar = sumarImportes(montoVenta, -montoSena);
-  if (!igualesImportes(payload.montoTotalPlanificado, saldoAPlanificar)) {
+  if (mismaMonedaQueVenta && !igualesImportes(payload.montoTotalPlanificado, saldoAPlanificar)) {
     const error = new Error(
       montoSena > 0
         ? `El monto total del plan debe coincidir con el saldo a planificar (${saldoAPlanificar.toFixed(2)} = venta − seña)`
@@ -554,21 +568,24 @@ export async function createPlanPagoInicial(
     // la regla no objeta nada.
     await assertFinanciacionSinRevision(tx, ventaId, ventaBloqueada.monto, ventaBloqueada.moneda);
 
-    // AI-067: el plan se crea en la moneda de la venta, releída con la venta bloqueada. Si se rectificó
-    // la moneda después de preparar el cronograma, sus importes estaban en otra moneda: 409, sin crear.
-    if (payload.moneda != null && payload.moneda !== ventaBloqueada.moneda) {
-      const error = new Error(mensajeMonedaPlanDistinta(ventaBloqueada.moneda)) as any;
+    // AI-071: si la moneda de la venta se rectificó después de la lectura previa, el cronograma se armó
+    // con otra relación entre las monedas (o con un plan sin moneda explícita en la anterior): 409, sin
+    // crear. Con la moneda leída igual, la decisión de comparar o no el total sigue valiendo.
+    if (ventaBloqueada.moneda !== venta.moneda) {
+      const error = new Error(MENSAJE_MONEDA_VENTA_CAMBIO) as any;
       error.statusCode = 409;
       throw error;
     }
 
-    const reservaVigente = await tx.reserva.findUnique({ where: { ventaId }, select: { sena: true } });
-    const senaVigente =
-      reservaVigente?.sena != null && toNum(reservaVigente.sena) > 0 ? roundMoney2(toNum(reservaVigente.sena)) : 0;
-    if (!igualesImportes(sumarImportes(toNum(ventaBloqueada.monto), -senaVigente), saldoAPlanificar)) {
-      const error = new Error(MENSAJE_MONTO_VENTA_CAMBIO) as any;
-      error.statusCode = 409;
-      throw error;
+    if (mismaMonedaQueVenta) {
+      const reservaVigente = await tx.reserva.findUnique({ where: { ventaId }, select: { sena: true } });
+      const senaVigente =
+        reservaVigente?.sena != null && toNum(reservaVigente.sena) > 0 ? roundMoney2(toNum(reservaVigente.sena)) : 0;
+      if (!igualesImportes(sumarImportes(toNum(ventaBloqueada.monto), -senaVigente), saldoAPlanificar)) {
+        const error = new Error(MENSAJE_MONTO_VENTA_CAMBIO) as any;
+        error.statusCode = 409;
+        throw error;
+      }
     }
 
     const plan = await tx.planPago.create({
@@ -577,7 +594,7 @@ export async function createPlanPagoInicial(
         nombre: payload.nombre,
         estadoPlan: 'VIGENTE',
         tipoFinanciacion: payload.tipoFinanciacion as any,
-        moneda: ventaBloqueada.moneda,
+        moneda: monedaPlan,
         cantidadCuotas: payload.cantidadCuotas,
         montoTotalPlanificado: payload.montoTotalPlanificado,
         montoFinanciado,
