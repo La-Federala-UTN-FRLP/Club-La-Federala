@@ -469,6 +469,18 @@ Cada prueba se registra con la fecha y el ID del incidente. Las políticas tempo
 
 El presupuesto de USD 55 ya existe fuera de este stack. No se duplica en Terraform.
 
+## CI de infraestructura (`infra-ci.yml`, I1.4.2)
+
+Corre en cada PR hacia `main` que toque `infra/**`, `.github/scripts/**`, `.github/workflows/**`, `firebase.json` o `firebase.production.json`, y a mano (`workflow_dispatch`). Un push nuevo al PR cancela la ejecución anterior. Permisos: solo `contents: read`. No usa GCP, Firebase, WIF, secretos ni environments.
+
+| Job | Qué valida |
+|---|---|
+| `scripts` | `bash -n` de `.github/scripts/cd/*.sh`, sus tests e `infra/postgres/*.sh`; `trivy-policy.test.mjs` y `cd-scripts.test.sh` (binarios falsos, sin red). Exige que `jq` exista en el runner: no lo instala |
+| `terraform` | Para `bootstrap` y `environments/prod`: `fmt -check`, `init -backend=false -lockfile=readonly` (no lee el estado remoto; usa el lock file versionado) y `validate`. Sin `plan` ni `apply` |
+| `workflows` | `actionlint` sobre todos los workflows (con el shellcheck del runner) y la estructura de `firebase.json` y `firebase.production.json`: sitio, `public`, rewrite `/api` primero hacia el servicio de su entorno y fallback SPA al final |
+
+Terraform 1.17.3 y actionlint 1.7.12 se descargan con versión y checksum SHA-256 fijados en el workflow. Para actualizarlos, cambiar versión y checksum juntos, tomados de la fuente oficial (`terraform_<v>_SHA256SUMS`, `actionlint_<v>_checksums.txt`).
+
 ## Dependencias entre recursos
 
 | Recurso | Depende de | Cómo |
