@@ -96,6 +96,20 @@ echo "npx $*" >> "$FAKE_STATE/calls"
 [ "${FAKE_NPX_RC:-0}" = 0 ] && [ "${FAKE_HOSTING_UNCHANGED:-0}" != 1 ] && echo v2 > "$FAKE_STATE/hosting-version"
 exit "${FAKE_NPX_RC:-0}"
 EOF
+cat > "$WORK/bin/npm" <<'EOF'
+#!/usr/bin/env bash
+echo "npm $*" >> "$FAKE_STATE/calls"
+case "$*" in
+  ci) : ;;
+  "run build:hosting")
+    # Como el guard de config/hosting.js: los mocks deben llegar en false.
+    [ "$VITE_REPORTES_MOCK" = false ] && [ "$VITE_AUTH_USE_MOCK" = false ] && [ "$VITE_RBAC_DISABLE_UI" = false ] || { echo "mocks activos" >&2; exit 1; }
+    mkdir -p dist/assets
+    echo '<html><script src="/assets/index-Ab12.js"></script></html>' > dist/index.html
+    printf '%s\n' "${FAKE_BUNDLE:-const a=\"/api\";}" > dist/assets/index-Ab12.js ;;
+  *) echo "npm falso: $*" >&2; exit 99 ;;
+esac
+EOF
 chmod +x "$WORK/bin/"*
 export PATH="$WORK/bin:$PATH"
 
@@ -108,7 +122,7 @@ API_REF="$AR_REPO/api@sha256:$D64"; MIG_REF="$AR_REPO/migrate@sha256:$D64"
 reset_state() {
   export FAKE_STATE="$WORK/state-$RANDOM$RANDOM"; mkdir -p "$FAKE_STATE"; : > "$FAKE_STATE/calls"
   export GITHUB_STEP_SUMMARY="$FAKE_STATE/summary" GITHUB_OUTPUT="$FAKE_STATE/output"
-  unset FAKE_ACCOUNT FAKE_SPLIT FAKE_DEPLOY_SHIFTS_TRAFFIC FAKE_REV_READY FAKE_REV_SA FAKE_UPDATE_SA FAKE_EXEC_OK FAKE_EXEC_FAILED FAKE_EXEC_RC FAKE_EXISTING_TAGS FAKE_HEALTH_CODE FAKE_NO_REQID FAKE_PROTECTED_CODE FAKE_API_CACHE FAKE_NO_CSRF FAKE_FRONTEND_URL FAKE_DB_CODE FAKE_NPX_RC FAKE_HOSTING_UNCHANGED FAKE_TAGS_JSON FAKE_TAG_STUCK
+  unset FAKE_ACCOUNT FAKE_SPLIT FAKE_DEPLOY_SHIFTS_TRAFFIC FAKE_REV_READY FAKE_REV_SA FAKE_UPDATE_SA FAKE_EXEC_OK FAKE_EXEC_FAILED FAKE_EXEC_RC FAKE_EXISTING_TAGS FAKE_HEALTH_CODE FAKE_NO_REQID FAKE_PROTECTED_CODE FAKE_API_CACHE FAKE_NO_CSRF FAKE_FRONTEND_URL FAKE_DB_CODE FAKE_NPX_RC FAKE_HOSTING_UNCHANGED FAKE_BUNDLE FAKE_TAGS_JSON FAKE_TAG_STUCK
   echo '{"metadata":{"annotations":{"run.googleapis.com/urls":"[\"https://svc-123456.r.run.app\",\"https://svc-abc123-rj.a.run.app\"]"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"latestCreatedRevisionName":"svc-old","latestReadyRevisionName":"svc-old","traffic":[{"revisionName":"svc-old","percent":100}],"url":"https://svc-abc123-rj.a.run.app"},"spec":{"template":{"spec":{"serviceAccountName":"web@p.iam","containers":[{"image":"old"}]}}}}' > "$FAKE_STATE/service.json"
   for j in mj ej; do
     cmd='[]'; args='[]'; [ "$j" = ej ] && cmd='["node"]' && args='["dist/jobs/runExpirations.js"]'
@@ -364,6 +378,21 @@ host_state; export FAKE_NPX_RC=1
 check "hosting: error de firebase corta" '!0:firebase deploy falló' hosting
 host_state; export FAKE_HOSTING_UNCHANGED=1
 check "hosting: sin versión nueva falla" '!0:no publicó una versión nueva' hosting
+
+# ---------- build-hosting ----------
+# OUT_DIR relativo a la raíz, como en el workflow: el script entra a frontend/ y debe resolverlo antes.
+build_state() { reset_state; B="$WORK/build-$RANDOM"; mkdir -p "$B/frontend"; }
+build() { (cd "$B" && env OUT_DIR=out bash "$CD/build-hosting.sh"); }
+build_state
+check "build-hosting: build, controles y SHA256SUMS en OUT_DIR" 0 build
+assert "build-hosting: SHA256SUMS verificable como en deploy-hosting" bash -c "cd '$B/out' && sha256sum --strict -c --quiet SHA256SUMS"
+assert "build-hosting: rutas dist/… en SHA256SUMS" grep -qE '^[0-9a-f]{64} [ *]dist/index.html$' "$B/out/SHA256SUMS"
+assert "build-hosting: sin SHA256SUMS residual en frontend" test ! -e "$B/frontend/SHA256SUMS"
+build_state; export FAKE_BUNDLE='const a="https://svc-abc123-rj.a.run.app/api";'
+check "build-hosting: bundle con URL run.app rechazado" '!0:contiene la URL de un backend' build
+assert "build-hosting: rechazado sin artefacto" test ! -e "$B/out/SHA256SUMS"
+build_state; mkdir -p "$B/out/dist"
+check "build-hosting: OUT_DIR con un build previo rechazado" '!0:ya contiene un build' build
 
 # ---------- report ----------
 reset_state
