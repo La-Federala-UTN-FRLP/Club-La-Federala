@@ -23,6 +23,8 @@ import InmobiliariaEliminarDialog from "../components/Cards/Inmobiliarias/Inmobi
 import InmobiliariaReactivarDialog from "../components/Cards/Inmobiliarias/InmobiliariaReactivarDialog.jsx";
 import InmobiliariaCrearCard from "../components/Cards/Inmobiliarias/InmobiliariaCrearCard.jsx";
 
+import UsuariosAsociados from "../components/Cards/Usuarios/UsuariosAsociados.jsx";
+
 import { useSearchParams } from "react-router-dom";
 
 export default function Inmobiliarias() {
@@ -240,6 +242,8 @@ export default function Inmobiliarias() {
   const canEdit = can(user, PERMISSIONS.AGENCY_EDIT);
   const canDelete = can(user, PERMISSIONS.AGENCY_DELETE);
   const canReactivate = can(user, PERMISSIONS.AGENCY_EDIT); // Reactivar requiere permisos de edición
+  // Usuarios asociados: solo quien puede consultar el listado administrativo (GET /usuarios).
+  const canSeeUsers = can(user, PERMISSIONS.USERS_VIEW);
 
   if (!canView) {
     return (
@@ -309,7 +313,10 @@ export default function Inmobiliarias() {
             }
           })();
         }}
-      />
+      >
+        {/* Se monta (y carga) solo con la ficha abierta: InmobiliariaVerCard no renderiza nada cerrada. */}
+        {canSeeUsers && inmobiliariaSel?.id != null && <UsuariosAsociados key={inmobiliariaSel.id} inmobiliariaId={inmobiliariaSel.id} />}
+      </InmobiliariaVerCard>
 
       <InmobiliariaEditarCard
         key={inmobiliariaSel?.id} // Forzar re-render cuando cambia la inmobiliaria

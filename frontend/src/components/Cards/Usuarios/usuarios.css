@@ -1,0 +1,108 @@
+/* Módulo Usuarios: ajustes sobre cards.css. Reutiliza .cclf-*, .c-*, .field-*, .venta-* y .btn. */
+
+.usr-form .field-value.p0 { min-height: 44px; }
+.usr-form .venta-alert { margin: 18px 0 0; }
+
+.cclf-card:focus, .c-card:focus { outline: none; }
+
+/* Primario del sistema (--color-action-primary, el de "Guardar cambios" en cards.css). Bootstrap se carga
+   después que cards.css y, fuera de .cclf-footer, pisa .btn-primary con su azul: en Usuarios se fija el
+   del sistema sin tocar los demás módulos. */
+.usr-scope .btn.btn-primary { background: var(--color-action-primary); border-color: #000; color: #fff; box-shadow: 0 4px 10px rgba(40, 73, 175, .22); }
+.usr-scope .btn.btn-primary:hover,
+.usr-scope .btn.btn-primary:focus-visible { background: var(--color-action-primary); border-color: #000; color: #fff; filter: brightness(.98); transform: translateY(-1px); }
+.usr-scope .btn.btn-primary:disabled { background: var(--color-action-primary); border-color: #000; color: #fff; }
+
+/* Párrafos breves dentro de las cards */
+.usr-texto { margin: 0 0 12px; color: #374151; font-size: 15px; line-height: 1.5; }
+.usr-texto--muted { color: #6b7280; font-size: 14px; }
+
+/* Lista de consecuencias */
+.usr-lista { margin: 0 0 4px 18px; padding: 0; color: #374151; font-size: 14.5px; line-height: 1.55; }
+.usr-lista li { margin: 2px 0; }
+
+/* Destinatario de un enlace */
+.usr-destino {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 14px; margin-bottom: 16px;
+  background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px;
+}
+.usr-destino__avatar {
+  flex: none; width: 38px; height: 38px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: #0d3730; color: #fff; font-weight: 700; font-size: 14px;
+}
+.usr-destino__datos { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.usr-destino__nombre { font-weight: 700; color: #111827; overflow-wrap: anywhere; }
+.usr-destino__email { color: #6b7280; font-size: 14px; overflow-wrap: anywhere; }
+.usr-destino__rol { color: #374151; font-size: 13.5px; margin-top: 2px; }
+.usr-destino__estado { flex: none; }
+
+/* Enlace emitido */
+.usr-enlace { display: flex; gap: 8px; align-items: stretch; margin: 6px 0 10px; }
+.usr-enlace__input {
+  flex: 1; min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px;
+  padding: 10px 12px; border: 1px solid rgba(0, 0, 0, .18); border-radius: 6px;
+  background: #f9fafb; color: #111827;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, .06);
+}
+.usr-enlace__input:focus-visible { outline: 2px solid #116149; outline-offset: 1px; }
+/* Copiar: el verde suave de "Nuevo usuario" (.tl-btn--soft); copiado, un tono más marcado. */
+.usr-enlace .usr-copiar { white-space: nowrap; display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.usr-enlace .usr-copiar.is-copiado { background: #d1ece3; border-color: #116149; }
+.usr-enlace .usr-copiar:focus-visible { outline: 2px solid #116149; outline-offset: 2px; }
+/* Copia que el portapapeles no confirmó: el enlace queda seleccionado para copiarlo a mano. */
+.usr-copia-aviso { margin: 0 0 10px; font-size: 14px; color: #92400e; }
+.usr-vence { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; font-size: 14.5px; color: #111827; }
+.usr-vence strong { font-weight: 700; }
+
+/* Acciones secundarias en línea */
+.usr-link {
+  background: none; border: none; padding: 0; color: #116149;
+  font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+}
+.usr-link:disabled { opacity: .5; cursor: not-allowed; }
+
+/* Error de una operación: misma paleta que el error de EliminarBase */
+.usr-error:focus { outline: 2px solid #fca5a5; outline-offset: 2px; }
+.usr-error {
+  margin: 10px 0 0; padding: 12px; border-radius: 6px;
+  background: #fee2e2; border: 1px solid #fca5a5; color: #991b1b; font-size: 14px; line-height: 1.5;
+}
+
+/* Página: el listado no se pudo cargar */
+.usr-carga-error { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin: 24px 30px; }
+.usr-carga-error .usr-error { margin: 0; }
+
+/* Alta: resultado */
+.usr-ok { display: flex; align-items: center; gap: 12px; margin: 0 0 18px; font-size: 16px; color: #111827; }
+.usr-ok__check { flex: none; width: 32px; height: 32px; border-radius: 50%; background: #10b981; color: #fff; display: grid; place-items: center; }
+
+/* Sección "Acceso" del detalle */
+.usr-seccion { margin-top: 28px; }
+.usr-acciones { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+.usr-acciones .btn { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Ficha de inmobiliaria: usuarios asociados */
+.usr-asociados__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.usr-asociados__head .venta-section-title { margin-bottom: 0; }
+.usr-asociados__lista {
+  list-style: none; margin: 0; padding: 0;
+  border: 1px solid #e5e7eb; border-radius: 8px; background: #f9fafb;
+}
+.usr-asociados__lista li {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 14px; border-bottom: 1px solid #eef2f6; font-size: 14.5px;
+}
+.usr-asociados__lista li:last-child { border-bottom: none; }
+.usr-asociados__nombre { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usr-asociados__mas { color: #6b7280; font-size: 13.5px; justify-content: flex-start !important; }
+.usr-asociados__error { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; }
+.usr-asociados__error .usr-link { color: #991b1b; flex: none; }
+.usr-asociados__vacio { padding: 14px; border: 1px dashed #d1d5db; border-radius: 8px; color: #6b7280; font-size: 14.5px; }
+
+@media (max-width: 760px) {
+  .usr-enlace { flex-direction: column; }
+  .usr-destino { flex-wrap: wrap; }
+}
