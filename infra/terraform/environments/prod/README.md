@@ -101,6 +101,7 @@ Argentina usa UTC-3 todo el año. Las horas de los backups y del mantenimiento s
 - **El disco no se reduce.** Cloud SQL no achica el disco, ni de forma automática ni manual. Con crecimiento automático, el tamaño real puede superar los 20 GB; por eso `disk_size` está en `ignore_changes`. El límite de 40 GB acota el gasto.
 - **Logs de transacciones:** se guardan en la ubicación de la instancia. Hay que observar el uso de disco durante las primeras semanas.
 - **Backups en `southamerica-east1`.** Es una ubicación admitida para backups personalizados. Por defecto irían a la multirregión más cercana.
+- **Riesgo de una sola región.** Instancia, backups automáticos, logs de PITR y secretos están todos en `southamerica-east1`. Ante una pérdida de la región no hay copia en otra ubicación desde la cual restaurar. Es un riesgo aceptado provisoriamente: la evaluación (backups en otra región o multirregión, exportaciones, costo, RPO/RTO acordados con el Club) corresponde a T14 y a #316 / #419, junto con el ensayo de restauración.
 - **Usuarios de PostgreSQL:** no se crean con `google_sql_user`. Los usuarios creados por la API reciben `cloudsqlsuperuser` automáticamente, lo que contradice el mínimo privilegio. El usuario `postgres` queda sin contraseña hasta el bootstrap.
 
 ## Inicialización de PostgreSQL desde la VPC
@@ -141,6 +142,30 @@ La inicialización de roles terminó correctamente: `federala_app` y `federala_m
 - **`jwt-secret` queda temporalmente sin consumidores.** El backend actual autentica con sesiones opacas en PostgreSQL (cookie `__session`) y no lee `JWT_SECRET`. Se quitaron la variable de la API y el acceso de `federala-prod-web`; el contenedor y su versión 1 se conservan. Su baja (deshabilitar la versión y después quitar el contenedor de `locals.tf`, que tiene `deletion_protection`) queda para cuando no se considere volver a la autenticación anterior. El próximo `apply` con la API creada quita el vínculo IAM y la variable; antes de crearla, solo el vínculo.
 - **`DIRECT_URL`:** el Job de migraciones toma `DATABASE_URL` y `DIRECT_URL` de `database-url-migrate:1`. Cloud Run admite el mismo secreto en las dos variables. No hay un cuarto secreto.
 - El deployer **no** tiene acceso a los secretos: Cloud Run los resuelve con la identidad de cada servicio o Job.
+
+### Rotación de secretos
+
+Los consumidores fijan **versiones explícitas** (`database-url-app:1`, nunca `latest`). Rotar es agregar una versión nueva, mover cada consumidor a ella de forma deliberada, verificar y recién después retirar la anterior. Ningún consumidor cambia de valor sin un despliegue que se pueda observar y revertir.
+
+| Consumidor | Dónde se fija la versión | Cómo se mueve |
+|---|---|---|
+| API `federala-prod-api` | `run.tf` (`version = "1"`) | Terraform. El `apply` crea una revisión nueva con la imagen vigente (la imagen está en `ignore_changes`). **Esa revisión no recibe tráfico**: el CD fija el tráfico por revisión. Verificarla y pasarle el tráfico con `gcloud run services update-traffic federala-prod-api --region=southamerica-east1 --to-revisions=<revisión nueva>=100` |
+| Jobs `federala-prod-expirations` y `federala-prod-migrate` | `run.tf` | Terraform. Toma efecto en la próxima ejecución |
+| Job temporal de `infra/postgres` | `--update-secrets=…:<N>` | En el comando de cada ejecución |
+
+**Otros secretos** (claves sin estado compartido): cargar la versión nueva, mover los consumidores, verificar, **deshabilitar** la versión anterior (`gcloud secrets versions disable`, reversible) y destruirla solo después de un período de observación. Hoy no hay otro secreto en uso: `jwt-secret` no tiene consumidores.
+
+**Credenciales de PostgreSQL** (`database-url-app`, `database-url-migrate`). La URL contiene la contraseña de un rol y PostgreSQL admite **una sola contraseña por rol**. Cambiarla invalida la anterior de inmediato para las conexiones nuevas: las abiertas siguen funcionando, pero una instancia que escala, un reinicio del pool o la próxima ejecución de un Job con la versión vieja fallan al autenticar. No hay transición con dos contraseñas válidas a la vez, así que el cambio se hace en una ventana controlada y corta:
+
+1. **Preparar:** sin migraciones en curso y con el Scheduler pausado. Generar la contraseña nueva como en [infra/postgres/README.md](../../../postgres/README.md#1-generar-credenciales) y cargar la URL completa como versión nueva (`add_version`). Nadie la usa todavía.
+2. **Cambiar la contraseña** del rol con el modo `set-passwords` del Job temporal, apuntando a la versión nueva (`--update-secrets=…:<N+1>`) y con el acceso temporal a los secretos del procedimiento original. Desde ese momento, las conexiones nuevas con la versión anterior fallan.
+3. **Mover los consumidores** de inmediato: cambiar la versión en `run.tf`, `plan` (solo cambios de versión de secreto), `apply` y pasar el tráfico a la revisión nueva de la API.
+4. **Verificar:** `check-logins` del Job temporal con la versión nueva, el smoke del CD contra la API (incluye la consulta a PostgreSQL) y, para `federala_migrate`, la próxima ejecución de `migrate`. Retirar el acceso temporal del Job.
+5. **Retirar la versión anterior:** deshabilitarla cuando ninguna revisión con tráfico ni Job la referencie; destruirla después del período de observación. Las revisiones viejas de la API que la referencian dejan de poder arrancar: el rollback a esas revisiones ya no es posible.
+
+Si el paso 3 falla, la recuperación es terminar de mover los consumidores a la versión nueva, no volver a la anterior: la contraseña vieja ya no es válida.
+
+**Baja futura de `jwt-secret`.** Sin consumidores desde I1.2. Cuando no se considere volver a la autenticación anterior: deshabilitar la versión 1, observar, destruirla, y quitar el contenedor de `locals.tf` (requiere desactivar antes `deletion_protection` en un `apply` separado). No está hecho.
 
 ## Artifact Registry
 
@@ -578,3 +603,5 @@ Cloud Run con mínimo 0 no reserva instancias. El Scheduler pausado no dispara e
 - **Cambios destructivos:** cambiar el nombre de la VPC, la subred o la instancia, o el CIDR del rango PSA, recrea el recurso. La red privada de la instancia no puede quitarse una vez configurada.
 - **Cuenta de servicio predeterminada de Compute Engine:** `915515912600-compute@developer.gserviceaccount.com` puede tener el rol Editor según la configuración del proyecto. Este stack no la usa ni la modifica. Revisarla es una tarea de hardening aparte.
 - **Red `default`:** puede existir con sus reglas de firewall. Este stack no la administra.
+- **Backups en una sola región:** ver [Cloud SQL](#cloud-sql). Pendiente de evaluación en T14 y #316 / #419.
+- **Rotación de credenciales de PostgreSQL:** no admite dos contraseñas válidas a la vez; requiere la ventana controlada de [Rotación de secretos](#rotación-de-secretos).
