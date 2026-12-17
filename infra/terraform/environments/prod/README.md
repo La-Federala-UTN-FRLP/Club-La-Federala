@@ -163,15 +163,26 @@ La condición del provider exige, con IDs numéricos que no cambian si se renomb
 - `ref == 'refs/heads/main'`;
 - `workflow_ref == 'La-Federala-UTN-FRLP/Club-La-Federala/.github/workflows/production-cd.yml@refs/heads/main'`;
 - `event_name == 'workflow_dispatch'`;
-- `environment == 'production'`.
+- `environment == 'produccion-gcp'`.
 
 Todos los campos de la condición están mapeados como atributos, como exige la documentación. Si un job no declara un environment, el token no trae ese claim, el mapeo falla y el intercambio se rechaza.
 
-**Compatibilidad con T12.** `production-cd.yml` y el environment `production` de GitHub todavía no existen. Cuando se creen:
+**Environment `produccion-gcp` (I1.4.1, PR #453).** Es exclusivo del despliegue en GCP: no se comparte con el environment de otras integraciones del repositorio (por ejemplo, Vercel), que tienen sus propias reglas y no deben poder satisfacer la condición de WIF ni quedar bloqueadas por ella.
 
 - el workflow debe llamarse exactamente `production-cd.yml` y ejecutarse desde `main` por `workflow_dispatch`;
-- **cada job que se autentique en Google Cloud** debe declarar `environment: production`, también el preflight;
-- el environment debe restringirse a `main`, con revisores obligatorios y *Prevent self-review*.
+- **cada job que se autentica en Google Cloud** declara `environment: produccion-gcp`: `publish`, `migrate`, `deploy` y `hosting`. Los jobs sin credenciales (`guard`, CI, `build-hosting`) no lo declaran.
+
+**Configuración manual en GitHub** (Settings → Environments → New environment `produccion-gcp`). No la administra Terraform:
+
+| Regla | Valor |
+|---|---|
+| Required reviewers | Al menos un revisor del equipo de infraestructura |
+| Prevent self-review | Activado: quien dispara el workflow no puede aprobarlo |
+| Deployment branches and tags | *Selected branches and tags*, solo `main` |
+| Allow administrators to bypass configured protection rules | Desactivado |
+| Secrets y variables del environment | Ninguno: la autenticación es solo por WIF |
+
+Cambiar el nombre del environment exige cambiar a la vez `local.github.environment`, aplicar (actualiza la condición del provider en el mismo recurso) y actualizar `production-cd.yml`. Hasta aplicar, los tokens con el environment nuevo se rechazan; después, los del anterior.
 
 Diferencia con staging: allí solo `publish` declara el environment. En producción la condición lo exige en todos los jobs con acceso a GCP.
 
@@ -220,7 +231,7 @@ Sin `frontend_origin` la API no se crea: en `production` el proceso exige `FRONT
 
 ### CD de producción (`production-cd.yml`)
 
-Tres operaciones manuales (`workflow_dispatch` desde `main`). Cada job que se autentica con GCP declara `environment: production` y usa WIF con `federala-prod-deployer`. Hay una sola ejecución productiva a la vez. El workflow nunca crea servicios ni Jobs: si no existen, falla.
+Tres operaciones manuales (`workflow_dispatch` desde `main`). Cada job que se autentica con GCP declara `environment: produccion-gcp` y usa WIF con `federala-prod-deployer`. Hay una sola ejecución productiva a la vez. El workflow nunca crea servicios ni Jobs: si no existen, falla.
 
 | Operación | Entrada | Qué hace |
 |---|---|---|
@@ -261,7 +272,7 @@ Volver a una API anterior sobre un esquema ya migrado solo es seguro si las migr
 
 **IA.** El backend no tiene un flag para deshabilitar el resumen generativo. La configuración (`VERTEX_PROJECT`, `VERTEX_LOCATION`, `AI_SUMMARY_MODEL`) se valida solo cuando se pide un resumen. Como este stack no define `VERTEX_PROJECT` ni habilita Vertex AI, `POST /api/reportes/resumen` responde `502 AI_UNAVAILABLE` y registra un error de configuración. Los reportes tradicionales no dependen de esa configuración.
 
-**Antes de la primera ejecución:** crear en GitHub el environment `production`, restringido a `main`, con revisores obligatorios y *Prevent self-review*. La condición de WIF rechaza cualquier token sin ese environment.
+**Antes de la primera ejecución:** crear en GitHub el environment `produccion-gcp` con la [configuración manual](#workload-identity-federation) y aplicar Terraform con la condición actualizada. La condición de WIF rechaza cualquier token sin ese environment.
 
 ## Firebase Hosting (T10)
 
@@ -311,7 +322,7 @@ No recibe inputs además de `operation`.
 |---|---|---|
 | `frontend-ci` | Ninguna | El mismo workflow que corre en los PR |
 | `build-hosting` | Ninguna | `.github/scripts/cd/build-hosting.sh`: `npm ci` y `npm run build:hosting` con los mocks en `false`. Rechaza un bundle que contenga `run.app` o `localhost:3000` y genera `SHA256SUMS`. Es el mismo procedimiento que el `build-web` de staging. Artefacto con retención de 1 día |
-| `hosting` | `environment: production`, WIF | 1. Verifica `SHA256SUMS` del artefacto. 2. Comprueba que `federala-prod-api` exista y obtiene su URL: sin ella el rewrite no tendría destino y no se publica nada. 3. Lee la versión publicada (para el rollback). 4. **Antes de publicar**, `smoke-backend.sh` contra la URL `run.app` de la API, con `Origin` = `https://cclf-produccion.web.app`: `/health`, contrato de sesión y PostgreSQL. Si falla, no se publica. 5. `deploy-hosting.sh` con `FIREBASE_CONFIG=firebase.production.json`: vuelve a verificar los checksums y el rewrite, ejecuta `firebase deploy --only hosting --project cclf-produccion --config firebase.production.json`, comprueba que haya una versión nueva y ejecuta `verify-hosting.sh` |
+| `hosting` | `environment: produccion-gcp`, WIF | 1. Verifica `SHA256SUMS` del artefacto. 2. Comprueba que `federala-prod-api` exista y obtiene su URL: sin ella el rewrite no tendría destino y no se publica nada. 3. Lee la versión publicada (para el rollback). 4. **Antes de publicar**, `smoke-backend.sh` contra la URL `run.app` de la API, con `Origin` = `https://cclf-produccion.web.app`: `/health`, contrato de sesión y PostgreSQL. Si falla, no se publica. 5. `deploy-hosting.sh` con `FIREBASE_CONFIG=firebase.production.json`: vuelve a verificar los checksums y el rewrite, ejecuta `firebase deploy --only hosting --project cclf-produccion --config firebase.production.json`, comprueba que haya una versión nueva y ejecuta `verify-hosting.sh` |
 
 `verify-hosting.sh` comprueba sobre `https://cclf-produccion.web.app`:
 
@@ -350,7 +361,7 @@ Hosting y la API se revierten por separado.
 ### Orden de despliegue
 
 1. `apply`: APIs, CORS del bucket y el rol de Hosting del deployer.
-2. Crear el environment `production` en GitHub.
+2. Crear el environment `produccion-gcp` en GitHub y aplicar la condición de WIF.
 3. `publish` → `migrate` → `verify-post`. Después, escribir `api_image` y aplicar: así se crean la API (con `FRONTEND_URL=https://cclf-produccion.web.app`) y el Job de vencimientos.
 4. `deploy` cuando haya una versión nueva de la API.
 5. `hosting`. Siempre después de que exista la API. Si un cambio afecta el contrato entre frontend y API, primero `deploy` y después `hosting`.
@@ -358,7 +369,7 @@ Hosting y la API se revierten por separado.
 ### Dependencias pendientes
 
 - `federala-prod-api` debe existir antes de `hosting`.
-- El environment `production` de GitHub.
+- El environment `produccion-gcp` de GitHub.
 - Primer administrador (#403): ver [Pendientes antes del Go-Live](#pendientes-antes-del-go-live).
 
 ## Cloud Monitoring (T11)
@@ -520,7 +531,7 @@ Cloud Run con mínimo 0 no reserva instancias. El Scheduler pausado no dispara e
 - Verificación posterior a Prisma (`verify-post`) y limpieza del Job administrativo temporal.
 - Primer digest `migrate`, ejecución de Prisma y, después, digest `api` más el origen `frontend_origin`.
 - Definir el origen del frontend productivo y agregar CORS al bucket.
-- Crear `production-cd.yml` y el environment `production` compatibles con la condición de WIF (T12).
+- Crear el environment `produccion-gcp` compatible con la condición de WIF (I1.4.1).
 - Firebase Hosting (T12).
 - Política de retención de imágenes, compatible con el rollback y los tags inmutables.
 - Probar una restauración de backup y un PITR en una instancia temporal.

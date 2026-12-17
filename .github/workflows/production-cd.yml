@@ -8,7 +8,7 @@
 # Nunca crea servicios ni Jobs: si no existen, falla. Variables, secretos, red, escalado e identidades
 # los administra Terraform (infra/terraform/environments/prod). Documentación en su README.
 #
-# El nombre del archivo, la rama, el evento y el environment production son parte de la condición de
+# El nombre del archivo, la rama, el evento y el environment produccion-gcp son parte de la condición de
 # confianza de WIF (infra/terraform/environments/prod/wif.tf): cambiarlos rompe la federación.
 name: Production CD
 
@@ -164,7 +164,7 @@ jobs:
   publish:
     name: Publicar api y migrate
     needs: [backend-ci, docker-ci, scan]
-    environment: production
+    environment: produccion-gcp
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -201,7 +201,7 @@ jobs:
     name: Migraciones (federala-prod-migrate)
     needs: guard
     if: inputs.operation == 'migrate'
-    environment: production
+    environment: produccion-gcp
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -233,7 +233,7 @@ jobs:
     name: API y vencimientos
     needs: guard
     if: inputs.operation == 'deploy'
-    environment: production
+    environment: produccion-gcp
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -359,7 +359,7 @@ jobs:
   hosting:
     name: Publicar Firebase Hosting
     needs: build-hosting
-    environment: production
+    environment: produccion-gcp
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
