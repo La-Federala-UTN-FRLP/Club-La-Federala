@@ -417,8 +417,14 @@ jobs:
       - id: prev
         run: |
           set -euo pipefail
-          url=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format 'value(status.url)') \
-            && [ -n "$url" ] || { echo "::error::no existe $SERVICE en $REGION: el rewrite /api no tendría destino"; exit 1; }
+          if ! url=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format 'value(status.url)'); then
+            echo "::error::no se pudo leer $SERVICE en $REGION (no existe o falta permiso): el rewrite /api no tendría destino"
+            exit 1
+          fi
+          if [ -z "$url" ]; then
+            echo "::error::$SERVICE en $REGION no informa URL (status.url vacío): no se publica Hosting"
+            exit 1
+          fi
           echo "service-url=$url" >> "$GITHUB_OUTPUT"
           token=$(gcloud auth print-access-token)
           prev=$(curl -fsS -H "Authorization: Bearer $token" -H "x-goog-user-project: $PROJECT_ID" \

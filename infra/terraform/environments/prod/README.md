@@ -520,6 +520,8 @@ Corre en cada PR hacia `main` que toque `infra/**`, `.github/scripts/**`, `.gith
 | `terraform` | Para `bootstrap` y `environments/prod`: `fmt -check`, `init -backend=false -lockfile=readonly` (no lee el estado remoto; usa el lock file versionado) y `validate`. Sin `plan` ni `apply` |
 | `workflows` | `actionlint` sobre todos los workflows (con el shellcheck del runner) y la estructura de `firebase.json` y `firebase.production.json`: sitio, `public`, rewrite `/api` primero hacia el servicio de su entorno y fallback SPA al final |
 
+**Lock files.** `.terraform.lock.hcl` de `bootstrap` y de `environments/prod` fijan `hashicorp/google` 8.12.0 con checksums para **Windows AMD64** (uso local) y **Linux AMD64** (runners de CI). Con `-lockfile=readonly`, el CI falla si el paquete de su plataforma no está en el lock file. Al actualizar el provider o agregar una plataforma, regenerarlos con `terraform providers lock -platform=windows_amd64 -platform=linux_amd64` en cada raíz; no editar los hashes a mano.
+
 Terraform 1.17.3 y actionlint 1.7.12 se descargan con versión y checksum SHA-256 fijados en el workflow. Para actualizarlos, cambiar versión y checksum juntos, tomados de la fuente oficial (`terraform_<v>_SHA256SUMS`, `actionlint_<v>_checksums.txt`).
 
 ## Dependencias entre recursos
