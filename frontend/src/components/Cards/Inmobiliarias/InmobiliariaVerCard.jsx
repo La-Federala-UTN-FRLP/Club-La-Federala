@@ -12,6 +12,7 @@ export default function InmobiliariaVerCard({
   inmobiliaria,
   inmobiliariaId,
   inmobiliarias,
+  children, // secciones adicionales al final de la ficha (p. ej. usuarios asociados)
 }) {
   const inmob = useMemo(() => {
     if (inmobiliaria) return inmobiliaria;
@@ -211,6 +212,8 @@ export default function InmobiliariaVerCard({
               </div>
             </div>
           </div>
+
+          {children}
         </div>
       </div>
     </div>

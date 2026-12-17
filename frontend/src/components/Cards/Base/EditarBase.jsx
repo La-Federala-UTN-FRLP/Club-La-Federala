@@ -1,4 +1,5 @@
 import "./cards.css";
+import useDialogoTeclado from "./useDialogoTeclado";
 
 /**
  * EditarBase (versión VerCard-style):
@@ -16,13 +17,26 @@ export default function EditarBase({
   children,
   headerRight,     // opcional (badge/estado)
   saveButtonText,  // opcional: texto personalizado del botón (por defecto "Guardar cambios")
+  savingText = "Guardando…", // opcional: texto del botón mientras `saving`
+  closeOnEscape = false, // opcional: Escape cierra, Tab no sale del diálogo y el foco entra al abrir
+  footerExtra,     // opcional: contenido a la izquierda del footer
+  cancelText = "Cancelar", // opcional: texto del botón que cierra
+  closeOnBackdrop = true,  // opcional: false si cerrar por accidente pierde algo que no se recupera
+  width,                   // opcional: ancho de la card (por defecto el de .cclf-card)
 }) {
+  const dialogRef = useDialogoTeclado(open && closeOnEscape, saving ? undefined : onCancel);
   if (!open) return null;
 
   return (
-    <div className="cclf-overlay" onClick={!saving ? onCancel : undefined}>
+    <div className="cclf-overlay" onClick={!saving && closeOnBackdrop ? onCancel : undefined}>
       <div
         className="cclf-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label={typeof title === "string" ? title : undefined}
+        ref={dialogRef}
+        tabIndex={closeOnEscape ? -1 : undefined}
+        style={width ? { width } : undefined}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header (idéntico a VerCard, sin el botón Editar) */}
@@ -48,13 +62,14 @@ export default function EditarBase({
           {children}
 
           <div className="cclf-footer">
+            {footerExtra}
             <button
               className="btn btn-outline"
               type="button"
               onClick={onCancel}
               // Permitir cancelar incluso si está guardando para evitar que se trabe
             >
-              Cancelar
+              {cancelText}
             </button>
 
             {onReset && (
@@ -75,7 +90,7 @@ export default function EditarBase({
                 onClick={onSave}
                 disabled={saving}
               >
-                {saving ? "Guardando…" : (saveButtonText || "Guardar cambios")}
+                {saving ? savingText : (saveButtonText || "Guardar cambios")}
               </button>
             )}
           </div>
