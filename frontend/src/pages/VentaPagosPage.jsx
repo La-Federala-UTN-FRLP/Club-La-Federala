@@ -54,6 +54,7 @@ const CAUSA_REVISION_TEXTO = {
   REEMPLAZO_NO_CONSERVA_SALDO:
     "una versión del plan no coincide con el saldo que quedaba en la versión anterior (cuotas y recargos menos pagos)",
   CUOTAS_NO_COINCIDEN_CON_PLAN: "las cuotas de una versión del plan no suman el importe de ese plan (sin contar recargos)",
+  MONEDA_PLANES_DISTINTAS: "las versiones del plan de pago no están todas en la misma moneda",
 };
 
 // Comprador: nombre + apellido o razón social
@@ -262,9 +263,27 @@ export default function VentaPagosPage() {
     [versionOptions]
   );
 
-  // AI-067: la moneda pactada de la venta es la autoritativa; el plan la hereda.
-  const moneda = data?.venta?.moneda ?? data?.planVigente?.moneda ?? "ARS";
-  const monedaVistaPlan = planVista.plan?.moneda ?? moneda;
+  // AI-071 (#430): la venta y el plan tienen cada uno su moneda y no se mezclan.
+  // - monedaVenta: monto de la venta y seña de la reserva.
+  // - monedaPlan: cuotas, pagos, recargos y saldos del plan vigente.
+  // - monedaResumen: la del resumen que arma el servidor (la del plan vigente; sin plan, la de la venta).
+  const monedaVenta = data?.venta?.moneda ?? null;
+  const monedaPlan = data?.planVigente?.moneda ?? null;
+  const monedaResumen = monedaPlan ?? monedaVenta ?? "ARS";
+  const monedaVistaPlan = planVista.plan?.moneda ?? monedaResumen;
+  const planEnOtraMoneda = monedaPlan != null && monedaVenta != null && monedaPlan !== monedaVenta;
+
+  /** Moneda de una fila del historial: la seña trae la suya; un pago, la del plan al que se imputó. */
+  const monedaDePago = useCallback(
+    (p) => {
+      if (p?.moneda) return p.moneda;
+      const planId = p?.cuotaHistorica?.planPagoId ?? p?.planPagoId;
+      const planes = [data?.planVigente, ...(data?.planesHistoricos ?? [])].filter(Boolean);
+      const plan = planes.find((x) => Number(x.id) === Number(planId));
+      return plan?.moneda ?? monedaResumen;
+    },
+    [data?.planVigente, data?.planesHistoricos, monedaResumen]
+  );
 
   // Cuota habilitada: primera del plan vigente con saldoPendiente > 0, ordenada por numeroCuota ASC
   const cuotaHabilitada = useMemo(() => {
@@ -473,14 +492,21 @@ export default function VentaPagosPage() {
               </span>
               <span
                 className="vp-context-item"
-                title={venta?.moneda ? "Monto en la moneda pactada de la venta; el plan de pago la hereda." : undefined}
+                title={venta?.moneda ? "Monto en la moneda pactada de la venta." : undefined}
               >
                 <span className="vp-context-label">Monto venta:</span>{" "}
-                {/* AI-067: la moneda pactada de la venta; sin ella (respuesta anterior), la del plan. */}
-                {venta?.moneda
-                  ? fmtMonto(venta?.monto, venta.moneda)
-                  : planVigente ? fmtMonto(venta?.monto, planVigente.moneda) : fmtMontoSinMoneda(venta?.monto)}
+                {/* Solo la moneda de la venta: el plan puede estar en otra (AI-071, #430). */}
+                {venta?.moneda ? fmtMonto(venta?.monto, venta.moneda) : fmtMontoSinMoneda(venta?.monto)}
               </span>
+              {planEnOtraMoneda ? (
+                <span
+                  className="vp-context-item vp-badge vp-badge--warn"
+                  data-testid="indicador-monedas"
+                  title="El plan de pagos tiene su propia moneda. No hay tipo de cambio: los importes no se suman ni se convierten."
+                >
+                  Venta en {monedaVenta} · plan en {monedaPlan}
+                </span>
+              ) : null}
               <span className="vp-context-item">
                 <span className="vp-context-label">Lote:</span> {loteDisplay}
               </span>
@@ -503,7 +529,7 @@ export default function VentaPagosPage() {
             <div className="vp-summary-label">Monto planificado</div>
             <div className="vp-summary-value">
               {resumenCoherente.saldoDeterminable
-                ? fmtMonto(resumenCoherente.montoPlanificado, moneda)
+                ? fmtMonto(resumenCoherente.montoPlanificado, monedaResumen)
                 : TEXTO_NO_DETERMINABLE}
             </div>
           </div>
@@ -512,7 +538,7 @@ export default function VentaPagosPage() {
           <div className="vp-summary-card vp-summary-card--highlight">
             <div className="vp-summary-label">Monto pagado</div>
             <div className="vp-summary-value vp-summary-value--success">
-              {fmtMonto(resumenCoherente.montoTotalPagado, moneda)}
+              {fmtMonto(resumenCoherente.montoTotalPagado, monedaResumen)}
             </div>
           </div>
         </div>
@@ -523,7 +549,7 @@ export default function VentaPagosPage() {
             </div>
             <div className="vp-summary-value vp-summary-value--warn">
               {resumenCoherente.saldoDeterminable
-                ? fmtMonto(resumenCoherente.saldoPendienteTotal, moneda)
+                ? fmtMonto(resumenCoherente.saldoPendienteTotal, monedaResumen)
                 : TEXTO_NO_DETERMINABLE}
             </div>
           </div>
@@ -553,6 +579,13 @@ export default function VentaPagosPage() {
           </div>
         </div>
       </div>
+
+      {planEnOtraMoneda && Number(data?.planificacion?.montoSenaReserva) > 0 ? (
+        <p className="text-muted small mb-4" role="note" data-testid="nota-sena-otra-moneda">
+          Los importes del resumen están en {monedaPlan}, la moneda del plan. La seña de la reserva (
+          {fmtMonto(data.planificacion.montoSenaReserva, monedaVenta)}) está en la moneda de la venta y no se suma.
+        </p>
+      ) : null}
 
       {/* C. Plan de pago (visor por versión) o formulario de creación. Con la financiación en revisión
           y sin plan vigente único no se ofrece crear un plan: queda la consulta de las versiones. */}
@@ -607,8 +640,8 @@ export default function VentaPagosPage() {
             <p className="text-muted small mb-2" role="note">
               La financiación de esta venta requiere revisión: {causaRevisionTexto}. Hasta conciliarla no se
               pueden registrar pagos ni recargos, corregir el monto ni corregir o reemplazar el plan. Los
-              saldos no están confirmados: el de las cuotas es {fmtMonto(saldoReemplazo.importe, moneda)} y el
-              del resumen es {fmtMonto(saldoReemplazo.resumen, moneda)}. La consulta y el historial siguen
+              saldos no están confirmados: el de las cuotas es {fmtMonto(saldoReemplazo.importe, monedaResumen)} y el
+              del resumen es {fmtMonto(saldoReemplazo.resumen, monedaResumen)}. La consulta y el historial siguen
               disponibles.
             </p>
           ) : null}
@@ -913,7 +946,7 @@ export default function VentaPagosPage() {
                 {pagos.map((p) => (
                   <tr key={p.id}>
                     <td>{fmtFecha(p.fechaPago)}</td>
-                    <td className="vp-cell-num">{fmtMonto(p.monto, moneda)}</td>
+                    <td className="vp-cell-num">{fmtMonto(p.monto, monedaDePago(p))}</td>
                     <td>{p.medioPago ?? "—"}</td>
                     <td>{p.referenciaCuotaUi ?? "—"}</td>
                     <td>{p.referencia ?? "—"}</td>
@@ -937,7 +970,7 @@ export default function VentaPagosPage() {
           montoVentaBloqueado={data?.planificacion?.montoVenta ?? data?.venta?.monto}
           saldoAPlanificarBloqueado={data?.planificacion?.saldoAPlanificar}
           montoSenaReserva={data?.planificacion?.montoSenaReserva}
-          monedaResumen={moneda}
+          monedaResumen={monedaVenta ?? "ARS"}
           monedaVenta={data?.venta?.moneda}
           onSuccess={handlePlanCreado}
           onCancel={() => cerrarYActualizar(() => setShowFormPlan(false))}
@@ -950,7 +983,7 @@ export default function VentaPagosPage() {
           open={showFormPago}
           ventaId={parseInt(ventaId, 10)}
           cuotaHabilitada={cuotaHabilitada}
-          moneda={moneda}
+          moneda={monedaPlan ?? monedaResumen}
           onSuccess={handlePagoRegistrado}
           onCancel={() => cerrarYActualizar(() => setShowFormPago(false))}
         />
@@ -962,7 +995,7 @@ export default function VentaPagosPage() {
           open={showRecargoModal}
           ventaId={parseInt(ventaId, 10)}
           cuota={cuotaRecargoSeleccionada}
-          moneda={moneda}
+          moneda={monedaPlan ?? monedaResumen}
           onSuccess={handleRecargoAplicado}
           onCancel={() =>
             cerrarYActualizar(() => {

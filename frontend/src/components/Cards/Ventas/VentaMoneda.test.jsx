@@ -1,6 +1,8 @@
-// #355 (AI-067): el monto de la venta se muestra en la moneda de su plan vigente, sin conversión, en el
-// detalle, el listado y la edición. Sin moneda determinada (planes vigentes de monedas distintas) no se
-// elige una. La venta sin plan conserva el comportamiento de cada pantalla (decisión pendiente).
+// #355 (AI-067) y #430 (AI-071): el monto de la venta se muestra en su moneda pactada (`venta.moneda`),
+// sin conversión, en el detalle, el listado y la edición. El plan tiene moneda propia y puede ser otra:
+// nunca reemplaza a la de la venta. Sin moneda en la respuesta no se asume ninguna.
+// Antes (AI-067, fase A) estos casos tomaban la moneda del plan vigente; se reescribieron porque esa
+// regla ya no vale: una venta en USD con plan en ARS se muestra en USD.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import VentaVerCard from "./VentaVerCard.jsx";
@@ -33,11 +35,15 @@ const venta = (extra = {}) => ({
 });
 
 const CASOS = {
-  ars: venta({ planPagos: [{ id: 7, moneda: "ARS" }] }),
-  usd: venta({ planPagos: [{ id: 7, moneda: "USD" }] }),
-  sinPlan: venta(),
-  ambigua: venta({ planPagos: [{ id: 7, moneda: "ARS" }, { id: 8, moneda: "USD" }] }),
-  centavos: venta({ monto: 18000.5, planPagos: [{ id: 7, moneda: "USD" }] }),
+  ars: venta({ moneda: "ARS", planPagos: [{ id: 7, moneda: "ARS" }] }),
+  usd: venta({ moneda: "USD", planPagos: [{ id: 7, moneda: "USD" }] }),
+  // #430: la venta en USD con el plan en ARS se muestra en USD (antes tomaba la del plan).
+  usdPlanArs: venta({ moneda: "USD", planPagos: [{ id: 7, moneda: "ARS" }] }),
+  arsPlanUsd: venta({ moneda: "ARS", planPagos: [{ id: 7, moneda: "USD" }] }),
+  sinPlan: venta({ moneda: "USD" }),
+  // Respuesta sin moneda: no se asume ninguna, aunque el plan tenga una.
+  sinMoneda: venta({ planPagos: [{ id: 7, moneda: "ARS" }] }),
+  centavos: venta({ moneda: "USD", monto: 18000.5, planPagos: [{ id: 7, moneda: "USD" }] }),
 };
 
 async function montoEnDetalle(v) {
@@ -48,29 +54,41 @@ async function montoEnDetalle(v) {
   return texto(etiqueta.parentElement.textContent.replace("MONTO", "")).trim();
 }
 
+async function planEnDetalle(v) {
+  getVentaById.mockResolvedValue({ data: v });
+  render(<VentaVerCard open venta={v} onClose={() => {}} />);
+  await waitFor(() => expect(getVentaById).toHaveBeenCalled());
+  const etiqueta = await screen.findByText("PLAN DE PAGOS");
+  return etiqueta.parentElement.textContent.replace("PLAN DE PAGOS", "").trim();
+}
+
 function montoEnListado(v) {
   const columna = ventasTablePreset.makeColumns({}).find((c) => c.id === "monto");
   return texto(columna.accessor(v));
 }
 
-describe("monto de la venta en la moneda del plan (#355)", () => {
+describe("monto de la venta en su moneda pactada, no en la del plan (#355, #430)", () => {
   beforeEach(() => vi.clearAllMocks());
 
   describe("detalle (VentaVerCard)", () => {
-    it("plan en ARS: pesos, no US$", async () => {
-      expect(await montoEnDetalle(CASOS.ars)).toBe("$ 18.000,00");
+    it.each([
+      ["ars", "$ 18.000,00"],
+      ["usd", "US$ 18.000,00"],
+      ["usdPlanArs", "US$ 18.000,00"],
+      ["arsPlanUsd", "$ 18.000,00"],
+      ["centavos", "US$ 18.000,50"],
+      ["sinPlan", "US$ 18.000,00"],
+      ["sinMoneda", "18.000,00"],
+    ])("%s → %s", async (caso, esperado) => {
+      expect(await montoEnDetalle(CASOS[caso])).toBe(esperado);
     });
-    it("plan en USD: dólares", async () => {
-      expect(await montoEnDetalle(CASOS.usd)).toBe("US$ 18.000,00");
-    });
-    it("con centavos: no redondea al entero", async () => {
-      expect(await montoEnDetalle(CASOS.centavos)).toBe("US$ 18.000,50");
-    });
-    it("planes vigentes de monedas distintas: importe sin símbolo", async () => {
-      expect(await montoEnDetalle(CASOS.ambigua)).toBe("18.000,00");
-    });
-    it("sin plan: USD como el alta (sin cambio de regla)", async () => {
-      expect(await montoEnDetalle(CASOS.sinPlan)).toBe("US$ 18.000,00");
+
+    it.each([
+      ["usd", "Vigente, en USD"],
+      ["usdPlanArs", "Vigente, en ARS (la venta está en USD)"],
+      ["sinPlan", "Sin plan vigente"],
+    ])("plan de pagos aparte, con su moneda: %s → %s", async (caso, esperado) => {
+      expect(await planEnDetalle(CASOS[caso])).toBe(esperado);
     });
   });
 
@@ -78,9 +96,11 @@ describe("monto de la venta en la moneda del plan (#355)", () => {
     it.each([
       ["ars", "$ 18.000,00"],
       ["usd", "US$ 18.000,00"],
+      ["usdPlanArs", "US$ 18.000,00"],
+      ["arsPlanUsd", "$ 18.000,00"],
       ["centavos", "US$ 18.000,50"],
-      ["ambigua", "18.000,00"],
-      ["sinPlan", "18.000,00"],
+      ["sinPlan", "US$ 18.000,00"],
+      ["sinMoneda", "18.000,00"],
     ])("%s → %s", (caso, esperado) => {
       expect(montoEnListado(CASOS[caso])).toBe(esperado);
     });
@@ -99,10 +119,22 @@ describe("monto de la venta en la moneda del plan (#355)", () => {
     it.each([
       ["ars", "ARS"],
       ["usd", "USD"],
-      ["ambigua", ""],
-      ["sinPlan", "USD"],
+      ["usdPlanArs", "USD"],
+      ["arsPlanUsd", "ARS"],
+      ["sinMoneda", ""],
     ])("%s → \"%s\"", async (caso, esperado) => {
       expect(await monedaJunto(CASOS[caso])).toBe(esperado);
+    });
+
+    it("plan en otra moneda: el monto no queda bloqueado (no se armó sobre él); en la misma, sí", async () => {
+      getVentaById.mockResolvedValue({ data: CASOS.usdPlanArs });
+      const r1 = render(<VentaEditarCard open venta={CASOS.usdPlanArs} inmobiliarias={[]} onCancel={() => {}} />);
+      await waitFor(() => expect(getVentaById).toHaveBeenCalled());
+      expect(screen.getByLabelText("Monto").disabled).toBe(false);
+      r1.unmount();
+      getVentaById.mockResolvedValue({ data: CASOS.usd });
+      render(<VentaEditarCard open venta={CASOS.usd} inmobiliarias={[]} onCancel={() => {}} />);
+      await waitFor(() => expect(screen.getByLabelText("Monto").disabled).toBe(true));
     });
   });
 });

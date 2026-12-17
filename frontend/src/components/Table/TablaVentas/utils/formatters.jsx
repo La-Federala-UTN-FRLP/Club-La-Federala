@@ -14,9 +14,9 @@ export const fmtMoney = (v) => {
 };
 
 /**
- * Monto de una venta en la moneda de su plan vigente (#355, AI-067), con el formato de Pagos.
- * Sin moneda determinada (sin plan, o planes vigentes de monedas distintas) se muestra el importe
- * sin símbolo: no se asume ARS ni USD y no se convierte.
+ * Monto de una venta en su moneda pactada (`venta.moneda`, #355, AI-067), con el formato de Pagos. No
+ * se usa la moneda del plan, que puede ser otra (AI-071, #430). Sin moneda en la respuesta, el importe
+ * va sin símbolo: no se asume ARS ni USD y no se convierte.
  */
 export const fmtMontoVenta = (venta) => {
   const monto = venta?.monto ?? venta?.amount;

@@ -23,3 +23,21 @@ describe("applyVentaFilters — moneda (AI-067)", () => {
     expect(ids(applyVentaFilters(ROWS, { monedas: ["USD", "ARS"], montoMin: 40000 }))).toEqual([1, 3]);
   });
 });
+
+// #430 (AI-071): el plan puede estar en otra moneda; el filtro usa solo la moneda de la venta.
+describe("applyVentaFilters — moneda de la venta, no la del plan (#430)", () => {
+  const conPlan = [
+    { ...v(1, "USD", 50000), planPagos: [{ id: 7, moneda: "ARS" }] },
+    { ...v(2, "ARS", 15000000), planPagos: [{ id: 8, moneda: "USD" }] },
+  ];
+  it("una venta en USD con plan en ARS se filtra como USD", () => {
+    expect(ids(applyVentaFilters(conPlan, { monedas: ["USD"] }))).toEqual([1]);
+    expect(ids(applyVentaFilters(conPlan, { monedas: ["ARS"] }))).toEqual([2]);
+  });
+  it("una venta sin moneda no se asume en ninguna: no entra en el filtro ni en el rango", () => {
+    const sinMoneda = [{ id: 9, monto: 50000, estado: "INICIADA", estadoOperativo: "OPERATIVO", planPagos: [{ id: 1, moneda: "USD" }] }];
+    expect(ids(applyVentaFilters(sinMoneda, {}))).toEqual([9]);
+    expect(ids(applyVentaFilters(sinMoneda, { monedas: ["USD"] }))).toEqual([]);
+    expect(ids(applyVentaFilters(sinMoneda, { montoMin: 1 }))).toEqual([]);
+  });
+});

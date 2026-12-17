@@ -144,7 +144,9 @@ export function applyVentaFilters(rows = [], f = {}) {
     if (tPlazoMax != null && (plazoEscrituraMs == null || plazoEscrituraMs > tPlazoMax)) return false;
 
     // ----- 6) Moneda y rango de montos (AI-067) -----
-    const monedaVenta = monedaDeVenta(v) ?? "USD";
+    // Solo la moneda pactada de la venta, nunca la del plan (AI-071, #430). Una venta sin moneda en la
+    // respuesta no coincide con un filtro de moneda ni con un rango: no se le asume una.
+    const monedaVenta = monedaDeVenta(v);
     if (monedasSet && !monedasSet.has(monedaVenta)) return false;
     if ((nMin != null || nMax != null) && monedaVenta !== monedaRango) return false;
     if (nMin != null && (montoNum == null || montoNum < nMin)) return false;
