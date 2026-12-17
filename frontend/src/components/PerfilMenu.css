@@ -1,0 +1,73 @@
+/* Perfil al pie del Sidebar. Tamaños y hover de .sidebar-item; menú con el aspecto de HoverCard. */
+.perfil {
+  margin-top: auto;            /* al pie del Sidebar */
+  padding: 12px 0 16px;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  position: relative;
+}
+.perfil::before {              /* separación sutil de la navegación */
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 1px;
+  background: rgba(255, 255, 255, .15);
+}
+
+.perfil__toggle.sidebar-item { border: none; background: transparent; padding: 0; }
+.perfil__toggle.sidebar-item[aria-expanded="true"] { background-color: rgba(255, 255, 255, .12); }
+.perfil__toggle.sidebar-item:focus-visible { outline: 2px solid var(--color-tab-inactive); outline-offset: 2px; }
+
+.perfil__avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid rgba(255, 255, 255, .75);
+  color: var(--color-text-light);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .4px;
+}
+
+/* El contenedor del menú es el de Bootstrap: se le da el aspecto de .hover-card (que no se usa como clase
+   porque su animación pisa el transform con el que se posiciona el menú). */
+.perfil__menu.dropdown-menu {
+  width: 260px;
+  padding: 0;
+  margin-left: 11px !important;
+  background: var(--color-header-bg);
+  color: var(--color-text-light);
+  border: 1px solid rgba(255, 255, 255, .15);
+  border-radius: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .25), 0 2px 8px rgba(0, 0, 0, .15);
+  overflow: hidden;
+}
+.perfil__identidad { padding-bottom: 10px; }
+.perfil__identidad .hover-card__title { padding-bottom: 2px; }
+.perfil__nombre, .perfil__email { overflow-wrap: anywhere; }
+.perfil__email, .perfil__rol { padding: 0 16px; font-size: 12.5px; line-height: 1.4; color: rgba(255, 255, 255, .75); }
+.perfil__rol { margin-top: 4px; color: var(--color-tab-inactive); font-weight: 600; }
+
+/* Los ítems conservan .dropdown-item (la navegación con flechas los busca por esa clase); acá se anulan
+   los colores de Bootstrap para que se vean como los de HoverCard. */
+.perfil__menu .hover-card__item {
+  /* .dropdown-item (Bootstrap, cargado después) pone border-radius 0 y width 100%: se restaura la píldora de HoverCard. */
+  width: calc(100% - 16px);    /* ancho completo menos el margen de la píldora (un <button> no se estira solo) */
+  margin: 2px 8px;
+  padding: 11px 16px;
+  border-radius: 8px;
+  gap: 10px;
+  color: var(--color-text-light);
+  background: transparent;
+  border: none;
+  text-align: left;
+  white-space: normal;
+}
+.perfil__menu .hover-card__item:focus { background-color: rgba(255, 255, 255, .15); color: var(--color-text-light); }
+.perfil__menu .hover-card__item:active { background-color: rgba(255, 255, 255, .2); color: var(--color-text-light); }
+.perfil__menu .hover-card__item:disabled { opacity: .7; }

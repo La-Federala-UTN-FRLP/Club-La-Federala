@@ -176,9 +176,9 @@ export default function Layout() {
 
   return (
     <div className="min-vh-100 d-flex flex-column bg-white">
-      <Sidebar />
+      <Sidebar onMiCuenta={() => setShowUserModal(true)} />
       <div className="app-content" style={{ marginLeft: '64px' }}>
-        <Header onUserClick={() => setShowUserModal(true)} />
+        <Header />
 
         {/* Píldoras de módulos en modo CLARO (fondo blanco del layout) */}
         {/* DESACTIVADO: Se reemplazó por sidebar colapsable. Mantener código para referencia futura. */}

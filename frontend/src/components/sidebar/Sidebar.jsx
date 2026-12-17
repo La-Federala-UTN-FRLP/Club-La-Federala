@@ -3,6 +3,7 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../app/providers/AuthProvider';
 import { visibleModulesForUser } from '../../lib/auth/rbac.ui';
 import SidebarItem from './SidebarItem';
+import PerfilMenu from '../PerfilMenu';
 import './Sidebar.css';
 import {
   SaleTag01Icon,
@@ -11,6 +12,7 @@ import {
   ChartUpIcon,
   UserGroupIcon,
   Flag03Icon,
+  UserShield01Icon,
 } from '@hugeicons/core-free-icons';
 
 // Hook para obtener rol del usuario (helper) - igual que ModulePills
@@ -48,6 +50,11 @@ const MODULES_META = {
     path: '/personas',
     label: 'Personas',
   },
+  usuarios: {
+    icon: UserShield01Icon,
+    path: '/usuarios',
+    label: 'Usuarios',
+  },
   reportes: {
     icon: ChartUpIcon,
     path: '/reportes',
@@ -56,9 +63,9 @@ const MODULES_META = {
 };
 
 // Orden correcto de módulos (de arriba hacia abajo en el sidebar)
-const MODULES_ORDER = ['prioridades', 'reservas', 'ventas', 'inmobiliarias', 'personas', 'reportes'];
+const MODULES_ORDER = ['prioridades', 'reservas', 'ventas', 'inmobiliarias', 'personas', 'usuarios', 'reportes'];
 
-export default function Sidebar() {
+export default function Sidebar({ onMiCuenta }) {
   const { user } = useAuth();
   const { pathname } = useLocation();
   const [searchParams] = useSearchParams();
@@ -106,6 +113,10 @@ export default function Sidebar() {
     reportes: [
       { label: 'Ver Reportes', to: '/reportes', disabled: false },
     ],
+    usuarios: [
+      { label: 'Ver Usuarios', to: '/usuarios', disabled: false },
+      { label: 'Registrar Usuario', to: '/usuarios?crear=true', disabled: false },
+    ],
     personas: personasMenu,
     lotes: [
       { label: 'Ver Lotes', to: '/dashboard', disabled: false },
@@ -138,6 +149,9 @@ export default function Sidebar() {
           />
         );
       })}
+
+      {/* Perfil al pie: Mi Cuenta y Cerrar sesión */}
+      <PerfilMenu user={user} onMiCuenta={onMiCuenta} />
     </nav>
   );
 }
