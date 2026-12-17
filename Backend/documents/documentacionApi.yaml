@@ -4697,11 +4697,14 @@ components:
         inmobiliaria:
           type: object
           nullable: true
-          description: Inmobiliaria a la que accede la cuenta; null si el rol no es INMOBILIARIA.
-          required: [id, nombre]
+          description: |
+            Inmobiliaria a la que accede la cuenta; null si el rol no es INMOBILIARIA. Con `estadoOperativo`
+            ELIMINADO la cuenta no puede iniciar sesión ni usar enlaces aunque su `estado` sea ACTIVO.
+          required: [id, nombre, estadoOperativo]
           properties:
             id: { type: integer }
             nombre: { type: string }
+            estadoOperativo: { $ref: '#/components/schemas/EstadoOperativo' }
 
     # ------------------------------------------------------------ Fracciones y ubicaciones
     FraccionCrear:

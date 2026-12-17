@@ -61,6 +61,8 @@ describe('consultas', () => {
         const args = prisma.user.findMany.mock.calls[0][0];
         expect(args).not.toHaveProperty('take');
         expect(Object.keys(args.select).sort()).toEqual(['createdAt', 'email', 'estado', 'id', 'inmobiliaria', 'role', 'username']);
+        // De la inmobiliaria, solo lo necesario para mostrar si la cuenta tiene el acceso cortado por la baja.
+        expect(args.select.inmobiliaria).toEqual({ select: { id: true, nombre: true, estadoOperativo: true } });
     });
 
     test('usuario inexistente → 404', async () => {
