@@ -263,10 +263,26 @@ Si no se cumplen, falla antes de tocar el servicio (`.github/scripts/cd/check-re
 |---|---|---|
 | Antes de promover (correspondencia, candidata o smoke de la candidata) | El tráfico sigue al 100 % en la revisión anterior. La candidata queda sin tráfico | Revisar el error y volver a ejecutar `deploy` |
 | Smoke después de promover | El workflow devuelve automáticamente el tráfico a la revisión anterior. El Job de vencimientos no se tocó | Revisar los logs de la revisión nueva antes de reintentar |
-| Actualización del Job de vencimientos | La API nueva sirve el 100 %. El Job conserva la imagen anterior | Volver a ejecutar `deploy` con el mismo digest, o desde Cloud Shell: `gcloud run jobs update federala-prod-expirations --region=southamerica-east1 --image=<digest api>` |
+| Actualización del Job de vencimientos | **Despliegue parcial:** la API nueva sirve el 100 % y pasó el smoke; el Job puede conservar la imagen anterior. El workflow queda fallido y el resumen informa el tráfico actual, la revisión esperada, el digest esperado y la imagen actual del Job | Ver [Job de vencimientos sin actualizar](#job-de-vencimientos-sin-actualizar) |
 | Rollback manual de la API | — | `gcloud run services update-traffic federala-prod-api --region=southamerica-east1 --to-revisions=<revisión anterior del resumen>=100` |
 
 Volver a una API anterior sobre un esquema ya migrado solo es seguro si las migraciones fueron compatibles hacia atrás.
+
+#### Job de vencimientos sin actualizar
+
+No hay reversión automática: la API queda promovida y las migraciones aplicadas. Revertir la API solo por este fallo dejaría una versión anterior sobre el esquema nuevo.
+
+1. **Verificar** con el resumen de la ejecución (sección "Despliegue parcial"):
+   ```bash
+   gcloud run services describe federala-prod-api --region=southamerica-east1 --format='value(status.traffic)'
+   gcloud run jobs describe federala-prod-expirations --region=southamerica-east1 \
+     --format='value(spec.template.spec.template.spec.containers[0].image)'   # debe ser el digest api desplegado
+   ```
+2. **Revisar el error** de `update-expirations.sh`: si `gcloud run jobs update` falló, el Job sigue con la imagen anterior; si falló la verificación posterior, la imagen puede haber cambiado pero el comando, la identidad o los límites no coinciden con los esperados.
+3. **Recuperar**, una de dos:
+   - volver a ejecutar `deploy` con el mismo digest: crea otra revisión de la API (mismo código), repite el smoke y actualiza el Job;
+   - desde Cloud Shell, solo el Job: `gcloud run jobs update federala-prod-expirations --region=southamerica-east1 --image=<digest api>`, y comprobar con `describe` que el comando siga siendo `node dist/jobs/runExpirations.js` y la identidad `federala-prod-expirations`.
+4. **No ejecutar el Job** como prueba. Con el Scheduler pausado no corre solo; si estuviera activo, pausarlo hasta recuperar, porque la imagen anterior podría no ser compatible con el esquema migrado.
 
 **Instancias.** La API tiene `max_instance_count = 2` en la plantilla (por revisión) y además a nivel de servicio, como tope combinado de las revisiones con tráfico. En un deploy, el peor caso es 2 instancias de tráfico más 2 de la candidata, que da 20 conexiones de Prisma, más 5 del Job de vencimientos: queda dentro del límite de 30 de `federala_app`.
 

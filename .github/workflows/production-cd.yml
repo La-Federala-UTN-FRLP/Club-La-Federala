@@ -319,10 +319,33 @@ jobs:
         run: |
           gcloud run services update-traffic "$SERVICE" --region="$REGION" --to-revisions="$PREV_REVISION=100" --quiet
           echo "- **Rollback:** tráfico devuelto a \`$PREV_REVISION\`. Revisar logs antes de reintentar." >> "$GITHUB_STEP_SUMMARY"
-      - name: Job de vencimientos (misma imagen)
+      - id: expirations
+        name: Job de vencimientos (misma imagen)
         env:
           API_IMAGE: ${{ inputs.image }}
         run: bash .github/scripts/cd/update-expirations.sh
+      # La API nueva quedó promovida y verificada, pero el Job no se actualizó. El workflow sigue fallido;
+      # no se revierte la API ni las migraciones. Solo informa el estado y cómo recuperarlo.
+      - name: Despliegue parcial si falla el Job de vencimientos
+        if: failure() && steps.health.outcome == 'success' && steps.expirations.outcome == 'failure'
+        env:
+          API_IMAGE: ${{ inputs.image }}
+          NEW_REVISION: ${{ steps.candidate.outputs.new-revision }}
+        run: |
+          set -o pipefail
+          traffic=$(gcloud run services describe "$SERVICE" --region="$REGION" --format=json \
+            | jq -r '[.status.traffic[] | select((.percent // 0) > 0) | "\(.revisionName) \(.percent) %"] | join(", ")') \
+            || traffic="no se pudo leer"
+          job_image=$(gcloud run jobs describe "$EXPIRATIONS_JOB" --region="$REGION" \
+            --format='value(spec.template.spec.template.spec.containers[0].image)') || job_image="no se pudo leer"
+          {
+            echo "### Despliegue parcial"
+            echo "- **API:** promovida y verificada. Revisión esperada \`$NEW_REVISION\`; tráfico actual: $traffic."
+            echo "- **Job \`$EXPIRATIONS_JOB\`:** no se actualizó. Digest esperado \`$API_IMAGE\`; imagen actual \`$job_image\`."
+            echo "- **No se revirtió** la API ni las migraciones."
+            echo "- **Verificar:** \`gcloud run jobs describe $EXPIRATIONS_JOB --region=$REGION --format='value(spec.template.spec.template.spec.containers[0].image)'\` debe devolver el digest esperado."
+            echo "- **Recuperar:** volver a ejecutar \`deploy\` con el mismo digest, o desde Cloud Shell \`gcloud run jobs update $EXPIRATIONS_JOB --region=$REGION --image=<digest esperado>\` y verificar comando e identidad. No ejecutar el Job. Ver infra/terraform/environments/prod/README.md, \"Despliegue parcial y recuperación\"."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # --- hosting: build sin credenciales y publicación separada ---
   frontend-ci:
