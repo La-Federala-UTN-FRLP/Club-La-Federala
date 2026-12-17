@@ -32,7 +32,9 @@ export const PERMISSIONS = {
   AGENCY_EDIT:  'inmob.edit',
   AGENCY_DELETE:'inmob.delete',
 
-  // Usuarios
+  // Usuarios. Acceso al módulo y a la ficha de asociados. Qué cuenta administra cada rol (editar, desactivar,
+  // reactivar, enlaces) lo decide rbac.ui (canAdministrarCuenta) con la misma regla del backend.
+  // USERS_DELETE es heredado: ya no hay borrado y no se usa para decidir la desactivación.
   USERS_ACCESS: 'users.access',
   USERS_CREATE: 'users.create',
   USERS_VIEW:   'users.view',

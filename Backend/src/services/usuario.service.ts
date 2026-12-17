@@ -9,6 +9,8 @@ import { revocarSesionesDeUsuario } from './sesion.service';
 
 // Lo único que sale de este servicio: una selección explícita, para que un campo sensible nuevo del
 // modelo (la contraseña hoy, otros secretos mañana) no llegue a la API por omisión.
+// El estadoOperativo de la inmobiliaria permite mostrar que la cuenta no puede entrar aunque esté ACTIVO
+// (RN-010: la baja de la inmobiliaria corta el acceso sin cambiar el estado de la cuenta).
 const USUARIO_PUBLICO = {
     id: true,
     username: true,
@@ -16,7 +18,7 @@ const USUARIO_PUBLICO = {
     role: true,
     estado: true,
     createdAt: true,
-    inmobiliaria: { select: { id: true, nombre: true } },
+    inmobiliaria: { select: { id: true, nombre: true, estadoOperativo: true } },
 } satisfies Prisma.UserSelect;
 
 // Lo que se necesita del usuario objetivo para decidir.

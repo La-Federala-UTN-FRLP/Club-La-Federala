@@ -33,6 +33,8 @@ export default function TablaBase({
   isSelectionDisabled = false,          // Deshabilita toda la selección
   isRowSelectable = null,               // Función (row) => boolean para determinar si una fila es seleccionable
   disabledSelectionTooltip = '',        // Tooltip para checkboxes deshabilitados
+  selectable = true,                    // false: sin columna de selección (módulos sin acciones masivas)
+  emptyMessage = 'No hay datos para mostrar.', // Contenido cuando no hay filas
 }) {
   const rowsNorm = useMemo(() => toArray(rows), [rows]);
 
@@ -64,8 +66,9 @@ export default function TablaBase({
 
   const gridTemplate = useMemo(() => {
     const cols = visibleCols.map((c) => widthFor(c.id)).join(' ');
-    return `42px ${cols} 1fr 220px`; // checkbox + visibles + spacer + acciones
-  }, [visibleCols, widthFor]);
+    const checkbox = selectable ? '42px ' : '';
+    return `${checkbox}${cols} 1fr 220px`; // checkbox + visibles + spacer + acciones
+  }, [visibleCols, widthFor, selectable]);
 
   const PAGE_SIZES = [10, 25, 50, 'Todos'];
   const [pageSize, setPageSize] = useState(defaultPageSize);
@@ -177,15 +180,17 @@ export default function TablaBase({
         {/* Head */}
         <div className="tl-thead">
           <div className="tl-tr" style={{ gridTemplateColumns: gridTemplate }}>
-            <div className="tl-th tl-th--checkbox">
-              <input 
-                type="checkbox" 
-                checked={allOnPageSelected} 
-                onChange={toggleAllOnPage}
-                disabled={isSelectionDisabled}
-                title={isSelectionDisabled ? disabledSelectionTooltip : ''}
-              />
-            </div>
+            {selectable && (
+              <div className="tl-th tl-th--checkbox">
+                <input
+                  type="checkbox"
+                  checked={allOnPageSelected}
+                  onChange={toggleAllOnPage}
+                  disabled={isSelectionDisabled}
+                  title={isSelectionDisabled ? disabledSelectionTooltip : ''}
+                />
+              </div>
+            )}
             {visibleCols.map((c) => (
               <div key={c.id} className={`tl-th tl-th--${c.align || 'left'}`}>
                 {c.titulo ?? c.header ?? c.id}
@@ -198,7 +203,7 @@ export default function TablaBase({
 
         {/* Body */}
         <div className="tl-tbody">
-          {empty && <div className="tl-empty">No hay datos para mostrar.</div>}
+          {empty && <div className="tl-empty">{emptyMessage}</div>}
 
           {!empty &&
             pageItems.map((row) => {
@@ -206,15 +211,17 @@ export default function TablaBase({
               const isRowDisabled = isSelectionDisabled || (typeof isRowSelectable === 'function' && !isRowSelectable(row));
               return (
                 <div key={id} className="tl-tr" style={{ gridTemplateColumns: gridTemplate }}>
-                  <div className="tl-td tl-td--checkbox">
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.includes(id)}
-                      onChange={() => toggleRow(id)}
-                      disabled={isRowDisabled}
-                      title={isRowDisabled ? disabledSelectionTooltip : ''}
-                    />
-                  </div>
+                  {selectable && (
+                    <div className="tl-td tl-td--checkbox">
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.includes(id)}
+                        onChange={() => toggleRow(id)}
+                        disabled={isRowDisabled}
+                        title={isRowDisabled ? disabledSelectionTooltip : ''}
+                      />
+                    </div>
+                  )}
 
                   {visibleCols.map((c) => {
                     let content;

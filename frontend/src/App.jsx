@@ -17,6 +17,8 @@ import Inmobiliarias from "./pages/Inmobiliarias";
 import Personas from "./pages/Personas";
 import Reportes from "./pages/Reportes";
 import Forbidden from "./pages/Forbidden";
+import Usuarios from "./pages/Usuarios";
+import UsarEnlace from "./pages/UsarEnlace";
 
 // Iconos (ok tenerlos acá)
 import "bootstrap-icons/font/bootstrap-icons.css";
@@ -24,8 +26,10 @@ import "bootstrap-icons/font/bootstrap-icons.css";
 export default function App() {
   return (
     <Routes>
-      {/* Pública */}
+      {/* Públicas: sin Layout ni sesión. Activar y recuperar usan el enlace que entrega un operador. */}
       <Route path="/login" element={<Login />} />
+      <Route path="/activar" element={<UsarEnlace tipo="ACTIVACION" />} />
+      <Route path="/recuperar" element={<UsarEnlace tipo="RECUPERACION" />} />
 
       {/* Privadas: ProtectedRoute renderiza <Outlet /> */}
       <Route element={<ProtectedRoute />}>
@@ -78,6 +82,14 @@ export default function App() {
             element={
               <RequireRole permission={PERMISSIONS.PEOPLE_ACCESS}>
                 <Personas />
+              </RequireRole>
+            }
+          />
+          <Route
+            path="usuarios"
+            element={
+              <RequireRole permission={PERMISSIONS.USERS_ACCESS}>
+                <Usuarios />
               </RequireRole>
             }
           />

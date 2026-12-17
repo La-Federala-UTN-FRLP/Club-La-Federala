@@ -12,6 +12,8 @@ import { createPortal } from "react-dom";
  * @param {boolean} usePortal - Si true, renderiza el menú en un portal (útil para modales)
  * @param {boolean} showPlaceholderOption - Si true, incluye el placeholder como opción seleccionable
  * @param {boolean} disabled - Si true, deshabilita el select completo
+ * @param {string} id - Opcional: id del botón, para asociarlo a un <label htmlFor>
+ * @param {object} ariaProps - Opcional: atributos aria-* del botón (aria-invalid, aria-describedby…)
  */
 export default function NiceSelect({
   value,
@@ -21,6 +23,8 @@ export default function NiceSelect({
   usePortal = false,
   showPlaceholderOption = false,
   disabled = false,
+  id,
+  ariaProps,
 }) {
   const [open, setOpen] = useState(false);
   const btnRef = useRef(null);
@@ -120,6 +124,8 @@ export default function NiceSelect({
       <button
         type="button"
         ref={btnRef}
+        id={id}
+        {...ariaProps}
         className="ns-trigger"
         onClick={() => setOpen(o => !o)}
         aria-haspopup="listbox"
