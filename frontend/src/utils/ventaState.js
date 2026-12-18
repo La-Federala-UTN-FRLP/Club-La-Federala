@@ -183,22 +183,40 @@ export function tienePlanVigente(venta) {
 }
 
 /**
- * Moneda en la que está expresado el monto de la venta (#355, AI-067): `venta.moneda`, la moneda pactada
- * y autoritativa (el plan la hereda). Sin ese campo (respuesta anterior al modelo de monedas), la del plan
- * vigente si es única.
- *
- * Devuelve null cuando no está determinada: sin moneda ni plan vigente, o con más de un plan vigente de
- * monedas distintas (financiación que requiere revisión), donde no se elige una.
- * @param {{ moneda?: string, planPagos?: Array<{ moneda?: string }> } | null | undefined} venta
+ * Moneda en la que está expresado el monto de la venta (#355, AI-067): solo `venta.moneda`, la moneda
+ * pactada. El plan de pagos tiene moneda propia (AI-071, #430) y puede ser otra (venta en USD con cuotas
+ * en ARS), así que no se usa como sustituto. Devuelve null si la venta no trae una moneda válida.
+ * @param {{ moneda?: string } | null | undefined} venta
  * @returns {"ARS"|"USD"|null}
  */
 export function monedaDeVenta(venta) {
-  if (venta?.moneda === "ARS" || venta?.moneda === "USD") return venta.moneda;
+  return venta?.moneda === "ARS" || venta?.moneda === "USD" ? venta.moneda : null;
+}
+
+/**
+ * Moneda del plan de pagos vigente (AI-071): en ella están sus cuotas, pagos y saldo. null sin plan
+ * vigente o con más de un plan vigente de monedas distintas (financiación en revisión: no se elige una).
+ * @param {{ planPagos?: Array<{ moneda?: string }> } | null | undefined} venta
+ * @returns {"ARS"|"USD"|null}
+ */
+export function monedaDelPlanVigente(venta) {
   if (!tienePlanVigente(venta)) return null;
   const monedas = new Set(venta.planPagos.map((p) => p?.moneda));
   if (monedas.size !== 1) return null;
   const [moneda] = monedas;
   return moneda === "ARS" || moneda === "USD" ? moneda : null;
+}
+
+/**
+ * Bloqueo del monto por el plan (#399, RN-008): solo con un plan vigente en la moneda de la venta, que
+ * se armó sobre ese monto. Un plan en otra moneda no lo bloquea (AI-071); el backend decide igual.
+ * Sin moneda de la venta en la respuesta, se bloquea con cualquier plan vigente (criterio conservador).
+ */
+export function planBloqueaMonto(venta) {
+  if (!tienePlanVigente(venta)) return false;
+  const monedaVenta = monedaDeVenta(venta);
+  if (monedaVenta == null) return true;
+  return venta.planPagos.some((p) => p?.moneda == null || p.moneda === monedaVenta);
 }
 
 /**

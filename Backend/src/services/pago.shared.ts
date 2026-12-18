@@ -46,7 +46,7 @@ export async function calcularEstadoCobroVenta(
 }
 
 export const MENSAJE_FINANCIACION_REQUIERE_REVISION =
-  'La financiación de esta venta requiere revisión: su historial de planes de pago no permite determinar con seguridad la deuda (los planes no coinciden con el monto de la venta menos la seña, con las correcciones de monto registradas o con el saldo refinanciado de la versión anterior, las cuotas de un plan no suman su importe, falta una versión, hay más de un plan vigente o un plan está en una moneda distinta de la de la venta). No se hicieron cambios.';
+  'La financiación de esta venta requiere revisión: su historial de planes de pago no permite determinar con seguridad la deuda (los planes no coinciden con el monto de la venta menos la seña, con las correcciones de monto registradas o con el saldo refinanciado de la versión anterior, las cuotas de un plan no suman su importe, falta una versión, hay más de un plan vigente o las versiones del plan no están todas en la misma moneda). No se hicieron cambios.';
 
 /** Por qué una financiación requiere revisión (#315, AI-063). */
 export type CausaRevisionFinanciacion =
@@ -56,7 +56,7 @@ export type CausaRevisionFinanciacion =
   | 'CORRECCION_MONTO_INCONSISTENTE'
   | 'REEMPLAZO_NO_CONSERVA_SALDO'
   | 'CUOTAS_NO_COINCIDEN_CON_PLAN'
-  | 'MONEDA_PLAN_NO_COINCIDE_CON_VENTA';
+  | 'MONEDA_PLANES_DISTINTAS';
 
 /** Rechazo de M3 (409, sin escrituras). `causa` queda en el error para los tests y los logs. */
 export function errorFinanciacionEnRevision(causa: CausaRevisionFinanciacion | null): Error & { statusCode: number; causa: CausaRevisionFinanciacion | null } {
@@ -118,10 +118,16 @@ const igualMonto = (a: Decimal.Value, b: Decimal.Value) => new Decimal(a).equals
  * tenga origen ni motivo no la vuelve inconsistente: es anterior a la trazabilidad. No se infieren ni se
  * crean versiones faltantes.
  *
- * Moneda (AI-067): `Venta.moneda` es la fuente autoritativa y todo plan de la venta (vigente o
- * histórico) está en esa moneda. Un plan en otra moneda → MONEDA_PLAN_NO_COINCIDE_CON_VENTA: sus
- * importes no son comparables con el monto de la venta y no se convierten. Se evalúa antes que los
- * importes.
+ * Moneda (AI-071, reemplaza la herencia obligatoria de AI-067): el plan tiene moneda propia, que puede
+ * diferir de `Venta.moneda`. Todas las versiones de una venta (vigente e históricas) están en la misma
+ * moneda entre sí, porque el reemplazo y la corrección no la cambian; si no → MONEDA_PLANES_DISTINTAS,
+ * evaluado antes que los importes (el saldo refinanciado no es comparable entre monedas).
+ * - Planes en la moneda de la venta: se aplican todas las comparaciones contra monto y seña.
+ * - Planes en otra moneda: no hay tipo de cambio, así que no se compara el plan inicial ni la cadena de
+ *   correcciones contra el monto o la seña. Una corrección de monto registrada (o una versión
+ *   CORRECCION_MONTO) en ese caso no encaja: la corrección solo existe con monedas iguales →
+ *   CORRECCION_MONTO_INCONSISTENTE. La conservación del saldo entre versiones y las cuotas frente al
+ *   importe de su versión se comprueban siempre: son importes en la moneda del plan.
  */
 export async function evaluarBaseFinanciacion(
   db: Prisma.TransactionClient,
@@ -164,33 +170,43 @@ export async function evaluarBaseFinanciacion(
   if (!planInicial || versiones.some((v, i) => v !== i + 1)) {
     return { coherente: false, causa: 'CADENA_FINANCIACION_INCOMPLETA', ...base };
   }
+  // AI-071: el reemplazo y la corrección conservan la moneda; versiones en monedas distintas no forman
+  // una cadena comparable.
+  const monedaPlanes = planInicial.moneda;
+  if (planes.some((p) => p.moneda !== monedaPlanes)) {
+    return { coherente: false, causa: 'MONEDA_PLANES_DISTINTAS', ...base };
+  }
   // `monedaVenta` es obligatoria en el tipo; el control de null solo tolera dobles de prueba sin moneda.
-  if (monedaVenta != null && planes.some((p) => p.moneda !== monedaVenta)) {
-    return { coherente: false, causa: 'MONEDA_PLAN_NO_COINCIDE_CON_VENTA', ...base };
-  }
+  const mismaMonedaQueVenta = monedaVenta == null || monedaPlanes === monedaVenta;
 
-  const montoInicial = correcciones.length > 0 ? correcciones[0].montoAnterior : montoVenta;
-  if (!igualMonto(new Decimal(planInicial.montoTotalPlanificado).plus(sena), montoInicial)) {
-    return { coherente: false, causa: 'PLAN_INICIAL_NO_COINCIDE', ...base };
-  }
-
-  let montoEsperado: Decimal.Value = montoInicial;
-  for (const c of correcciones) {
-    const anterior = porVersion.get(c.versionAnterior);
-    const nuevo = porVersion.get(c.versionNueva);
-    const encaja =
-      anterior != null && nuevo != null && nuevo.origen === 'CORRECCION_MONTO' &&
-      igualMonto(c.montoAnterior, montoEsperado) &&
-      igualMonto(c.senaConsiderada, sena) &&
-      c.moneda === anterior.moneda && c.moneda === nuevo.moneda &&
-      igualMonto(anterior.montoTotalPlanificado, new Decimal(c.montoAnterior).minus(sena)) &&
-      igualMonto(nuevo.montoTotalPlanificado, new Decimal(c.montoNuevo).minus(sena));
-    if (!encaja) return { coherente: false, causa: 'CORRECCION_MONTO_INCONSISTENTE', ...base };
-    montoEsperado = c.montoNuevo;
-  }
   const registradas = new Set(correcciones.map((c) => c.versionNueva));
-  const sinRegistro = planes.some((p) => p.origen === 'CORRECCION_MONTO' && !registradas.has(p.version));
-  if (sinRegistro || !igualMonto(montoEsperado, montoVenta)) {
+  if (mismaMonedaQueVenta) {
+    const montoInicial = correcciones.length > 0 ? correcciones[0].montoAnterior : montoVenta;
+    if (!igualMonto(new Decimal(planInicial.montoTotalPlanificado).plus(sena), montoInicial)) {
+      return { coherente: false, causa: 'PLAN_INICIAL_NO_COINCIDE', ...base };
+    }
+
+    let montoEsperado: Decimal.Value = montoInicial;
+    for (const c of correcciones) {
+      const anterior = porVersion.get(c.versionAnterior);
+      const nuevo = porVersion.get(c.versionNueva);
+      const encaja =
+        anterior != null && nuevo != null && nuevo.origen === 'CORRECCION_MONTO' &&
+        igualMonto(c.montoAnterior, montoEsperado) &&
+        igualMonto(c.senaConsiderada, sena) &&
+        c.moneda === anterior.moneda && c.moneda === nuevo.moneda &&
+        igualMonto(anterior.montoTotalPlanificado, new Decimal(c.montoAnterior).minus(sena)) &&
+        igualMonto(nuevo.montoTotalPlanificado, new Decimal(c.montoNuevo).minus(sena));
+      if (!encaja) return { coherente: false, causa: 'CORRECCION_MONTO_INCONSISTENTE', ...base };
+      montoEsperado = c.montoNuevo;
+    }
+    const sinRegistro = planes.some((p) => p.origen === 'CORRECCION_MONTO' && !registradas.has(p.version));
+    if (sinRegistro || !igualMonto(montoEsperado, montoVenta)) {
+      return { coherente: false, causa: 'CORRECCION_MONTO_INCONSISTENTE', ...base };
+    }
+  } else if (correcciones.length > 0 || planes.some((p) => p.origen === 'CORRECCION_MONTO')) {
+    // Con el plan en otra moneda la corrección de monto se rechaza (no hay tipo de cambio para
+    // recalcular monto − seña): un registro así no surge de las operaciones vigentes.
     return { coherente: false, causa: 'CORRECCION_MONTO_INCONSISTENTE', ...base };
   }
 

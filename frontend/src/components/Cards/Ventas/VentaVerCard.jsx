@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getVentaById } from "../../../lib/api/ventas";
 import { canEditByEstadoOperativo } from "../../../utils/estadoOperativo";
-import { isVentaFinalizada, ESTADO_COBRO_LABELS, monedaDeVenta, tienePlanVigente } from "../../../utils/ventaState";
+import { isVentaFinalizada, ESTADO_COBRO_LABELS, monedaDeVenta, monedaDelPlanVigente, tienePlanVigente } from "../../../utils/ventaState";
 import { fmtMonto, fmtMontoSinMoneda } from "../../../utils/pagoUtils";
 
 /**
@@ -118,15 +118,24 @@ export default function VentaVerCard({
     });
   };
 
-  // #355 / AI-067: el monto está en la moneda pactada de la venta (venta.moneda); no se convierte.
-  // - Respuestas sin `moneda`: la del plan vigente; con planes de monedas distintas, sin símbolo.
-  // - Sin moneda ni plan: USD, el valor por defecto de la venta.
+  // #355 / AI-067 / #430: el monto está en la moneda pactada de la venta (venta.moneda); no se convierte
+  // ni se toma la del plan, que puede ser otra (AI-071). Sin moneda en la respuesta: sin símbolo.
   const fmtMontoVenta = (v) => {
     if (isBlank(v?.monto)) return NA;
     const moneda = monedaDeVenta(v);
-    if (moneda) return fmtMonto(v.monto, moneda);
-    if (tienePlanVigente(v)) return fmtMontoSinMoneda(v.monto);
-    return fmtMoney(v.monto);
+    return moneda ? fmtMonto(v.monto, moneda) : fmtMontoSinMoneda(v.monto);
+  };
+
+  // AI-071: el plan tiene su propia moneda; cuotas, pagos y saldo están en ella (pantalla de pagos).
+  // Se informa aparte del monto, sin sumarlos ni convertir.
+  const fmtPlanPagos = (v) => {
+    if (!tienePlanVigente(v)) return "Sin plan vigente";
+    const monedaPlan = monedaDelPlanVigente(v);
+    if (!monedaPlan) return "En revisión (más de un plan vigente)";
+    const monedaVenta = monedaDeVenta(v);
+    return monedaVenta && monedaVenta !== monedaPlan
+      ? `Vigente, en ${monedaPlan} (la venta está en ${monedaVenta})`
+      : `Vigente, en ${monedaPlan}`;
   };
 
   const fmtDate = (d) => {
@@ -218,6 +227,7 @@ export default function VentaVerCard({
     ["MONTO", fmtMontoVenta(sale)],
     ["ESTADO DE VENTA", titleCaseEstado(sale?.estado)],
     ["ESTADO DE COBRO", estadoCobroLabel],
+    ["PLAN DE PAGOS", fmtPlanPagos(sale)],
     ["INMOBILIARIA", safe(sale?.inmobiliaria?.nombre)],
     ["PROPIETARIO", propietarioNombre],
   ];

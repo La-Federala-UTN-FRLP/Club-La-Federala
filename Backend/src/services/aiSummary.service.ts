@@ -106,6 +106,7 @@ export const AI_SUMMARY_SYSTEM_INSTRUCTION = [
     '- ofrecibles son únicamente los lotes en los estados de ofreciblesDefinicion. Reservados, vendidos y los demás estados no son ofrecibles ni forman parte de ellos.',
     "- No presentes una cifra como parte de otra (por ejemplo con 'de los cuales', 'entre ellos' o 'incluyendo') salvo que la entrada indique esa relación.",
     '- ventas son las ventas en USD y ventasOtrasMonedas las de cada otra moneda: informalas por separado, cada monto con su moneda, y no sumes cantidades ni montos de monedas distintas.',
+    '- cuotasVencidas está en la moneda de los planes de pago (cuotasVencidas.moneda), que puede no ser la de las ventas: no la compares ni la combines con los montos de ventas.',
     '- No infieras causas ni hagas predicciones: describí lo que muestran los datos, no por qué pasa.',
     '- Si falta un dato para describir algo, no lo inventes: indicá en datosFaltantes qué dato falta.',
     '- Escribí en español rioplatense, con tono neutro y profesional.',
