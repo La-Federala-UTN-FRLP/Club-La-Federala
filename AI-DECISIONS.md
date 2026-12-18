@@ -5706,3 +5706,43 @@ Archivos:
 - Tests de frontend: `lib/api/ventas.moneda.test.js`, `Cards/Ventas/VentaEditarCard.apiMoneda.test.jsx`, `Pagos/PlanCrearForm.moneda.test.jsx` y `pages/VentaPagosPage.moneda.test.jsx` (nuevos); `VentaMoneda.test.jsx` y `applyVentaFilters.moneda.test.js` (actualizados)
 - `docs/domain/reglas-negocio.md` (RN-002, RN-008)
 - Issue #430
+
+### AI-079 — Quitar botones sin acción y selección huérfana en Inmobiliarias y Personas (#456)
+
+**Fecha:** 2026-12-17
+**Área:** Frontend / Tablas de inmobiliarias y personas; componente compartido TablaBase
+**Herramientas:** Claude Code (Opus 5)
+
+#### Problema
+
+Dos botones de la interfaz se renderizaban y su click no ejecutaba nada. "Aplicar bonificación" en `TablaInmobiliarias` nunca recibía su handler desde `Inmobiliarias.jsx`. "Ver en mapa" en `TablaPersonas` tenía un `console.log` con un TODO. No existe ninguna regla de bonificaciones en el backend, en AI-DECISIONS.md ni en la documentación; CCLF-ROL-001 §5.7 solo contempla ver, crear/editar y dar de baja o reactivar inmobiliarias, sin acciones masivas sobre agencias seleccionadas. Lo que sí existe es la comisión por venta de cada inmobiliaria (`comxventa`), que se edita individualmente y está cubierta por QA (INM-04, INM-06).
+
+#### Prompt / intención
+
+Quitar ambos botones en lugar de implementarlos, y revisar qué queda sin uso al sacarlos. La etapa inicial fue de solo lectura para ubicar los consumidores reales de la selección en las dos tablas antes de tocar nada.
+
+#### Propuesta generada por IA
+
+Se eliminan los dos botones y sus props. Al hacerlo, la selección de filas de ambas tablas queda sin consumidores: los checkboxes solo alimentaban esos botones y un "Limpiar selección" que los vacía, de modo que se elimina también. La selección de Personas era además un copy-paste incompleto de `TablaLotes.jsx`, donde los dos botones funcionan juntos.
+
+`TablaBase` dibujaba la columna de checkboxes de forma incondicional (el `th`, el `td` y los 42px del `gridTemplate`), así que quitar solo las props de selección habría dejado los checkboxes visibles, con el estado interno de `TablaBase` y sin nadie que lo leyera ni lo limpiara: peor que antes. Se agrega una prop `selectable` con default `true`, siguiendo el patrón de las props de selección que ya existían (`isSelectionDisabled`, `isRowSelectable`, `disabledSelectionTooltip`). Con el default el `gridTemplate` genera exactamente el mismo string que antes; solo Inmobiliarias y Personas pasan `selectable={false}`.
+
+La revisión detectó además que `TablaInmobiliarias` ya le pasaba a `TablaBase` un `selectable={config.selectable}` atado a `AGENCY_VIEW`, y que el preset declaraba `selectable: true`. Eran valores muertos, porque `TablaBase` no declaraba esa prop ni hacía spread de `...rest`. El cambio los habría activado: un rol con `AGENCY_ACCESS` pero sin `AGENCY_VIEW` habría perdido la columna sin que nadie tocara nada. Se eliminan los dos.
+
+#### Validación humana
+
+Revisión del diff contra main y verificación de que la dependencia `user` del `useMemo` de `config` quedaba efectivamente huérfana al borrar la línea de `selectable`. Verificación manual con sesión iniciada en las cinco pantallas que usan `TablaBase`: Personas e Inmobiliarias sin columna de selección y sin huecos en la grilla; Prioridades, Reservas y Ventas con su columna, su "Ver en mapa" y los mismos anchos de columna. `npm run lint:baseline` sin errores nuevos (86 errores contra un baseline de 96 y 49 warnings, los mismos números que antes del cambio) y `npm test` con 428 tests en verde, incluido `Inmobiliarias.test.jsx` sin modificar. El CI de frontend no ejecuta vitest, así que esos tests se corrieron solo en local.
+
+#### Decisión adoptada
+
+Se aceptan la eliminación de los dos botones, la eliminación de la selección en ambas tablas y la prop `selectable` en `TablaBase`. Se descarta implementar las funcionalidades faltantes: no están definidas con el Club, y un botón que promete una acción inexistente es peor que no tenerlo. Si el Club pide bonificaciones o acciones masivas sobre personas o agencias, se especifican con su propia regla de negocio. Queda fuera de alcance `selectKey: 'id'` del preset de inmobiliarias, que tampoco se reenvía nunca a `TablaBase`.
+
+#### Evidencia / archivos relacionados
+
+- `frontend/src/components/Table/TablaBase.jsx`
+- `frontend/src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx`
+- `frontend/src/components/Table/TablaInmobiliarias/presets/inmobiliarias.table.jsx`
+- `frontend/src/components/Table/TablaPersonas/TablaPersonas.jsx`
+- `frontend/src/pages/Inmobiliarias.jsx`
+- `frontend/src/pages/Personas.jsx`
+- Issue #456
