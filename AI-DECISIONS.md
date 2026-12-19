@@ -5616,69 +5616,6 @@ La ausencia de la colección de prioridad es un dato desconocido y la acción de
 
 Tras el merge de #449, el descarte en el selector y el mapa reutiliza la identidad efectiva de D4.2 y cubre la lectura del cuerpo de la respuesta. El reingreso con la misma cuenta, las respuestas 401 y 403 tardías y la renovación de la firma del mapa se verifican en las pruebas de frontend. Los parámetros y el alcance de la búsqueda se conservan.
 
-### AI-078 — D4.3B: administración de Usuarios y pantallas de activación y recuperación (#402, #405)
-
-**Fecha:** 2026-12-17
-**Área:** Frontend / Usuarios, autenticación y pantallas públicas; Backend / proyección pública de usuarios; OpenAPI
-**Herramientas:** Claude Code (Opus 5.5)
-
-> AI-076 y AI-077 quedan reservados para las decisiones de infraestructura de #455.
-
-#### Problema
-
-D4.3A dejó el ciclo de vida de las credenciales en el backend, pero los enlaces se generaban y usaban por API, desde la consola del navegador, y no había pantalla para administrar cuentas. Para mostrar que una cuenta tiene el acceso cortado por la baja de su inmobiliaria, la interfaz dependía del catálogo de inmobiliarias.
-
-#### Prompt / intención
-
-Convertir el prototipo visual aprobado de Usuarios en una funcionalidad real con los contratos existentes, retirar el prototipo e implementar `/activar` y `/recuperar` con la identidad visual del Login. Fuera de alcance: cambio de la propia contraseña, Mi Cuenta editable, primer administrador, correo y cambios de infraestructura.
-
-#### Propuesta generada por IA
-
-- **Adapter `lib/api/usuarios.js`** sobre `http()` de D4.2. Lee cada respuesta completa dentro de `withCurrentSession`, conserva status y mensaje del backend, y marca `sinRespuesta` cuando no hubo respuesta.
-- **La credencial solo en el estado del diálogo** (`useEmisionEnlace`): se descarta al cerrar y al regenerar. No se aceptan respuestas tardías ni de otra sesión, ni doble emisión.
-- **Pantallas públicas** sobre el marco del Login (`PantallaAcceso`, con el CSS que antes estaba dentro de `Login.jsx`) y un formulario de contraseña común. El fragmento se lee después de que `AuthProvider` termina de comprobar la sesión.
-- **`AuthProvider.refresh()`** relee `/auth/me` después de cambiar la propia cuenta, sin pasar por "checking": un cambio de nombre no desmonta la pantalla y una sesión revocada lleva al login.
-- **Backend:** `USUARIO_PUBLICO` incluye `inmobiliaria.estadoOperativo`.
-
-#### Validación humana
-
-El responsable aprobó el diseño en tres iteraciones del prototipo y definió el alcance, los contratos, los estados de las pantallas y el tratamiento de la credencial. Los puntos que la IA resolvió por su cuenta (abajo) quedan para su revisión en el PR.
-
-#### Decisión adoptada
-
-Definido por el responsable: módulo en `/usuarios`, diseño aprobado, credencial solo en memoria y en el fragmento, ningún inicio de sesión automático, recuperación asistida (sin autoservicio) y despliegue conjunto con D4.3C y D4.4.
-
-Resuelto en la implementación:
-
-- **La edición envía solo los campos que cambiaron,** para no pisar un cambio concurrente ni cerrar sesiones por reenviar email o rol sin cambios.
-- **Sin respuesta al crear, no se ofrece reintentar el alta:** primero se revisa el listado.
-- **Un `404` o `409` recarga el listado en segundo plano;** el resto de las operaciones reemplaza la fila con la respuesta.
-- **Con otra sesión abierta en el navegador,** la pantalla pública no la cierra sola. Al terminar ofrece cerrarla e ir al login, para no entrar con otra identidad.
-- **Un segundo enlace abierto en la misma pestaña** reemplaza al anterior: la ruta no cambia y la página no se vuelve a montar.
-- **`useDialogoTeclado` mantiene el foco dentro del diálogo.** Solo actúa donde ya se usaba (Usuarios, y `EditarBase` y `EliminarBase` con `closeOnEscape`).
-- **El CSS del Login pasó a un archivo y quedó bajo `.lf-login`,** para conservar su prioridad sobre Bootstrap.
-- **`USERS_DELETE` queda documentado como heredado.** No se usa para decidir la desactivación.
-
-Alternativas descartadas: un endpoint de usuarios por inmobiliaria (el listado administrativo no se pagina y ya está autorizado); guardar la credencial pública fuera del componente (sobreviviría a la página); prevalidar el enlace al abrirlo.
-
-Riesgos aceptados:
-
-- Si la sesión del navegador cambia mientras se usa un enlace, la aplicación se vuelve a montar y hay que abrir el enlace otra vez.
-- La política de contraseñas sigue siendo provisoria, y su copia en el frontend hay que mantenerla igual a la del backend.
-
-Pendiente: D4.3C (cambio de la propia contraseña, Mi Cuenta, primer administrador, `createdById` de `EnlaceAcceso` y observaciones de la revisión de #451) y D4.4 (permisos de PostgreSQL y límites en Cloud Run).
-
-#### Evidencia / archivos relacionados
-
-- Frontend: `src/lib/api/usuarios.js`, `src/lib/auth/api.js` (`apiUsarEnlace`), `src/app/providers/AuthProvider.jsx` (`refresh`), `src/pages/Usuarios.jsx` y `UsarEnlace.jsx`, `src/components/Cards/Usuarios/`, `src/components/Acceso/`, `src/components/Cards/Base/useDialogoTeclado.js`, `src/pages/Login.jsx`.
-- Backend: `src/services/usuario.service.ts` (`USUARIO_PUBLICO`), `src/types/interfacesCCLF.d.ts`, `documents/documentacionApi.yaml` (`Usuario.inmobiliaria.estadoOperativo`).
-- Documentación: `docs/architecture/identidad-y-acceso.md` (sección D4.3B) y `docs/architecture/matriz-rbac.md` (Usuarios).
-- Tests nuevos: `lib/api/usuarios.test.js`, `pages/Usuarios.test.jsx`, `pages/UsarEnlace.test.jsx`, `components/Cards/Usuarios/EnlaceAcceso.test.jsx` y `UsuariosAsociados.test.jsx`; casos nuevos en `AuthProvider.test.jsx`, `utils/usuarios.test.js` y en las pruebas de usuarios del backend (unitaria e integración).
-- Validación local:
-  - Frontend: Vitest 529/529 (52 archivos), ESLint sin errores nuevos, `test:preparation` 9/9, `build` y `build:hosting` sin restos del prototipo.
-  - Backend: typecheck, 4.836 pruebas unitarias (incluye el contrato OpenAPI), 579 de integración sobre PostgreSQL 17 descartable y build.
-  - Recorrido real en Chrome con backend y PostgreSQL 17 locales y descartables, sin interceptar: 70 comprobaciones (alta, activación desde otro navegador, acceso denegado al técnico, recuperación, contraseña anterior rechazada, sesiones revocadas, desactivación y reactivación, enlaces usados, reemplazados, revocados y vencidos, 400, 403, 409, último administrador, inmobiliaria dada de baja, usuarios asociados, restricciones del gestor y otra sesión abierta), más un 429 con `Retry-After` provocado con 50 rechazos.
-  - `qa:api` no se ejecutó: requiere el entorno QA y escribe resultados en `docs/qa`. Sin pruebas en staging.
 ### AI-075 — Moneda propia del plan de pagos y moneda de la venta en el frontend (#430)
 
 **Fecha:** 2026-12-16
@@ -5769,6 +5706,70 @@ Archivos:
 - Tests de frontend: `lib/api/ventas.moneda.test.js`, `Cards/Ventas/VentaEditarCard.apiMoneda.test.jsx`, `Pagos/PlanCrearForm.moneda.test.jsx` y `pages/VentaPagosPage.moneda.test.jsx` (nuevos); `VentaMoneda.test.jsx` y `applyVentaFilters.moneda.test.js` (actualizados)
 - `docs/domain/reglas-negocio.md` (RN-002, RN-008)
 - Issue #430
+
+### AI-078 — D4.3B: administración de Usuarios y pantallas de activación y recuperación (#402, #405)
+
+**Fecha:** 2026-12-17
+**Área:** Frontend / Usuarios, autenticación y pantallas públicas; Backend / proyección pública de usuarios; OpenAPI
+**Herramientas:** Claude Code (Opus 5.5)
+
+> AI-076 y AI-077 quedan reservados para las decisiones de infraestructura de #455.
+
+#### Problema
+
+D4.3A dejó el ciclo de vida de las credenciales en el backend, pero los enlaces se generaban y usaban por API, desde la consola del navegador, y no había pantalla para administrar cuentas. Para mostrar que una cuenta tiene el acceso cortado por la baja de su inmobiliaria, la interfaz dependía del catálogo de inmobiliarias.
+
+#### Prompt / intención
+
+Convertir el prototipo visual aprobado de Usuarios en una funcionalidad real con los contratos existentes, retirar el prototipo e implementar `/activar` y `/recuperar` con la identidad visual del Login. Fuera de alcance: cambio de la propia contraseña, Mi Cuenta editable, primer administrador, correo y cambios de infraestructura.
+
+#### Propuesta generada por IA
+
+- **Adapter `lib/api/usuarios.js`** sobre `http()` de D4.2. Lee cada respuesta completa dentro de `withCurrentSession`, conserva status y mensaje del backend, y marca `sinRespuesta` cuando no hubo respuesta.
+- **La credencial solo en el estado del diálogo** (`useEmisionEnlace`): se descarta al cerrar y al regenerar. No se aceptan respuestas tardías ni de otra sesión, ni doble emisión.
+- **Pantallas públicas** sobre el marco del Login (`PantallaAcceso`, con el CSS que antes estaba dentro de `Login.jsx`) y un formulario de contraseña común. El fragmento se lee después de que `AuthProvider` termina de comprobar la sesión.
+- **`AuthProvider.refresh()`** relee `/auth/me` después de cambiar la propia cuenta, sin pasar por "checking": un cambio de nombre no desmonta la pantalla y una sesión revocada lleva al login.
+- **Backend:** `USUARIO_PUBLICO` incluye `inmobiliaria.estadoOperativo`.
+
+#### Validación humana
+
+El responsable aprobó el diseño en tres iteraciones del prototipo y definió el alcance, los contratos, los estados de las pantallas y el tratamiento de la credencial. Los puntos que la IA resolvió por su cuenta (abajo) quedan para su revisión en el PR.
+
+#### Decisión adoptada
+
+Definido por el responsable: módulo en `/usuarios`, diseño aprobado, credencial solo en memoria y en el fragmento, ningún inicio de sesión automático, recuperación asistida (sin autoservicio) y despliegue conjunto con D4.3C y D4.4.
+
+Resuelto en la implementación:
+
+- **La edición envía solo los campos que cambiaron,** para no pisar un cambio concurrente ni cerrar sesiones por reenviar email o rol sin cambios.
+- **Sin respuesta al crear, no se ofrece reintentar el alta:** primero se revisa el listado.
+- **Un `404` o `409` recarga el listado en segundo plano;** el resto de las operaciones reemplaza la fila con la respuesta.
+- **Con otra sesión abierta en el navegador,** la pantalla pública no la cierra sola. Al terminar ofrece cerrarla e ir al login, para no entrar con otra identidad.
+- **Un segundo enlace abierto en la misma pestaña** reemplaza al anterior: la ruta no cambia y la página no se vuelve a montar.
+- **`useDialogoTeclado` mantiene el foco dentro del diálogo.** Solo actúa donde ya se usaba (Usuarios, y `EditarBase` y `EliminarBase` con `closeOnEscape`).
+- **El CSS del Login pasó a un archivo y quedó bajo `.lf-login`,** para conservar su prioridad sobre Bootstrap.
+- **`USERS_DELETE` queda documentado como heredado.** No se usa para decidir la desactivación.
+
+Alternativas descartadas: un endpoint de usuarios por inmobiliaria (el listado administrativo no se pagina y ya está autorizado); guardar la credencial pública fuera del componente (sobreviviría a la página); prevalidar el enlace al abrirlo.
+
+Riesgos aceptados:
+
+- Si la sesión del navegador cambia mientras se usa un enlace, la aplicación se vuelve a montar y hay que abrir el enlace otra vez.
+- La política de contraseñas sigue siendo provisoria, y su copia en el frontend hay que mantenerla igual a la del backend.
+
+Pendiente: D4.3C (cambio de la propia contraseña, Mi Cuenta, primer administrador, `createdById` de `EnlaceAcceso` y observaciones de la revisión de #451) y D4.4 (permisos de PostgreSQL y límites en Cloud Run).
+
+#### Evidencia / archivos relacionados
+
+- Frontend: `src/lib/api/usuarios.js`, `src/lib/auth/api.js` (`apiUsarEnlace`), `src/app/providers/AuthProvider.jsx` (`refresh`), `src/pages/Usuarios.jsx` y `UsarEnlace.jsx`, `src/components/Cards/Usuarios/`, `src/components/Acceso/`, `src/components/Cards/Base/useDialogoTeclado.js`, `src/pages/Login.jsx`.
+- Backend: `src/services/usuario.service.ts` (`USUARIO_PUBLICO`), `src/types/interfacesCCLF.d.ts`, `documents/documentacionApi.yaml` (`Usuario.inmobiliaria.estadoOperativo`).
+- Documentación: `docs/architecture/identidad-y-acceso.md` (sección D4.3B) y `docs/architecture/matriz-rbac.md` (Usuarios).
+- Tests nuevos: `lib/api/usuarios.test.js`, `pages/Usuarios.test.jsx`, `pages/UsarEnlace.test.jsx`, `components/Cards/Usuarios/EnlaceAcceso.test.jsx` y `UsuariosAsociados.test.jsx`; casos nuevos en `AuthProvider.test.jsx`, `utils/usuarios.test.js` y en las pruebas de usuarios del backend (unitaria e integración).
+- Validación local:
+  - Frontend: Vitest 529/529 (52 archivos), ESLint sin errores nuevos, `test:preparation` 9/9, `build` y `build:hosting` sin restos del prototipo.
+  - Backend: typecheck, 4.836 pruebas unitarias (incluye el contrato OpenAPI), 579 de integración sobre PostgreSQL 17 descartable y build.
+  - Recorrido real en Chrome con backend y PostgreSQL 17 locales y descartables, sin interceptar: 70 comprobaciones (alta, activación desde otro navegador, acceso denegado al técnico, recuperación, contraseña anterior rechazada, sesiones revocadas, desactivación y reactivación, enlaces usados, reemplazados, revocados y vencidos, 400, 403, 409, último administrador, inmobiliaria dada de baja, usuarios asociados, restricciones del gestor y otra sesión abierta), más un 429 con `Retry-After` provocado con 50 rechazos.
+  - `qa:api` no se ejecutó: requiere el entorno QA y escribe resultados en `docs/qa`. Sin pruebas en staging.
 
 ### AI-079 — Quitar botones sin acción y selección huérfana en Inmobiliarias y Personas (#456)
 

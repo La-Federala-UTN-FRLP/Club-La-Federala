@@ -33,9 +33,8 @@ export default function TablaBase({
   isSelectionDisabled = false,          // Deshabilita toda la selección
   isRowSelectable = null,               // Función (row) => boolean para determinar si una fila es seleccionable
   disabledSelectionTooltip = '',        // Tooltip para checkboxes deshabilitados
-  selectable = true,                    // false: sin columna de selección (módulos sin acciones masivas)
-  emptyMessage = 'No hay datos para mostrar.', // Contenido cuando no hay filas
   selectable = true,                    // Muestra la columna de checkboxes de selección
+  emptyMessage = 'No hay datos para mostrar.', // Contenido cuando no hay filas
 }) {
   const rowsNorm = useMemo(() => toArray(rows), [rows]);
 
@@ -67,7 +66,6 @@ export default function TablaBase({
 
   const gridTemplate = useMemo(() => {
     const cols = visibleCols.map((c) => widthFor(c.id)).join(' ');
-    const checkbox = selectable ? '42px ' : '';
     const checkboxCol = selectable ? '42px ' : '';
     return `${checkboxCol}${cols} 1fr 220px`; // checkbox (si aplica) + visibles + spacer + acciones
   }, [visibleCols, widthFor, selectable]);
