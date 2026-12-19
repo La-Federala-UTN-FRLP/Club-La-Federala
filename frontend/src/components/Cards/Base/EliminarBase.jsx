@@ -1,4 +1,5 @@
 import "./cards.css";
+import useDialogoTeclado from "./useDialogoTeclado";
 
 /** * EliminarBase: diálogo de confirmación destructiva (reutilizable).  */
 export default function EliminarBase({
@@ -18,7 +19,9 @@ export default function EliminarBase({
   onConfirm,
   onCancel,
   variant = "danger", // danger | primary | warning
+  closeOnEscape = false, // opcional: Escape cierra, Tab no sale del diálogo y el foco entra al abrir
 }) {
+  const dialogRef = useDialogoTeclado(open && closeOnEscape, loading ? undefined : onCancel);
   if (!open) return null;
 
   const handleBackdropClick = (e) => {
@@ -39,6 +42,8 @@ export default function EliminarBase({
         role="dialog"
         aria-modal="true"
         aria-labelledby="del-title"
+        ref={dialogRef}
+        tabIndex={closeOnEscape ? -1 : undefined}
         onClick={handleBackdropClick}
       >
         {/* Header rojo claro + botón cerrar del verCard */}

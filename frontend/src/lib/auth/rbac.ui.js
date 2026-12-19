@@ -12,6 +12,7 @@ export const MODULES = {
   reservas:      PERMISSIONS.RES_ACCESS,
   reportes:       PERMISSIONS.REPORTS_ACCESS,
   personas:      PERMISSIONS.PEOPLE_ACCESS,
+  usuarios:      PERMISSIONS.USERS_ACCESS,
 };
 
 export function visibleModulesForUser(user) {
@@ -29,6 +30,7 @@ const ROUTE_PERMISSION_MAP = [
   { test: (path) => path.startsWith('/reservas'), permission: PERMISSIONS.RES_ACCESS },
   { test: (path) => path.startsWith('/inmobiliarias'), permission: PERMISSIONS.AGENCY_ACCESS },
   { test: (path) => path.startsWith('/personas'), permission: PERMISSIONS.PEOPLE_ACCESS },
+  { test: (path) => path.startsWith('/usuarios'), permission: PERMISSIONS.USERS_ACCESS },
   { test: (path) => path.startsWith('/reportes'), permission: PERMISSIONS.REPORTS_ACCESS },
   { test: (path) => path.startsWith('/map'), permission: PERMISSIONS.REPORTS_ACCESS }, // mapa hoy reservado
 ];
@@ -125,4 +127,23 @@ export function canEditLoteComercial(user) {
 // Falla cerrada: sin usuario o con otro rol, false.
 export function canDeleteArchivo(user) {
   return hasRole(user, "ADMINISTRADOR") || hasRole(user, "GESTOR");
+}
+
+// ==========================================
+// 4) Administración de cuentas (Usuarios)
+// ==========================================
+// Misma regla que el backend (usuario.service): ADMINISTRADOR administra cualquier cuenta; GESTOR, solo
+// TECNICO e INMOBILIARIA, y solo asigna esos roles. El backend vuelve a decidir: esto solo evita ofrecer
+// acciones que van a responder 403. Falla cerrada: sin usuario o con otro rol, nada.
+const ROLES_QUE_ADMINISTRA_GESTOR = ['TECNICO', 'INMOBILIARIA'];
+
+export function rolesAsignables(actor) {
+  if (hasRole(actor, 'ADMINISTRADOR')) return ['ADMINISTRADOR', 'GESTOR', 'TECNICO', 'INMOBILIARIA'];
+  if (hasRole(actor, 'GESTOR')) return ROLES_QUE_ADMINISTRA_GESTOR;
+  return [];
+}
+
+export function canAdministrarCuenta(actor, cuenta) {
+  if (!cuenta) return false;
+  return rolesAsignables(actor).includes(cuenta.role);
 }

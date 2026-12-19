@@ -1,0 +1,20 @@
+/* Tabla de usuarios: solo ajustes propios sobre TablaBase (TablaLotes.css). */
+
+/* Inmobiliaria dada de baja: la cuenta no puede entrar aunque su estado sea Activo. */
+.usr-inmo { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; }
+.usr-inmo__baja { font-size: 12px; font-weight: 600; color: #b42318; }
+
+/* Menú "Gestionar acceso": mismo marco que el desplegable "Ver asociadas" de Inmobiliarias. */
+.usr-menu.dropdown-menu {
+  min-width: 240px;
+  padding: 4px 0;
+  border: 1px solid rgba(0, 0, 0, .14);
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .15);
+  font-size: 14px;
+}
+.usr-menu .dropdown-item { padding: 10px 14px; color: #111827; display: flex; align-items: center; gap: 10px; }
+.usr-menu .dropdown-item:hover,
+.usr-menu .dropdown-item:focus { background: #f3f4f6; }
+.usr-menu .dropdown-item:active { background: #eef7f4; color: #116149; }
+.tabla-usuarios .tl-icon:focus-visible { outline: 2px solid #116149; outline-offset: 2px; }

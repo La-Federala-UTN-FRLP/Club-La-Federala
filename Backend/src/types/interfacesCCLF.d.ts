@@ -1,6 +1,6 @@
 // interfacesCCLF.d.ts
 
-import { EstadoVenta, OwnerPrioridad } from "../generated/prisma";
+import { EstadoOperativo, EstadoVenta, OwnerPrioridad } from "../generated/prisma";
 
 // --- TIPOS BÁSICOS ---
 // Estos tipos definen los valores permitidos para ciertas propiedades,
@@ -464,7 +464,8 @@ export interface UserData {
     role: Rol;
     estado: EstadoUsuario;
     createdAt: Date;
-    inmobiliaria: { id: number; nombre: string } | null; // Solo rol INMOBILIARIA
+    // Solo rol INMOBILIARIA. Con estadoOperativo ELIMINADO la cuenta no puede entrar aunque esté ACTIVO.
+    inmobiliaria: { id: number; nombre: string; estadoOperativo: EstadoOperativo } | null;
 }
 
 export interface PostUsuarioRequest {

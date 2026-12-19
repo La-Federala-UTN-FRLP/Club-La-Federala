@@ -79,6 +79,17 @@ describe('inmobiliaria y rol de la cuenta', () => {
         expect(await eventos()).toEqual([]);
     });
 
+    test('la respuesta muestra si la inmobiliaria de la cuenta está dada de baja, sin cambiar su estado', async () => {
+        const inmo = await crearInmobiliaria();
+        const usuario = await crearUsuario('INMOBILIARIA', { inmobiliariaId: inmo.id });
+        await prisma.inmobiliaria.update({ where: { id: inmo.id }, data: { estadoOperativo: 'ELIMINADO', fechaBaja: new Date() } });
+
+        const uno = await gestor('get', `/usuarios/${usuario.id}`);
+        const lista = await gestor('get', '/usuarios');
+        expect(uno.body.data).toMatchObject({ estado: 'ACTIVO', inmobiliaria: { id: inmo.id, nombre: inmo.nombre, estadoOperativo: 'ELIMINADO' } });
+        expect(lista.body.data.find((u: { id: number }) => u.id === usuario.id).inmobiliaria.estadoOperativo).toBe('ELIMINADO');
+    });
+
     test('rol e inmobiliaria cambian juntos', async () => {
         const inmo = await crearInmobiliaria();
         const { id } = await crearUsuario('TECNICO');
@@ -289,6 +300,9 @@ describe('respuestas y auditoría', () => {
             expect(r.text.includes(hash!)).toBe(false);
         }
         expect(Object.keys(respuestas[2].body.data[0]).sort()).toEqual(['createdAt', 'email', 'estado', 'id', 'inmobiliaria', 'role', 'username']);
+        for (const u of respuestas[2].body.data) {
+            if (u.inmobiliaria) expect(Object.keys(u.inmobiliaria).sort()).toEqual(['estadoOperativo', 'id', 'nombre']);
+        }
         expect(JSON.stringify(await prisma.auditoriaUsuario.findMany())).not.toMatch(/clave|argon2/);
     });
 

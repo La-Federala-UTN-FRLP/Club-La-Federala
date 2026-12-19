@@ -28,6 +28,7 @@ El menú lateral muestra un módulo si el rol tiene su permiso `*_ACCESS` (`rbac
 | Ventas y pagos | `/ventas`, `/ventas/:ventaId/pagos` | `SALE_ACCESS` | Sí | Sí | No | No | `rbac.js:68`, `:93`, `App.jsx:55`, `:63` |
 | Inmobiliarias | `/inmobiliarias` | `AGENCY_ACCESS` | Sí | Sí | No | No | `rbac.js:74`, `:97`, `App.jsx:47` |
 | Personas | `/personas` | `PEOPLE_ACCESS` | Sí | Sí | Sí (Mis clientes) | Sí (solo lectura) | `rbac.js:80`, `:102`, `:117`, `:128`, `Sidebar.jsx:77-86`, `App.jsx:79` |
+| Usuarios | `/usuarios` | `USERS_ACCESS` | Sí | Sí | No | No | `rbac.js` (`USERS_*`), `rbac.ui.js` (`MODULES`), `App.jsx` (D4.3B) |
 | Reportes | `/reportes` | `REPORTS_ACCESS` | Sí | Sí | No | No | `rbac.js:86`, `:108`, `App.jsx:87` |
 | Mi Cuenta | Menú de usuario | `ACCOUNT_ACCESS` | Sí | Sí | Sí | Sí | `rbac.js:86`, `:108`, `:121`, `:130` |
 
@@ -137,19 +138,21 @@ El backend filtra estos campos en la respuesta. La pantalla los oculta con la mi
 
 ## Usuarios
 
-No hay pantalla de ABM de usuarios: se valida por API (`npm run qa:api`). `rbac.js` define permisos `USERS_*` para ADMIN y GESTOR (`rbac.js:77-78`, `:99-100`), pero ninguna pantalla los usa. Sección actualizada el 2026-12-15 (D4.1 y D4.3A): los usuarios no se borran, se desactivan, y su contraseña la elige el titular con un enlace. Reglas completas en [identidad-y-acceso.md](identidad-y-acceso.md).
+Pantalla `/usuarios` desde D4.3B (2026-12-17). Qué cuenta puede administrar cada rol lo decide `canAdministrarCuenta` (`rbac.ui.js`) con la misma regla del backend (`usuario.service.ts`): ADMIN, cualquiera; GESTOR, solo TECNICO e INMOBILIARIA, y solo asigna esos roles. El backend vuelve a autorizar cada operación con el rol vigente del actor. `USERS_DELETE` es heredado: no hay borrado y ninguna pantalla lo usa, así que su ausencia en GESTOR no le impide desactivar. Reglas completas en [identidad-y-acceso.md](identidad-y-acceso.md).
 
 | Acción | Endpoint | ADMIN | GESTOR | INMOBILIARIA | TECNICO | Pantalla (qué ve cada rol) | ¿Coincide? | Referencias |
 |---|---|---|---|---|---|---|---|---|
-| Listar usuarios | `GET /usuarios` | Sí | Sí | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts` |
-| Ver usuario | `GET /usuarios/:id` | Sí | Sí | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts` |
-| Crear usuario | `POST /usuarios` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` (`assertPuedeAsignarRol`) |
-| Editar usuario | `PUT /usuarios/:id` | Sí | Sí, solo TECNICO e INMOBILIARIA, sin asignar otro rol | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` (`assertPuedeAdministrar`) |
-| Desactivar usuario | `PATCH /usuarios/:id/desactivar` | Sí, salvo el último administrador operativo | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
-| Reactivar usuario | `PATCH /usuarios/:id/reactivar` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
-| Generar enlace de activación | `POST /usuarios/:id/enlaces/activacion` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
-| Generar enlace de recuperación | `POST /usuarios/:id/enlaces/recuperacion` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
-| Revocar enlaces | `PATCH /usuarios/:id/enlaces/revocar` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Sin pantalla | Sin pantalla | `usuario.routes.ts`, `usuario.service.ts` |
+| Listar usuarios | `GET /usuarios` | Sí | Sí | No | No | ADMIN y GESTOR: tabla de Usuarios y usuarios asociados en la ficha de inmobiliaria (`USERS_VIEW`) | Sí | `usuario.routes.ts`, `Usuarios.jsx`, `UsuariosAsociados.jsx` |
+| Ver usuario | `GET /usuarios/:id` | Sí | Sí | No | No | El detalle usa la fila del listado: la pantalla no consulta este endpoint | Sí | `usuario.routes.ts` |
+| Crear usuario | `POST /usuarios` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | ADMIN: los cuatro roles; GESTOR: TECNICO e INMOBILIARIA (`rolesAsignables`) | Sí | `usuario.service.ts` (`assertPuedeAsignarRol`), `UsuarioCrearCard.jsx` |
+| Editar usuario | `PUT /usuarios/:id` | Sí | Sí, solo TECNICO e INMOBILIARIA, sin asignar otro rol | No | No | Sobre las cuentas que administra (`canAdministrarCuenta`) | Sí | `usuario.service.ts` (`assertPuedeAdministrar`), `UsuarioEditarCard.jsx` |
+| Desactivar usuario | `PATCH /usuarios/:id/desactivar` | Sí, salvo el último administrador operativo | Sí, solo TECNICO e INMOBILIARIA | No | No | Ídem; el 409 del último administrador se muestra en el diálogo | Sí | `usuario.service.ts`, `UsuarioAccesoDialogs.jsx` |
+| Reactivar usuario | `PATCH /usuarios/:id/reactivar` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Ídem; muestra el estado que devuelve el backend | Sí | `usuario.service.ts`, `UsuarioAccesoDialogs.jsx` |
+| Generar enlace de activación | `POST /usuarios/:id/enlaces/activacion` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Ídem, para cuentas pendientes con la inmobiliaria operativa | Sí | `usuario.service.ts`, `EnlaceAccesoDialog.jsx`, `UsuarioCrearCard.jsx` |
+| Generar enlace de recuperación | `POST /usuarios/:id/enlaces/recuperacion` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Ídem, para cuentas activas con la inmobiliaria operativa | Sí | `usuario.service.ts`, `EnlaceAccesoDialog.jsx` |
+| Revocar enlaces | `PATCH /usuarios/:id/enlaces/revocar` | Sí | Sí, solo TECNICO e INMOBILIARIA | No | No | Ídem (“Invalidar enlaces de acceso”) | Sí | `usuario.service.ts`, `UsuarioAccesoDialogs.jsx` |
+
+`POST /auth/activar` y `POST /auth/recuperar` son públicos: los usan las pantallas `/activar` y `/recuperar`, fuera del Layout y sin sesión.
 
 ## Archivos
 

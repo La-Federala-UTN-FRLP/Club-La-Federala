@@ -1,15 +1,11 @@
 "use client"
 import { Navbar, Container } from "react-bootstrap";
 import { useLocation, useNavigate } from "react-router-dom";
-import { useAuth } from "../app/providers/AuthProvider";
-import LogoutButton from "./LogoutButton";
 import logo from "../assets/logoCompleto.png";
 
-export default function Header({ onUserClick, user }) {
+export default function Header() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const { user: authUser } = useAuth();
-  const currentUser = authUser || user;
 
   const isMap = pathname.startsWith("/map");
   const isDashboard = pathname === "/" || pathname.startsWith("/dashboard");
@@ -21,16 +17,6 @@ export default function Header({ onUserClick, user }) {
   const PADDING_R = 12;
   const HEADER_PAD_V = 14;
   /* ========================================== */
-
-  // nombre real del usuario (varios posibles campos)
-  const firstName = (() => {
-    const u = currentUser || {};
-    const candidates = [
-      u.name, u.nombre, u.fullName, u.given_name, u.username,
-      (u.email && u.email.split("@")[0])
-    ].filter(Boolean);
-    return (candidates[0] || "Usuario").toString().split(" ")[0];
-  })();
 
   return (
       <Navbar
@@ -46,7 +32,7 @@ export default function Header({ onUserClick, user }) {
         marginLeft: 0, /* Sin margen: el wrapper en Layout.jsx ya maneja el desplazamiento del sidebar */
       }}
     >
-      {/* estilos de hover/active para tabs y logout */}
+      {/* estilos de hover/active para tabs */}
       <style>{`
         /* Asegurar que el header no tenga borde visible en la zona del sidebar */
         .navbar.sticky-top {
@@ -54,7 +40,7 @@ export default function Header({ onUserClick, user }) {
           position: relative;
         }
         
-        .cclf-tab, .cclf-logout {
+        .cclf-tab {
           border: 1px solid rgba(0,0,0,0.85);
           border-radius: ${TABS_BORDER_RADIUS}px;
           font-weight: 700; line-height:1.1; cursor:pointer;
@@ -75,9 +61,6 @@ export default function Header({ onUserClick, user }) {
           opacity: 1;
         }
 
-        /* Logout igual a las tabs inactivas */
-        .cclf-logout { background: #EBB648; color: #000; }
-        .cclf-logout:hover { background: #D1A43F; transform: translateY(-1px); }
       `}</style>
 
       <Container fluid style={{ paddingLeft: PADDING_L, paddingRight: PADDING_R }}>
@@ -111,34 +94,6 @@ export default function Header({ onUserClick, user }) {
             >
               Lotes
             </button>
-          </div>
-
-          {/* DER: saludo + mas boton de usuario + logout estilo tab */}
-          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 18 }}>
-            <span className="d-none d-md-inline">Hola, {firstName}!</span>
-
-            <button
-              type="button"
-              onClick={onUserClick}
-              title="Perfil"
-              aria-label="Abrir perfil"
-              style={{
-                width: 38, height: 38,
-                borderRadius: "50%",
-                background: 'transparent',
-                color: 'var(--color-text-light)',
-                border: '1px solid rgba(255,255,255,0.75)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <i className="bi bi-person" style={{ fontSize: "1.1rem" }} />
-            </button>
-
-            <LogoutButton className="cclf-logout" style={{ padding: "10px 18px" }}>
-              Cerrar sesión
-            </LogoutButton>
           </div>
         </div>
       </Container>

@@ -34,6 +34,7 @@ export default function TablaBase({
   isRowSelectable = null,               // Función (row) => boolean para determinar si una fila es seleccionable
   disabledSelectionTooltip = '',        // Tooltip para checkboxes deshabilitados
   selectable = true,                    // Muestra la columna de checkboxes de selección
+  emptyMessage = 'No hay datos para mostrar.', // Contenido cuando no hay filas
 }) {
   const rowsNorm = useMemo(() => toArray(rows), [rows]);
 
@@ -202,7 +203,7 @@ export default function TablaBase({
 
         {/* Body */}
         <div className="tl-tbody">
-          {empty && <div className="tl-empty">No hay datos para mostrar.</div>}
+          {empty && <div className="tl-empty">{emptyMessage}</div>}
 
           {!empty &&
             pageItems.map((row) => {
