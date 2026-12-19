@@ -5159,6 +5159,8 @@ Copiar el bloque siguiente y completar. No inventar decisiones sin evidencia.
 
 ### AI-067 — Vencimientos con el día de Buenos Aires y monto de la venta en la moneda de su plan (#348, #355)
 
+> **Reemplazada en parte por AI-071 (#430).** El plan ya no hereda obligatoriamente la moneda de la venta: tiene moneda propia, elegida en el alta, y la causa M3 `MONEDA_PLAN_NO_COINCIDE_CON_VENTA` se reemplaza por `MONEDA_PLANES_DISTINTAS`. Sigue vigente el resto de esta entrada: vencimientos, `Venta.moneda` y `Reserva.moneda` como monedas pactadas, rectificaciones y migración. Se conserva tal como se registró.
+
 **Fecha:** 2026-12-14
 **Área:** Backend / Pagos, reportes y ventas; Frontend / Pagos y ventas
 **Herramientas:** Claude Code (Cursor)
@@ -5529,7 +5531,7 @@ Pendiente: comprobar el rewrite, la cookie y los permisos del deployer en stagin
 - Tests nuevos: `AuthProvider.test.jsx`, `http.test.js` y `activity.test.js`.
 - Validación local: 41 archivos y 356/356 tests del frontend; preparación 9/9; baseline de ESLint sin errores nuevos; builds genérico y de Hosting, sin URL de backend en el bundle; backend con 134 suites unitarias y 4789/4789 tests, typecheck, build y `prisma validate`; integración completa sobre PostgreSQL 17, 30 suites y 511/511 tests; seeds base y QA, y `qa:api` 38/38; tests de los scripts del CD 76/76; imágenes de runtime y de migraciones construidas, con las migraciones aplicadas, el arranque en modo producción y la comprobación de sesión del smoke. Recorrido en Chrome con login real a través del proxy de Vite, 26/26 comprobaciones: ingreso, recarga, dos pestañas, 403, sesión cerrada desde el servidor, backend caído, logout fallido y documentos, con el almacenamiento simulado. No se hizo ninguna prueba en staging.
 
-### AI-074 — D4.3A: activación y recuperación de cuentas con enlaces (#402, #405)
+### AI-073 — D4.3A: activación y recuperación de cuentas con enlaces (#402, #405)
 
 **Fecha:** 2026-12-15
 **Área:** Backend / Identidad y acceso, Seguridad / Prisma; OpenAPI
@@ -5581,7 +5583,8 @@ Pendiente: pantallas de Usuarios, activación y recuperación (D4.3B); cambio de
 - Documentación: `docs/architecture/identidad-y-acceso.md` (sección D4.3A) y RN-010.
 - Tests nuevos: `tests/integration/enlaces.int.test.ts` y `enlaces.concurrencia.int.test.ts`; `tests/unit/security/enlaces.http.test.ts`.
 - Validación local: typecheck, build y `prisma validate` sin errores; 4.835 pruebas unitarias y 575 de integración sobre PostgreSQL 17 descartable; pruebas de concurrencia repetidas tres veces; migración aplicada sobre una base con el esquema anterior y datos, sin diferencias con `schema.prisma`; `qa:api` 38/38; seeds base, QA y demo (con rotación y limpieza); recorrido HTTP con el backend compilado. Sin pruebas en staging.
-### AI-073 — Prioridades, búsqueda remota de personas y permisos del mapa (#410)
+
+### AI-074 — Prioridades, búsqueda remota de personas y permisos del mapa (#410)
 
 - **Fecha:** 2026-12-15.
 - **Alcance:** A2-004, A1-007 y A2-003 del diagnóstico integral v1.0. Rama local para revisión independiente.
@@ -5744,3 +5747,133 @@ El responsable decidió las operaciones y su orden, la resolución del merge con
 - `.github/workflows/production-cd.yml`, `.github/workflows/infra-ci.yml`.
 - `.github/scripts/cd/` (`lib.sh`, `smoke-backend.sh`, `build-hosting.sh`, `deploy-hosting.sh`, `verify-hosting.sh`, `check-release-match.sh`) y `.github/scripts/tests/cd-scripts.test.sh`.
 - `firebase.production.json`; `infra/terraform/environments/prod/README.md` (CD, Hosting, rollback, rotación, Infra CI).
+### AI-075 — Moneda propia del plan de pagos y moneda de la venta en el frontend (#430)
+
+**Fecha:** 2026-12-16
+**Área:** Backend / Pagos, ventas, reportes y resumen de IA; OpenAPI; Frontend / Ventas y pagos
+**Herramientas:** Claude Code (Opus 5.5)
+
+> Reemplaza en parte a AI-067: el plan deja de heredar obligatoriamente la moneda de la venta, y la causa M3 `MONEDA_PLAN_NO_COINCIDE_CON_VENTA` pasa a ser `MONEDA_PLANES_DISTINTAS`. El resto de AI-067 sigue vigente.
+
+#### Problema
+
+- **Moneda de la venta perdida en el frontend.** `fromApi` (`lib/api/ventas.js`) descartaba `Venta.moneda`, y `monedaDeVenta` caía en la moneda del plan. Una venta en ARS con plan en USD aparecía en USD en la edición, la ficha, el listado y los filtros. Además `apiUpdate` no enviaba la moneda.
+- **El plan no podía tener otra moneda.** Por AI-067 el alta del plan en otra moneda que la venta daba 409, y un plan así quedaba en revisión M3. El Club pacta ventas en una moneda y financia en otra (por ejemplo, venta en USD y cuotas en pesos).
+- **Rótulos recortados** ("...") en el modal "Crear plan de pago".
+
+#### Prompt / intención
+
+Resolver #430 según la consigna de la persona responsable, que prevalece sobre la issue:
+
+- el plan tiene moneda propia, elegida en el alta y por defecto la de la venta;
+- el total se controla contra monto − seña solo con la misma moneda;
+- todas las versiones comparten la moneda;
+- la corrección de monto con el plan en otra moneda se rechaza con un mensaje fijo;
+- pagos, recargos, cuotas y saldos están en la moneda del plan;
+- no hay conversión.
+
+Fuera de alcance: moneda de la seña distinta de la de la reserva, moneda del precio de lista, tipo de cambio, selector en el reporte de ventas y carga de las 17 ventas en pesos (#315). Sin commits ni PR.
+
+#### Propuesta generada por IA
+
+- **Backend:**
+  - `createPlanPagoInicial` acepta `moneda` y, si falta, toma `Venta.moneda`. Con la misma moneda conserva las validaciones de seña y de total y la relectura de la seña bajo lock; con otra, no compara contra la venta.
+  - Bajo el lock, si la moneda de la venta cambió desde la lectura previa, responde 409 (`MENSAJE_MONEDA_VENTA_CAMBIO`).
+  - `evaluarBaseFinanciacion` comprueba primero que todas las versiones compartan la moneda (`MONEDA_PLANES_DISTINTAS`). Las comparaciones contra monto y seña (plan inicial y cadena de correcciones) se hacen solo con la misma moneda. Con otra moneda, una corrección de monto registrada es `CORRECCION_MONTO_INCONSISTENTE`. El saldo refinanciado y la suma de cuotas se comparan siempre.
+  - `motivoNoCorregibleMonto` devuelve el 409 pedido cuando el plan está en otra moneda.
+  - El contexto de pagos suma la seña a lo pagado solo si está en la moneda del plan; el saldo pendiente con otra moneda es el de las cuotas. La seña informa su moneda.
+  - El resumen de IA aclara que las cuotas vencidas están en la moneda de los planes.
+  - OpenAPI actualizada.
+- **Frontend:**
+  - `fromApi` mapea `moneda` (solo ARS o USD) y `reservaConsumo`, y `apiUpdate` envía la moneda.
+  - `monedaDeVenta` lee solo `Venta.moneda`. Se agregan `monedaDelPlanVigente` y `planBloqueaMonto`.
+  - `PlanCrearForm` tiene selector de moneda en el alta (de solo lectura en reemplazo y corrección) y el aviso de la consigna. Con otra moneda, el total es editable y el saldo a planificar muestra "No aplica (otra moneda)". Cambiar la moneda descarta el total y las cuotas cargados.
+  - `VentaPagosPage` separa la moneda de la venta de la del plan y muestra el indicador "Venta en X · plan en Y".
+  - `VentaVerCard` agrega la fila del plan con su moneda.
+  - Los rótulos del modal pasan a dos líneas en lugar de recortarse (`.vp-plan-form-card`).
+
+#### Validación humana
+
+La persona responsable fijó las reglas, los mensajes y el alcance en la consigna de #430. Lo que la IA resolvió por su cuenta (abajo) queda para la revisión del PR.
+
+#### Decisión adoptada
+
+Aprobado en la consigna: las reglas de la sección anterior, registradas en RN-002 y RN-008.
+
+Resuelto en la implementación, a confirmar en la revisión:
+
+- **Monto de la venta con un plan en otra moneda.** La edición del monto (`PUT /ventas/:id`) no se bloquea si el plan vigente está en otra moneda, porque el plan no se armó sobre ese monto. Así el mensaje de la corrección ("corregí el monto de la venta y, si hace falta, reemplazá el plan") se puede cumplir. Alternativa: bloquearlo igual y ofrecer solo el reemplazo.
+- **Resumen de pagos con monedas distintas.** Los importes se informan en la moneda del plan y la seña aparte, sin sumarla, con una nota en pantalla.
+- **Cambio de moneda de la venta con un plan.** Ya lo impedía AI-067 (rectificación solo sin ningún plan). Se verificó con planes en las dos monedas, y el editor deja de ofrecer el selector si hay plan vigente.
+- **Ficha de la venta.** Muestra la moneda del plan pero no su saldo: la respuesta de ventas no lo trae y repetir allí el cálculo de saldo de M3 duplicaría reglas.
+- **Datos previos.** Un plan en otra moneda que antes quedaba en revisión por `MONEDA_PLAN_NO_COINCIDE_CON_VENTA` ahora es coherente si cumple las demás reglas. No hace falta migración: la causa no se guarda.
+
+#### Evidencia / archivos relacionados
+
+Verificado (local, Windows):
+
+- **Backend.**
+  - `npm run typecheck` OK.
+  - `tsc` y la copia del cliente Prisma OK. En `npm run build`, `prisma generate` no pudo reemplazar el motor de consultas de Linux, que estaba bloqueado por el contenedor de desarrollo. El esquema no cambia en esta entrega.
+  - `TZ=UTC npm test`: 4683 de 4750 tests OK. Los 67 restantes, en 7 suites de rutas ajenas al cambio, fallaron por exceder el timeout de 5 s, con los dos suites (backend y frontend) corriendo a la vez. Repetidos con más timeout o en serie, pasan las 7.
+  - Contrato OpenAPI OK (3 suites).
+- **Integración** contra PostgreSQL 17 descartable (`db-test`): `TZ=UTC npm run test:integration`, 29 suites y 488 tests OK. Incluye `planes.monedaPropia.int.test.ts` (13 tests).
+- **Frontend.**
+  - `vitest run`: 347 de 348 tests OK. El restante (`Inmobiliarias.test.jsx`) falló por timeout con la máquina cargada y pasa al repetirlo.
+  - `npm run lint:baseline`: sin errores nuevos (93 frente a 96 del baseline).
+  - `npm run test:preparation`: 9 de 9 OK.
+  - `npm run build` OK.
+
+No verificado: recorrido manual en el navegador, incluido el ancho de los rótulos a 1280 px (solo se verificó la clase en los tests).
+
+Archivos:
+
+- `Backend/src/services/pago.service.ts`, `pago.shared.ts`, `pagoCorreccionMonto.service.ts`, `venta.service.ts`, `reporte.service.ts` (comentario), `aiSummary.service.ts`, `validations/pago.validation.ts` (comentario)
+- `Backend/documents/documentacionApi.yaml`
+- `Backend/tests/integration/planes.monedaPropia.int.test.ts` (nuevo), `monedas.modelo.int.test.ts` (dos casos reescritos: la herencia obligatoria y la revisión por moneda ya no son la regla), `tests/unit/services/pago.service.test.ts`
+- `frontend/src/lib/api/ventas.js`, `utils/ventaState.js`, `utils/applyVentaFilters.js`
+- `frontend/src/components/Cards/Ventas/VentaEditarCard.jsx`, `VentaVerCard.jsx`, `Table/TablaVentas/utils/formatters.jsx` (comentario)
+- `frontend/src/components/Pagos/PlanCrearForm.jsx`, `pages/VentaPagosPage.jsx`, `styles/venta-pagos.css`
+- Tests de frontend: `lib/api/ventas.moneda.test.js`, `Cards/Ventas/VentaEditarCard.apiMoneda.test.jsx`, `Pagos/PlanCrearForm.moneda.test.jsx` y `pages/VentaPagosPage.moneda.test.jsx` (nuevos); `VentaMoneda.test.jsx` y `applyVentaFilters.moneda.test.js` (actualizados)
+- `docs/domain/reglas-negocio.md` (RN-002, RN-008)
+- Issue #430
+
+### AI-079 — Quitar botones sin acción y selección huérfana en Inmobiliarias y Personas (#456)
+
+**Fecha:** 2026-12-17
+**Área:** Frontend / Tablas de inmobiliarias y personas; componente compartido TablaBase
+**Herramientas:** Claude Code (Opus 5)
+
+#### Problema
+
+Dos botones de la interfaz se renderizaban y su click no ejecutaba nada. "Aplicar bonificación" en `TablaInmobiliarias` nunca recibía su handler desde `Inmobiliarias.jsx`. "Ver en mapa" en `TablaPersonas` tenía un `console.log` con un TODO. No existe ninguna regla de bonificaciones en el backend, en AI-DECISIONS.md ni en la documentación; CCLF-ROL-001 §5.7 solo contempla ver, crear/editar y dar de baja o reactivar inmobiliarias, sin acciones masivas sobre agencias seleccionadas. Lo que sí existe es la comisión por venta de cada inmobiliaria (`comxventa`), que se edita individualmente y está cubierta por QA (INM-04, INM-06).
+
+#### Prompt / intención
+
+Quitar ambos botones en lugar de implementarlos, y revisar qué queda sin uso al sacarlos. La etapa inicial fue de solo lectura para ubicar los consumidores reales de la selección en las dos tablas antes de tocar nada.
+
+#### Propuesta generada por IA
+
+Se eliminan los dos botones y sus props. Al hacerlo, la selección de filas de ambas tablas queda sin consumidores: los checkboxes solo alimentaban esos botones y un "Limpiar selección" que los vacía, de modo que se elimina también. La selección de Personas era además un copy-paste incompleto de `TablaLotes.jsx`, donde los dos botones funcionan juntos.
+
+`TablaBase` dibujaba la columna de checkboxes de forma incondicional (el `th`, el `td` y los 42px del `gridTemplate`), así que quitar solo las props de selección habría dejado los checkboxes visibles, con el estado interno de `TablaBase` y sin nadie que lo leyera ni lo limpiara: peor que antes. Se agrega una prop `selectable` con default `true`, siguiendo el patrón de las props de selección que ya existían (`isSelectionDisabled`, `isRowSelectable`, `disabledSelectionTooltip`). Con el default el `gridTemplate` genera exactamente el mismo string que antes; solo Inmobiliarias y Personas pasan `selectable={false}`.
+
+La revisión detectó además que `TablaInmobiliarias` ya le pasaba a `TablaBase` un `selectable={config.selectable}` atado a `AGENCY_VIEW`, y que el preset declaraba `selectable: true`. Eran valores muertos, porque `TablaBase` no declaraba esa prop ni hacía spread de `...rest`. El cambio los habría activado: un rol con `AGENCY_ACCESS` pero sin `AGENCY_VIEW` habría perdido la columna sin que nadie tocara nada. Se eliminan los dos.
+
+#### Validación humana
+
+Revisión del diff contra main y verificación de que la dependencia `user` del `useMemo` de `config` quedaba efectivamente huérfana al borrar la línea de `selectable`. Verificación manual con sesión iniciada en las cinco pantallas que usan `TablaBase`: Personas e Inmobiliarias sin columna de selección y sin huecos en la grilla; Prioridades, Reservas y Ventas con su columna, su "Ver en mapa" y los mismos anchos de columna. `npm run lint:baseline` sin errores nuevos (86 errores contra un baseline de 96 y 49 warnings, los mismos números que antes del cambio) y `npm test` con 428 tests en verde, incluido `Inmobiliarias.test.jsx` sin modificar. El CI de frontend no ejecuta vitest, así que esos tests se corrieron solo en local.
+
+#### Decisión adoptada
+
+Se aceptan la eliminación de los dos botones, la eliminación de la selección en ambas tablas y la prop `selectable` en `TablaBase`. Se descarta implementar las funcionalidades faltantes: no están definidas con el Club, y un botón que promete una acción inexistente es peor que no tenerlo. Si el Club pide bonificaciones o acciones masivas sobre personas o agencias, se especifican con su propia regla de negocio. Queda fuera de alcance `selectKey: 'id'` del preset de inmobiliarias, que tampoco se reenvía nunca a `TablaBase`.
+
+#### Evidencia / archivos relacionados
+
+- `frontend/src/components/Table/TablaBase.jsx`
+- `frontend/src/components/Table/TablaInmobiliarias/TablaInmobiliarias.jsx`
+- `frontend/src/components/Table/TablaInmobiliarias/presets/inmobiliarias.table.jsx`
+- `frontend/src/components/Table/TablaPersonas/TablaPersonas.jsx`
+- `frontend/src/pages/Inmobiliarias.jsx`
+- `frontend/src/pages/Personas.jsx`
+- Issue #456

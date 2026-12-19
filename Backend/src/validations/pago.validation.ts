@@ -111,7 +111,7 @@ export const planPagoCuotasBaseSchema = z.object(planPagoCuotasBodyShape)
 // Body: crear plan de pago inicial
 export const createPlanPagoSchema = planPagoCuotasBaseSchema
   .safeExtend({
-    // AI-067: el plan hereda la moneda de la venta. Si viene, el servicio exige que sea esa (409).
+    // AI-071: moneda propia del plan, elegible al crearlo; si no viene, el servicio usa la de la venta.
     moneda: monedaEnum.optional(),
     montoTotalPlanificado: dineroPositivo,
   })

@@ -17,6 +17,7 @@ import {
   puedeEditarEstadoCobro,
   esVentaEditable,
   isVentaFinalizada,
+  planBloqueaMonto,
   tienePlanVigente,
   monedaDeVenta,
   MENSAJE_MONTO_BLOQUEADO_POR_PLAN
@@ -307,8 +308,9 @@ function VentaEditarForm({
       patch.monto = n;
     }
 
-    // Con plan vigente el monto no viaja: el backend lo rechazaría con 409 (#399, RN-008).
-    if (!cambiaMoneda && !tienePlanVigente(detalle) && monto !== (detalle?.monto != null ? String(detalle.monto) : "")) {
+    // Con plan vigente en la moneda de la venta el monto no viaja: el backend lo rechazaría con 409
+    // (#399, RN-008). Un plan en otra moneda no lo bloquea (AI-071).
+    if (!cambiaMoneda && !planBloqueaMonto(detalle) && monto !== (detalle?.monto != null ? String(detalle.monto) : "")) {
       const n = Number(monto);
       if (!(monto === "" || (Number.isFinite(n) && n >= 0))) {
         throw new Error("El monto debe ser un número ≥ 0.");
@@ -540,11 +542,12 @@ function VentaEditarForm({
   // Etapa 2: Validaciones de edición por estado
   const esEditable = esVentaEditable(detalle?.estado);
   const puedeEditarCobro = puedeEditarEstadoCobro(detalle?.estado);
-  // #399: con plan de pagos vigente el monto queda bloqueado (dato ya incluido en la venta)
-  const montoBloqueadoPorPlan = tienePlanVigente(detalle);
-  // #355 / AI-067: la moneda pactada de la venta; null solo con datos ambiguos (no se elige una).
-  // Respuesta sin `moneda` ni plan: USD, el valor por defecto de la venta.
-  const monedaMonto = monedaDeVenta(detalle) ?? (montoBloqueadoPorPlan ? "" : "USD");
+  // #399: con un plan vigente en la moneda de la venta el monto queda bloqueado (dato ya incluido en la
+  // venta). Un plan en otra moneda no se armó sobre el monto y no lo bloquea (AI-071).
+  const montoBloqueadoPorPlan = planBloqueaMonto(detalle);
+  // #355 / AI-067 / #430: el rótulo es solo la moneda pactada de la venta (nunca la del plan, que puede
+  // ser otra). Sin moneda en la respuesta no se muestra ninguna: no se asume USD.
+  const monedaMonto = monedaDeVenta(detalle) ?? "";
 
   // FINALIZADA solo se muestra si está guardada en BD (no en cambios locales pendientes)
   const esFinalizada = isVentaFinalizada(detalle);
@@ -582,7 +585,7 @@ function VentaEditarForm({
   // AI-067: la moneda heredada de una reserva o fijada por un plan (de cualquier versión) no se edita.
   // El servidor además rechaza la rectificación con boleto o escritura cargados (409 con el motivo).
   const monedaEditable = montoEditable && detalle?.moneda != null && !detalle?.reservaConsumo
-    && !(detalle?._count?.planPagos > 0);
+    && !tienePlanVigente(detalle) && !(detalle?._count?.planPagos > 0);
 
   return (
     <>

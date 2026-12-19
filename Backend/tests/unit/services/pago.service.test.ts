@@ -395,3 +395,34 @@ describe('más de un plan vigente (M3, MULTIPLES_PLANES_VIGENTES)', () => {
         expect(mockTx.cuotaPlanPago.update).not.toHaveBeenCalled();
     });
 });
+
+// AI-071 (#430): el plan tiene moneda propia. Un plan en otra moneda que la venta no deja la
+// financiación en revisión (no se compara contra monto − seña); versiones en monedas distintas, sí.
+describe('moneda propia del plan (AI-071)', () => {
+    test('plan en ARS de una venta en USD: el pago se registra aunque el plan no cierre con monto − seña', async () => {
+        ventaBloqueada = { estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 120, moneda: 'USD' } as typeof ventaBloqueada;
+        mockTx.reserva.findUnique.mockResolvedValue({ sena: 20 });
+
+        await expect(pagar(1000)).resolves.toBeDefined();
+        expect(mockTx.pagoRegistrado.create).toHaveBeenCalledTimes(1);
+    });
+
+    test('la misma diferencia con el plan en la moneda de la venta sigue en revisión (PLAN_INICIAL_NO_COINCIDE)', async () => {
+        ventaBloqueada = { estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 120, moneda: 'ARS' } as typeof ventaBloqueada;
+        mockTx.reserva.findUnique.mockResolvedValue({ sena: 20 });
+
+        await expect(pagar(1000)).rejects.toMatchObject({ statusCode: 409, causa: 'PLAN_INICIAL_NO_COINCIDE' });
+        expect(mockTx.pagoRegistrado.create).not.toHaveBeenCalled();
+    });
+
+    test('versiones del plan en monedas distintas → 409 MONEDA_PLANES_DISTINTAS sin escrituras', async () => {
+        ventaBloqueada = { estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 10000, moneda: 'ARS' } as typeof ventaBloqueada;
+        planesBase = [
+            { id: 6, version: 1, tipoFinanciacion: 'CUOTAS_FIJAS', montoAnticipo: 0, montoTotalPlanificado: 10000, moneda: 'ARS', origen: 'INICIAL', esVigente: false },
+            { id: 7, version: 2, tipoFinanciacion: 'CUOTAS_FIJAS', montoAnticipo: 0, montoTotalPlanificado: 10000, moneda: 'USD', origen: 'REFINANCIACION', esVigente: true },
+        ];
+
+        await expect(pagar(1000)).rejects.toMatchObject({ statusCode: 409, causa: 'MONEDA_PLANES_DISTINTAS' });
+        expect(mockTx.pagoRegistrado.create).not.toHaveBeenCalled();
+    });
+});

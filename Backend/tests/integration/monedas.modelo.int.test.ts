@@ -1,5 +1,6 @@
 // AI-067 — modelo comercial de monedas. PostgreSQL real y services reales, sin conversiones.
-// - Reserva y venta con moneda pactada; la venta desde reserva y el plan la heredan.
+// - Reserva y venta con moneda pactada; la venta desde reserva la hereda. El plan tiene moneda propia
+//   (AI-071, ver planes.monedaPropia.int.test.ts); sin moneda explícita toma la de la venta.
 // - Rectificaciones antes de compromisos (venta directa sin financiación ni documentos; reserva sin seña,
 //   venta ni negociación) y sus rechazos.
 // - Concurrencia: rectificación vs alta de plan, vs venta desde la reserva y vs documento contractual.
@@ -74,10 +75,10 @@ describe('venta: moneda pactada y herencia', () => {
         expect([v.moneda, new Prisma.Decimal(v.monto).toFixed(2)]).toEqual(['ARS', '45600000.00']);
     });
 
-    test('el plan hereda la moneda de la venta; otra moneda → 409 sin crear el plan', async () => {
+    // AI-071 (reemplaza la herencia obligatoria de AI-067): el plan tiene moneda propia. Sin moneda
+    // explícita toma la de la venta; los casos con otra moneda están en planes.monedaPropia.int.test.ts.
+    test('el plan sin moneda explícita toma la de la venta', async () => {
         const { ventaId } = await ventaDirecta('ARS');
-        await expect(createPlanPagoInicial(ventaId, planPayload(9000, 'USD'))).rejects.toMatchObject({ statusCode: 409 });
-        expect(await prisma.planPago.count({ where: { ventaId } })).toBe(0);
         const plan: any = await createPlanPagoInicial(ventaId, planPayload(9000));
         expect(plan.moneda).toBe('ARS');
     });
@@ -240,12 +241,14 @@ describe('concurrencia (locks existentes)', () => {
 });
 
 describe('revisión M3 y reporte por moneda', () => {
-    test('plan en otra moneda que la venta → MONEDA_PLAN_NO_COINCIDE_CON_VENTA', async () => {
+    // AI-071: un plan en otra moneda que la venta ya no es una causa de revisión (antes,
+    // MONEDA_PLAN_NO_COINCIDE_CON_VENTA). Lo es que las versiones del plan difieran entre sí.
+    test('plan en otra moneda que la venta: coherente, sin comparar contra el monto', async () => {
         const { ventaId } = await ventaDirecta('ARS');
         await createPlanPagoInicial(ventaId, planPayload(9000));
-        await prisma.venta.update({ where: { id: ventaId }, data: { moneda: 'USD' } }); // dato inconsistente
+        await prisma.venta.update({ where: { id: ventaId }, data: { moneda: 'USD', monto: 120 } });
         const v = await prisma.venta.findUniqueOrThrow({ where: { id: ventaId } });
-        expect((await evaluarBaseFinanciacion(prisma, ventaId, v.monto, v.moneda)).causa).toBe('MONEDA_PLAN_NO_COINCIDE_CON_VENTA');
+        expect(await evaluarBaseFinanciacion(prisma, ventaId, v.monto, v.moneda)).toMatchObject({ coherente: true, causa: null });
     });
 
     test('el reporte cuenta cada venta en su moneda pactada, con o sin plan', async () => {
