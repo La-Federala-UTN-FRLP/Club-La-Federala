@@ -19,8 +19,6 @@ const TablaPersonas = ({
   onEliminarDefinitivo,
   onAgregarPersona,
   onGrupoFamiliar,
-  selectedIds = [],
-  onSelectedChange,
   className = '',
   userRole
 }) => {
@@ -158,20 +156,6 @@ const TablaPersonas = ({
   const topActions = useMemo(() => {
     const actions = [];
     
-    // Botón "Limpiar selección" (siempre visible, pero deshabilitado si no hay selección)
-    actions.push(
-      <button
-        key="clear-selection"
-        type="button"
-        className="tl-btn tl-btn--soft"
-        disabled={!selectedIds || selectedIds.length === 0}
-        onClick={() => onSelectedChange?.([])}
-        title="Quitar selección"
-      >
-        Limpiar selección
-      </button>
-    );
-    
     // Botón "Registrar Persona" (solo si tiene permisos)
     if (can(user, 'personas.create') && onAgregarPersona) {
       actions.push(
@@ -187,26 +171,8 @@ const TablaPersonas = ({
       );
     }
     
-    // Botón "Ver en mapa" (solo si hay selección)
-    if (selectedIds.length > 0) {
-      actions.push(
-        <button
-          key="map"
-          type="button"
-          className="tl-btn tl-btn--info"
-          onClick={() => {
-            // TODO: Implementar vista de mapa para personas seleccionadas
-            console.log('Ver en mapa:', selectedIds);
-          }}
-          title="Ver personas seleccionadas en mapa"
-        >
-          Ver en mapa ({selectedIds.length})
-        </button>
-      );
-    }
-    
     return <div className="tl-actions-right">{actions}</div>;
-  }, [user, onAgregarPersona, selectedIds, onSelectedChange]);
+  }, [user, onAgregarPersona]);
 
   return (
     <div className={`tabla-personas ${className}`}>
@@ -217,8 +183,7 @@ const TablaPersonas = ({
         defaultVisibleIds={defaultVisibleIds}
         renderRowActions={renderRowActions}
         toolbarRight={topActions}
-        selected={selectedIds}
-        onSelectedChange={onSelectedChange}
+        selectable={false}
         rowKey="id"
       />
     </div>

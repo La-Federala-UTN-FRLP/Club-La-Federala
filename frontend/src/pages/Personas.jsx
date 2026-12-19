@@ -43,7 +43,6 @@ export default function Personas() {
   // Dataset base: obtenemos TODAS las personas desde la API una sola vez (igual que Inmobiliarias)
   const [allPersonas, setAllPersonas] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [selectedIds, setSelectedIds] = useState([]);
 
   // Estado para modal "Ver Persona"
   const [verPersonaOpen, setVerPersonaOpen] = useState(false);
@@ -326,8 +325,6 @@ export default function Personas() {
           setPersonaGrupoFamiliar(persona);
           setGrupoFamiliarOpen(true);
         } : null}
-        selectedIds={selectedIds}
-        onSelectedChange={setSelectedIds}
       />
 
       {/* Modal "Ver Persona" */}
