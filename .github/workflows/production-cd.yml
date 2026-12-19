@@ -8,7 +8,7 @@
 # Nunca crea servicios ni Jobs: si no existen, falla. Variables, secretos, red, escalado e identidades
 # los administra Terraform (infra/terraform/environments/prod). Documentación en su README.
 #
-# El nombre del archivo, la rama, el evento y el environment production son parte de la condición de
+# El nombre del archivo, la rama, el evento y el environment produccion-gcp son parte de la condición de
 # confianza de WIF (infra/terraform/environments/prod/wif.tf): cambiarlos rompe la federación.
 name: Production CD
 
@@ -164,7 +164,7 @@ jobs:
   publish:
     name: Publicar api y migrate
     needs: [backend-ci, docker-ci, scan]
-    environment: production
+    environment: produccion-gcp
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -201,7 +201,7 @@ jobs:
     name: Migraciones (federala-prod-migrate)
     needs: guard
     if: inputs.operation == 'migrate'
-    environment: production
+    environment: produccion-gcp
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -233,7 +233,7 @@ jobs:
     name: API y vencimientos
     needs: guard
     if: inputs.operation == 'deploy'
-    environment: production
+    environment: produccion-gcp
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -319,10 +319,20 @@ jobs:
         run: |
           gcloud run services update-traffic "$SERVICE" --region="$REGION" --to-revisions="$PREV_REVISION=100" --quiet
           echo "- **Rollback:** tráfico devuelto a \`$PREV_REVISION\`. Revisar logs antes de reintentar." >> "$GITHUB_STEP_SUMMARY"
-      - name: Job de vencimientos (misma imagen)
+      - id: expirations
+        name: Job de vencimientos (misma imagen)
         env:
           API_IMAGE: ${{ inputs.image }}
         run: bash .github/scripts/cd/update-expirations.sh
+      # La API nueva quedó promovida y verificada, pero falló el Job de vencimientos. El workflow sigue
+      # fallido; no se revierte la API ni las migraciones. El script distingue actualización y verificación.
+      - name: Despliegue parcial si falla el Job de vencimientos
+        if: failure() && steps.health.outcome == 'success' && steps.expirations.outcome == 'failure'
+        env:
+          API_IMAGE: ${{ inputs.image }}
+          NEW_REVISION: ${{ steps.candidate.outputs.new-revision }}
+          UPDATE_PHASE: ${{ steps.expirations.outputs.phase }}
+        run: bash .github/scripts/cd/report-partial-expirations.sh
 
   # --- hosting: build sin credenciales y publicación separada ---
   frontend-ci:
@@ -359,7 +369,7 @@ jobs:
   hosting:
     name: Publicar Firebase Hosting
     needs: build-hosting
-    environment: production
+    environment: produccion-gcp
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -394,8 +404,14 @@ jobs:
       - id: prev
         run: |
           set -euo pipefail
-          url=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format 'value(status.url)') \
-            && [ -n "$url" ] || { echo "::error::no existe $SERVICE en $REGION: el rewrite /api no tendría destino"; exit 1; }
+          if ! url=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format 'value(status.url)'); then
+            echo "::error::no se pudo leer $SERVICE en $REGION (no existe o falta permiso): el rewrite /api no tendría destino"
+            exit 1
+          fi
+          if [ -z "$url" ]; then
+            echo "::error::$SERVICE en $REGION no informa URL (status.url vacío): no se publica Hosting"
+            exit 1
+          fi
           echo "service-url=$url" >> "$GITHUB_OUTPUT"
           token=$(gcloud auth print-access-token)
           prev=$(curl -fsS -H "Authorization: Bearer $token" -H "x-goog-user-project: $PROJECT_ID" \

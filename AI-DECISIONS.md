@@ -5707,6 +5707,138 @@ Archivos:
 - `docs/domain/reglas-negocio.md` (RN-002, RN-008)
 - Issue #430
 
+### AI-076 — Infraestructura productiva con Terraform: identidades, WIF, PostgreSQL y observabilidad (T2–T11)
+
+**Fecha:** 2026-12-17 (registro; trabajo entre noviembre y diciembre de 2026)
+**Área:** Cloud / Infraestructura como código / Seguridad / Datos / Observabilidad
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+El proyecto productivo `cclf-produccion` (`southamerica-east1`) debía construirse de forma reproducible y auditable, separado de staging, con mínimo privilegio, sin claves de cuentas de servicio y sin que la IA accediera a GCP, a credenciales ni a estados de Terraform. PostgreSQL necesitaba roles propios porque los usuarios creados por la API de Cloud SQL reciben `cloudsqlsuperuser`.
+
+#### Prompt / intención
+
+Bloques acotados definidos por el responsable (T2.3 a T11), cada uno con restricciones explícitas: no ejecutar `plan` ni `apply`, no usar `gcloud` ni Firebase CLI, no leer secretos ni estados, no usar `google-beta`, no habilitar Vertex AI, no modificar staging ni facturación, y validar solo con `terraform fmt`, `terraform validate`, `bash -n` y `git diff --check`.
+
+#### Propuesta generada por IA
+
+- **Terraform en dos raíces:** `bootstrap` (bucket de estado con backend GCS bajo su propio prefijo) y `environments/prod`, con `hashicorp/google ~> 8.12` fijado por lock file y validaciones que impiden usar el stack con otro proyecto o región.
+- **Una identidad por proceso** (`web`, `migrate`, `expirations`, `scheduler`, `deployer`, `pg-bootstrap`), con permisos sobre cada recurso y no sobre el proyecto, salvo los que Google solo admite a nivel de proyecto (`roles/firebasehosting.admin`).
+- **WIF** con condición por IDs numéricos de organización y repositorio, `main`, `production-cd.yml`, `workflow_dispatch` y environment; todos los campos mapeados, para que un token sin environment se rechace.
+- **Secretos solo como contenedores** en Terraform; las versiones se cargan fuera y los consumidores fijan versión explícita.
+- **Roles PostgreSQL** `federala_migrate` (dueño del esquema, con `CREATE` en la base solo durante el bootstrap) y `federala_app` (DML, sin DDL, `TRUNCATE`, `TRIGGER` ni acceso a `_prisma_migrations`), creados por un Cloud Run Job temporal con scripts SQL idempotentes y controles `verify-pre`/`verify-post`.
+- **Cloud Run, Jobs y Scheduler** creados solo cuando existe un digest (`api_image`, `migrate_image`), con la imagen y el tráfico en `ignore_changes` para no competir con el CD; Scheduler creado pausado.
+- **Firebase** incorporado por CLI, porque el provider estable no tiene sus recursos.
+- **Monitoring** solo con métricas de sistema: canal email opcional, dashboard, alertas de Cloud SQL siempre y de API/Jobs/Scheduler condicionadas a que existan; uptime check preparado y desactivado.
+
+#### Validación humana
+
+El responsable definió proyecto, región, tier, límites de conexiones (50 / 30), instancias máximas, presupuesto (USD 55, fuera de Terraform), umbrales de alertas, la exclusión de `google-beta` y de Vertex AI, y aprobó o corrigió cada bloque en su revisión. Ejecutó en producción, con su propia identidad, cada `plan`/`apply` y la fase A de PostgreSQL (detalle en *Validaciones realizadas*). Incorporó Firebase con `projects:addfirebase` y confirmó el sitio `cclf-produccion`. Una revisión externa confirmó los identificadores de métricas contra el catálogo de GCP.
+
+#### Decisión adoptada
+
+- Terraform es la fuente de verdad de la infraestructura; los usuarios de PostgreSQL, las versiones de secretos, Firebase y el environment de GitHub quedan fuera y documentados.
+- `db-g1-small` sin SLA, zonal, con backups y PITR en una sola región: riesgo aceptado por costo, pendiente de aceptación formal y de evaluación en T14 / #316 / #419.
+- `JWT_SECRET` se quitó de la definición de la API en Terraform y se retiró el permiso de `federala-prod-web` sobre `jwt-secret` (I1.2); el secreto se conserva sin consumidores hasta su baja.
+- Las alertas aplicadas se consideran **configuradas, no probadas**.
+
+#### Validaciones realizadas
+
+**Ejecución en producción (realizada por el responsable):**
+
+- **T2:** bootstrap y estado remoto en GCS.
+- **T3–T7:** red, identidades, Cloud SQL, bucket de documentos, contenedores de secretos, Artifact Registry y WIF.
+- **T8, fase A de PostgreSQL:** exitosa, con cuatro ejecuciones correctas del Job temporal.
+- **T8–T9:** APIs y permisos de Cloud Run y Cloud Scheduler. **No** se crearon la API, los Jobs definitivos ni el Scheduler: siguen condicionados a los digests.
+- **T10:** Firebase Hosting (APIs, CORS del bucket) y el permiso IAM del deployer. El frontend no está publicado.
+- **T11:** dashboard, canal email y las cuatro alertas de Cloud SQL. Las de API, Jobs, Scheduler y uptime no existen todavía.
+- **I1.2:** retiro del permiso IAM de `federala-prod-web` sobre `jwt-secret`.
+
+**Validación local (asistida por IA):**
+
+- `terraform fmt -check` y `terraform validate` en cada bloque; `bash -n` y `git diff --check`.
+- **Ensayo local de PostgreSQL con Docker, incompleto:** bootstrap repetido, `verify-pre`, `set-passwords` sin terminal, `check-logins` y migraciones de Prisma como `federala_migrate` sin `CREATE` en la base. Detectó un error en `verify-post-prisma.sql` (evaluación de privilegios de secuencia sobre tablas), que se corrigió. Una ejecución posterior terminó con error sin diagnóstico registrado; no consta un ensayo local completo aprobado. Es independiente de la fase A real, que sí fue exitosa.
+- La IA no ejecutó `plan`, `apply`, `gcloud` ni Firebase CLI, salvo `--help`.
+
+#### Pendientes
+
+- **Fase B de PostgreSQL:** `bootstrap` y `verify-post` después de las primeras migraciones productivas.
+- Crear la API, los Jobs definitivos y el Scheduler (pausado) con los primeros digests; con ellos, las alertas de API, Jobs y Scheduler.
+- Probar notificaciones y alertas; activar el uptime check cuando la API exista.
+- Aceptación formal de `db-g1-small`; RPO/RTO, backups fuera de la región y ensayo de restauración (T14, #316, #419).
+- Baja de `jwt-secret`; rotación de credenciales según el README productivo.
+- Revisar la cuenta de servicio predeterminada de Compute Engine y la red `default`.
+
+#### Evidencia / archivos relacionados
+
+- `infra/terraform/bootstrap/`, `infra/terraform/environments/prod/` (`*.tf`, `README.md`, `.terraform.lock.hcl`).
+- `infra/postgres/` (`bootstrap.sql`, `verify-pre-prisma.sql`, `verify-post-prisma.sql`, `job-entrypoint.sh`, `ensayo-local.sh`, `README.md`).
+- `firebase.production.json`.
+
+### AI-077 — Consolidación del CD productivo: despliegue por digest, readiness, same-origin, environment exclusivo e Infra CI (T12, I1.2, I1.4)
+
+**Fecha:** 2026-12-17 (registro)
+**Área:** CI/CD / Seguridad / Supply chain / Cloud
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+Producción necesitaba un CD propio, manual y auditable, que reutilizara los scripts de staging (AI-051) sin modificar su workflow, que se adaptara a las sesiones en el mismo origen incorporadas en `main` (AI-071, AI-072) y que no pudiera promover una API sin acceso a PostgreSQL. La revisión del PR #453 pidió además un environment exclusivo, CI automático de infraestructura y correcciones menores.
+
+#### Prompt / intención
+
+Implementar `production-cd.yml` y sus ajustes por etapas, con las restricciones de los bloques de infraestructura: sin ejecutar workflows, builds, Docker ni acceso a GCP; sin modificar staging ni código funcional; scripts compartidos compatibles con ambos entornos.
+
+#### Propuesta generada por IA
+
+- **Operaciones independientes** `publish`, `migrate`, `deploy` y `hosting`, con guard de origen, concurrencia única y `environment` en cada job con credenciales.
+- **Despliegue por digest:** imágenes publicadas con tag inmutable (`<sha>` o `<sha>-<run_id>`); `deploy` exige que la imagen `api` y la última ejecución exitosa de `migrate` sean del mismo commit; revisión candidata sin tráfico, smoke, promoción, smoke y rollback automático solo del tráfico.
+- **Readiness (#416) sin cambiar el backend:** el smoke envía una cookie `__session` aleatoria de formato válido; `validarSesion` la busca en PostgreSQL y se exige 401 `UNAUTHORIZED`. Un error de la base produce 500 y el smoke falla. No crea registros.
+- **Hosting same-origin en producción:** `firebase.production.json` con el rewrite `/api` hacia `federala-prod-api` antes del fallback SPA; build sin URL de API; `FIREBASE_CONFIG` en el script compartido; checksums verificados antes de obtener credenciales; el mismo smoke contra la API antes de publicar y la verificación a través de Firebase después.
+- **Despliegue parcial:** si falla la actualización del Job de vencimientos tras promover la API, el workflow queda fallido e informa el estado y la recuperación, sin revertir la API ni las migraciones.
+- **Infra CI:** scripts (`bash -n` y tests con binarios falsos), Terraform (`init -backend=false -lockfile=readonly` y `validate`) y actionlint, con Terraform y actionlint fijados por versión y checksum.
+
+#### Validación humana
+
+El responsable decidió las operaciones y su orden, la resolución del merge con `main` combinando ambas ramas, el enfoque de readiness, el retiro de `JWT_SECRET`, el cambio del environment a `produccion-gcp` y su configuración manual (revisores obligatorios, *Prevent self-review*, solo `main`, sin bypass), y el alcance de Infra CI, a partir de la revisión del PR #453.
+
+#### Decisión adoptada
+
+- El environment productivo de GCP es `produccion-gcp`, separado de otras integraciones; la condición de WIF lo exige.
+- El smoke compartido incluye la consulta a PostgreSQL también en staging.
+- Hosting no se publica si la API no existe o no cumple el contrato de sesión; si falla después de publicar, la reversión es manual y está documentada.
+- Ningún control se desactiva para obtener un CI verde.
+
+#### Validaciones realizadas
+
+**Ejecución en producción (realizada por el responsable):**
+
+- **I1.4.1:** condición de WIF actualizada a `produccion-gcp`. `apply` con 0 recursos agregados, 1 modificado y 0 destruidos; el provider quedó `ACTIVE`.
+- No se ejecutó ningún workflow productivo: la API no está desplegada y Hosting no está publicado.
+
+**Validación local (asistida por IA):**
+
+- `bash -n` de los scripts del CD, del test y de los bloques `run:` nuevos; `terraform fmt`/`validate`; `git diff --check`; JSON de `firebase.production.json`.
+- Los comandos de Terraform de Infra CI se reprodujeron en copias locales de `bootstrap` y `prod` (`fmt -check`, `init -backend=false -lockfile=readonly`, `validate`): aprobados.
+- `build-hosting.sh` se probó aislado con un `npm` falso: checksums verificables desde `OUT_DIR`, sin residuos en `frontend/`, rechazo de un bundle con `run.app` y de un `OUT_DIR` con un build previo.
+- La suite `cd-scripts.test.sh` no se ejecutó después de estos cambios (falta `jq` en el entorno local) y actionlint no se ejecutó.
+
+#### Pendientes
+
+- Primera ejecución de Infra CI: suite completa de tests del CD con los casos nuevos y actionlint sobre todos los workflows, incluidos posibles hallazgos preexistentes.
+- Primera ejecución productiva del CD (`publish`, `migrate`, `deploy`, `hosting`), con el smoke de readiness y la verificación de Hosting reales.
+- Configuración del environment `produccion-gcp` en GitHub (revisores, *Prevent self-review*, solo `main`, sin bypass): no consta en este registro.
+- Primer administrador (#403), bloqueante del Go-Live.
+- Flag explícito para deshabilitar la IA; límite de login por origen en Cloud Run.
+- Permisos de Hosting que pueda exigir la primera publicación (`serviceusage.*`), sin otorgarlos de forma preventiva.
+
+#### Evidencia / archivos relacionados
+
+- `.github/workflows/production-cd.yml`, `.github/workflows/infra-ci.yml`.
+- `.github/scripts/cd/` (`lib.sh`, `smoke-backend.sh`, `build-hosting.sh`, `deploy-hosting.sh`, `verify-hosting.sh`, `check-release-match.sh`, `update-expirations.sh`, `report-partial-expirations.sh`) y `.github/scripts/tests/cd-scripts.test.sh`.
+- `firebase.production.json`; `infra/terraform/environments/prod/README.md` (CD, Hosting, rollback, rotación, Infra CI).
+
 ### AI-079 — Quitar botones sin acción y selección huérfana en Inmobiliarias y Personas (#456)
 
 **Fecha:** 2026-12-17

@@ -15,7 +15,7 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
   workload_identity_pool_provider_id = "federala-production"
   display_name                       = "Federala production"
-  description                        = "Solo production-cd.yml en main, por workflow_dispatch y con el environment production."
+  description                        = "Solo production-cd.yml en main, por workflow_dispatch y con el environment produccion-gcp."
 
   # Cada campo usado en la condición debe estar mapeado. Si el token no trae el
   # claim environment (job sin environment), el mapeo falla y el token se rechaza.
