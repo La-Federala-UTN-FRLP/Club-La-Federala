@@ -4,7 +4,7 @@
 import { useMemo, useCallback, useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import { ListTodo, Percent } from "lucide-react";
+import { ListTodo } from "lucide-react";
 import { useAuth } from "../../../app/providers/AuthProvider";
 import { can, PERMISSIONS } from "../../../lib/auth/rbac";
 import { canEditByEstadoOperativo } from "../../../utils/estadoOperativo";
@@ -150,9 +150,6 @@ export default function TablaInmobiliarias({
   onEliminarInmobiliaria,
   onReactivarInmobiliaria,
   onVerInmobiliaria,
-  onAplicarBonificacion,
-  selectedRows = [],
-  onSelectionChange,
   ...tablaProps
 }) {
   const { user } = useAuth();
@@ -352,63 +349,10 @@ export default function TablaInmobiliarias({
 
   // -----------------------------------------
   // Acciones de la barra superior
-  // - "Aplicar bonificación" (siempre visible, pero deshabilitado si no hay selección)
-  // - "+ Agregar Inmobiliaria" igual
+  // - "+ Agregar Inmobiliaria" (solo si tiene permisos)
   // -----------------------------------------
   const topActions = useMemo(() => {
     const actions = [];
-
-    // Aplicar bonificación
-    actions.push(
-      <button
-        key="apply-bonus"
-        type="button"
-        className="tl-btn tl-btn--soft"
-        disabled={!selectedRows || selectedRows.length === 0}
-        onClick={() => {
-          if (!selectedRows || selectedRows.length === 0) return;
-          onAplicarBonificacion?.(selectedRows);
-        }}
-        title="Aplicar bonificación a seleccionados"
-        aria-label="Aplicar bonificación"
-      >
-        {/* Icono sutil para sugerir “bonificación” (porcentaje). */}
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-          <Percent size={14} />
-          <span>Aplicar bonificación</span>
-          {/* Badge contador */}
-          <span
-            className="tl-badge"
-            style={{
-              display: "inline-block",
-              minWidth: 22,
-              height: 22,
-              lineHeight: "22px",
-              padding: "0 6px",
-              fontSize: 12,
-              borderRadius: 999,
-              background: "var(--tl-muted, #e9ecef)",
-            }}
-          >
-            {selectedRows?.length ?? 0}
-          </span>
-        </span>
-      </button>
-    );
-
-    // Botón "Limpiar selección" (siempre visible, pero deshabilitado si no hay selección)
-    actions.push(
-      <button
-        key="clear-selection"
-        type="button"
-        className="tl-btn tl-btn--soft"
-        disabled={!selectedRows || selectedRows.length === 0}
-        onClick={() => onSelectionChange?.([])}
-        title="Quitar selección"
-      >
-        Limpiar selección
-      </button>
-    );
 
     // Botón "Nueva Inmobiliaria" (solo si tiene permisos)
     if (can(user, PERMISSIONS.AGENCY_CREATE)) {
@@ -426,7 +370,7 @@ export default function TablaInmobiliarias({
     }
 
     return <div className="tl-actions-right">{actions}</div>;
-  }, [user, onAgregarInmobiliaria, selectedRows, onSelectionChange, onAplicarBonificacion]);
+  }, [user, onAgregarInmobiliaria]);
 
   // Configuración de la tabla
   const config = useMemo(
@@ -435,9 +379,8 @@ export default function TablaInmobiliarias({
       columns,
       renderRowActions,
       topActions,
-      selectable: can(user, PERMISSIONS.AGENCY_VIEW), // Solo si puede ver
     }),
-    [columns, renderRowActions, topActions, user]
+    [columns, renderRowActions, topActions]
   );
 
   // Función para obtener el ancho de las columnas
@@ -458,9 +401,7 @@ export default function TablaInmobiliarias({
         widthFor={widthFor}
         renderRowActions={config.renderRowActions}
         toolbarRight={config.topActions}
-        selected={selectedRows}
-        onSelectedChange={onSelectionChange}
-        selectable={config.selectable}
+        selectable={false}
         rowKey="id"
         defaultVisibleIds={defaultVisibleIds}
         maxVisible={6}

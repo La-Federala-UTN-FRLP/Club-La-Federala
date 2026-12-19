@@ -106,12 +106,6 @@ export default function Inmobiliarias() {
     }
   }, [allInmobiliarias, params, searchText]);
 
-  // Estado de selección - TablaBase espera array de IDs (strings)
-  const [selectedRows, setSelectedRows] = useState([]);
-  const handleSelectionChange = useCallback((selection) => {
-    setSelectedRows(selection);
-  }, []);
-
   // Modales/cards
   const [inmobiliariaSel, setInmobiliariaSel] = useState(null);
   const [openVer, setOpenVer] = useState(false);
@@ -286,8 +280,6 @@ export default function Inmobiliarias() {
         onEliminarInmobiliaria={canDelete ? handleEliminarInmobiliaria : undefined}
         onReactivarInmobiliaria={canReactivate ? handleReactivarInmobiliaria : undefined}
         onVerInmobiliaria={canView ? handleVerInmobiliaria : undefined}
-        selectedRows={selectedRows}
-        onSelectionChange={handleSelectionChange}
       />
 
       {/* Modales */}

@@ -35,6 +35,7 @@ export default function TablaBase({
   disabledSelectionTooltip = '',        // Tooltip para checkboxes deshabilitados
   selectable = true,                    // false: sin columna de selección (módulos sin acciones masivas)
   emptyMessage = 'No hay datos para mostrar.', // Contenido cuando no hay filas
+  selectable = true,                    // Muestra la columna de checkboxes de selección
 }) {
   const rowsNorm = useMemo(() => toArray(rows), [rows]);
 
@@ -67,7 +68,8 @@ export default function TablaBase({
   const gridTemplate = useMemo(() => {
     const cols = visibleCols.map((c) => widthFor(c.id)).join(' ');
     const checkbox = selectable ? '42px ' : '';
-    return `${checkbox}${cols} 1fr 220px`; // checkbox + visibles + spacer + acciones
+    const checkboxCol = selectable ? '42px ' : '';
+    return `${checkboxCol}${cols} 1fr 220px`; // checkbox (si aplica) + visibles + spacer + acciones
   }, [visibleCols, widthFor, selectable]);
 
   const PAGE_SIZES = [10, 25, 50, 'Todos'];
@@ -182,9 +184,9 @@ export default function TablaBase({
           <div className="tl-tr" style={{ gridTemplateColumns: gridTemplate }}>
             {selectable && (
               <div className="tl-th tl-th--checkbox">
-                <input
-                  type="checkbox"
-                  checked={allOnPageSelected}
+                <input 
+                  type="checkbox" 
+                  checked={allOnPageSelected} 
                   onChange={toggleAllOnPage}
                   disabled={isSelectionDisabled}
                   title={isSelectionDisabled ? disabledSelectionTooltip : ''}
