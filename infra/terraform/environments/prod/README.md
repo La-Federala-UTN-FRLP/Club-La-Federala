@@ -149,7 +149,7 @@ Los consumidores fijan **versiones explícitas** (`database-url-app:1`, nunca `l
 
 | Consumidor | Dónde se fija la versión | Cómo se mueve |
 |---|---|---|
-| API `federala-prod-api` | `run.tf` (`version = "1"`) | Terraform. El `apply` crea una revisión nueva con la imagen vigente (la imagen está en `ignore_changes`). **Esa revisión no recibe tráfico**: el CD fija el tráfico por revisión. Verificarla y pasarle el tráfico con `gcloud run services update-traffic federala-prod-api --region=southamerica-east1 --to-revisions=<revisión nueva>=100` |
+| API `federala-prod-api` | `run.tf` (`version = "1"`) | Terraform. El `apply` crea una revisión nueva con la imagen vigente (la imagen está en `ignore_changes`). **Esa revisión no recibe tráfico**: el CD fija el tráfico por revisión. Verificar esa revisión, incluida su conexión a PostgreSQL, **antes** de promover el tráfico con `gcloud run services update-traffic federala-prod-api --region=southamerica-east1 --to-revisions=<revisión nueva>=100` |
 | Jobs `federala-prod-expirations` y `federala-prod-migrate` | `run.tf` | Terraform. Toma efecto en la próxima ejecución |
 | Job temporal de `infra/postgres` | `--update-secrets=…:<N>` | En el comando de cada ejecución |
 
@@ -159,11 +159,12 @@ Los consumidores fijan **versiones explícitas** (`database-url-app:1`, nunca `l
 
 1. **Preparar:** sin migraciones en curso y con el Scheduler pausado. Generar la contraseña nueva como en [infra/postgres/README.md](../../../postgres/README.md#1-generar-credenciales) y cargar la URL completa como versión nueva (`add_version`). Nadie la usa todavía.
 2. **Cambiar la contraseña** del rol con el modo `set-passwords` del Job temporal, apuntando a la versión nueva (`--update-secrets=…:<N+1>`) y con el acceso temporal a los secretos del procedimiento original. Desde ese momento, las conexiones nuevas con la versión anterior fallan.
-3. **Mover los consumidores** de inmediato: cambiar la versión en `run.tf`, `plan` (solo cambios de versión de secreto), `apply` y pasar el tráfico a la revisión nueva de la API.
-4. **Verificar:** `check-logins` del Job temporal con la versión nueva, el smoke del CD contra la API (incluye la consulta a PostgreSQL) y, para `federala_migrate`, la próxima ejecución de `migrate`. Retirar el acceso temporal del Job.
-5. **Retirar la versión anterior:** deshabilitarla cuando ninguna revisión con tráfico ni Job la referencie; destruirla después del período de observación. Las revisiones viejas de la API que la referencian dejan de poder arrancar: el rollback a esas revisiones ya no es posible.
+3. **Mover los consumidores** de inmediato: cambiar la versión en `run.tf`, `plan` (solo cambios de versión de secreto) y `apply`. El `apply` crea una revisión nueva de la API **sin tráfico**.
+4. **Verificar la revisión nueva antes de promover el tráfico:** smoke contra esa revisión (`/health`, contrato de sesión y consulta a PostgreSQL). Solo si esa verificación pasa, pasar el tráfico al 100 % con `gcloud run services update-traffic`.
+5. **Verificar el servicio ya promovido:** `check-logins` del Job temporal con la versión nueva, el smoke del CD contra la API (incluye la consulta a PostgreSQL) y, para `federala_migrate`, la próxima ejecución de `migrate`. Retirar el acceso temporal del Job.
+6. **Retirar la versión anterior:** deshabilitarla cuando ninguna revisión con tráfico ni Job la referencie; destruirla después del período de observación. Las revisiones viejas de la API que la referencian dejan de poder arrancar: el rollback a esas revisiones ya no es posible.
 
-Si el paso 3 falla, la recuperación es terminar de mover los consumidores a la versión nueva, no volver a la anterior: la contraseña vieja ya no es válida.
+Si el paso 3 o el 4 fallan, la recuperación es terminar de mover los consumidores a la versión nueva y verificar la revisión nueva antes de darle tráfico, no volver a la anterior: la contraseña vieja ya no es válida.
 
 **Baja futura de `jwt-secret`.** Sin consumidores desde I1.2. Cuando no se considere volver a la autenticación anterior: deshabilitar la versión 1, observar, destruirla, y quitar el contenedor de `locals.tf` (requiere desactivar antes `deletion_protection` en un `apply` separado). No está hecho.
 
@@ -206,6 +207,8 @@ Todos los campos de la condición están mapeados como atributos, como exige la 
 | Deployment branches and tags | *Selected branches and tags*, solo `main` |
 | Allow administrators to bypass configured protection rules | Desactivado |
 | Secrets y variables del environment | Ninguno: la autenticación es solo por WIF |
+
+**Prevent self-review.** En la revisión del PR #455, SantiTalavera confirmó que el equipo activó *Prevent self-review* en GitHub. Este README registra esa confirmación del equipo; no afirma una verificación independiente de la configuración efectiva del environment.
 
 Cambiar el nombre del environment exige cambiar a la vez `local.github.environment`, aplicar (actualiza la condición del provider en el mismo recurso) y actualizar `production-cd.yml`. Hasta aplicar, los tokens con el environment nuevo se rechazan; después, los del anterior.
 
@@ -256,13 +259,14 @@ Sin `frontend_origin` la API no se crea: en `production` el proceso exige `FRONT
 
 ### CD de producción (`production-cd.yml`)
 
-Tres operaciones manuales (`workflow_dispatch` desde `main`). Cada job que se autentica con GCP declara `environment: produccion-gcp` y usa WIF con `federala-prod-deployer`. Hay una sola ejecución productiva a la vez. El workflow nunca crea servicios ni Jobs: si no existen, falla.
+Cuatro operaciones manuales (`workflow_dispatch` desde `main`): `publish`, `migrate`, `deploy` y `hosting`. Cada job que se autentica con GCP declara `environment: produccion-gcp` y usa WIF con `federala-prod-deployer`. Hay una sola ejecución productiva a la vez. El workflow nunca crea servicios ni Jobs: si no existen, falla.
 
 | Operación | Entrada | Qué hace |
 |---|---|---|
 | `publish` | — | Corre backend-ci, docker-ci y Trivy sobre el SHA de `main`, y publica `api` y `migrate` con tag = SHA completo (`<sha>-<run_id>` si el tag ya existe, porque los tags son inmutables). El resumen de la ejecución informa los digests |
 | `migrate` | `image` = `…/federala-backend/migrate@sha256:…` | Actualiza solo la imagen de `federala-prod-migrate`, lo ejecuta y falla si la ejecución no termina bien |
 | `deploy` | `image` = `…/federala-backend/api@sha256:…` y `migrations_verified` marcado | Comprueba la correspondencia con las migraciones. Despliega una revisión sin tráfico, ejecuta el smoke, la promueve al 100 %, vuelve a ejecutar el smoke y actualiza la imagen de `federala-prod-expirations`. El resumen informa la revisión anterior, para el rollback |
+| `hosting` | — | Compila el frontend sin credenciales y lo publica en Firebase Hosting. Ver [Operación `hosting`](#operación-hosting-de-production-cdyml) |
 
 **Smoke (`smoke-backend.sh`, compartido con staging).** Sin credenciales de la aplicación:
 
@@ -280,7 +284,7 @@ El workflow rechaza un digest de otro repositorio o del tipo de imagen equivocad
 - que la última ejecución del Job haya usado esa imagen;
 - que esa ejecución haya terminado bien.
 
-Si no se cumplen, falla antes de tocar el servicio (`.github/scripts/cd/check-release-match.sh`). Las tres operaciones siguen siendo independientes: se puede volver a ejecutar `migrate` o `deploy` por separado.
+Si no se cumplen, falla antes de tocar el servicio (`.github/scripts/cd/check-release-match.sh`). Las operaciones siguen siendo independientes: se puede volver a ejecutar `migrate`, `deploy` o `hosting` por separado.
 
 **Despliegue parcial y recuperación.** Las migraciones nunca se revierten automáticamente.
 
@@ -288,26 +292,30 @@ Si no se cumplen, falla antes de tocar el servicio (`.github/scripts/cd/check-re
 |---|---|---|
 | Antes de promover (correspondencia, candidata o smoke de la candidata) | El tráfico sigue al 100 % en la revisión anterior. La candidata queda sin tráfico | Revisar el error y volver a ejecutar `deploy` |
 | Smoke después de promover | El workflow devuelve automáticamente el tráfico a la revisión anterior. El Job de vencimientos no se tocó | Revisar los logs de la revisión nueva antes de reintentar |
-| Actualización del Job de vencimientos | **Despliegue parcial:** la API nueva sirve el 100 % y pasó el smoke; el Job puede conservar la imagen anterior. El workflow queda fallido y el resumen informa el tráfico actual, la revisión esperada, el digest esperado y la imagen actual del Job | Ver [Job de vencimientos sin actualizar](#job-de-vencimientos-sin-actualizar) |
+| Job de vencimientos, después de promover y verificar la API | **Despliegue parcial:** la API nueva sirve el 100 %. El Job puede no haberse actualizado, o haberse actualizado y fallar la verificación posterior. El workflow queda fallido. El resumen distingue ambos casos y, si puede leerlos, informa el tráfico de la API, la imagen esperada, la imagen efectiva y el resultado de las comprobaciones de configuración | Ver [Fallo del Job de vencimientos tras promover la API](#fallo-del-job-de-vencimientos-tras-promover-la-api) |
 | Rollback manual de la API | — | `gcloud run services update-traffic federala-prod-api --region=southamerica-east1 --to-revisions=<revisión anterior del resumen>=100` |
 
 Volver a una API anterior sobre un esquema ya migrado solo es seguro si las migraciones fueron compatibles hacia atrás.
 
-#### Job de vencimientos sin actualizar
+#### Fallo del Job de vencimientos tras promover la API
 
-No hay reversión automática: la API queda promovida y las migraciones aplicadas. Revertir la API solo por este fallo dejaría una versión anterior sobre el esquema nuevo.
+No hay reversión automática: la API queda promovida y las migraciones aplicadas. Revertir la API solo por este fallo dejaría una versión anterior sobre el esquema nuevo. El resumen lo arma `report-partial-expirations.sh` (solo lectura): no ejecuta el Job ni modifica el Scheduler.
 
-1. **Verificar** con el resumen de la ejecución (sección "Despliegue parcial"):
+1. **Leer el resumen** de la ejecución (sección "Despliegue parcial"). Distingue:
+   - **fallo de actualización:** `gcloud run jobs update` no llegó a aplicarse; el Job suele conservar la imagen anterior;
+   - **fallo de verificación posterior:** el update se ejecutó; la imagen puede haber cambiado y el comando, la identidad o los límites pueden no coincidir;
+   - **estado indeterminado:** no se pudo leer el Job; no se puede afirmar cuál de los dos casos ocurrió.
+2. **Verificar** tráfico, imagen y configuración, aunque el resumen ya los haya informado:
    ```bash
    gcloud run services describe federala-prod-api --region=southamerica-east1 --format='value(status.traffic)'
-   gcloud run jobs describe federala-prod-expirations --region=southamerica-east1 \
-     --format='value(spec.template.spec.template.spec.containers[0].image)'   # debe ser el digest api desplegado
+   gcloud run jobs describe federala-prod-expirations --region=southamerica-east1
    ```
-2. **Revisar el error** de `update-expirations.sh`: si `gcloud run jobs update` falló, el Job sigue con la imagen anterior; si falló la verificación posterior, la imagen puede haber cambiado pero el comando, la identidad o los límites no coinciden con los esperados.
-3. **Recuperar**, una de dos:
-   - volver a ejecutar `deploy` con el mismo digest: crea otra revisión de la API (mismo código), repite el smoke y actualiza el Job;
-   - desde Cloud Shell, solo el Job: `gcloud run jobs update federala-prod-expirations --region=southamerica-east1 --image=<digest api>`, y comprobar con `describe` que el comando siga siendo `node dist/jobs/runExpirations.js` y la identidad `federala-prod-expirations`.
-4. **No ejecutar el Job** como prueba. Con el Scheduler pausado no corre solo; si estuviera activo, pausarlo hasta recuperar, porque la imagen anterior podría no ser compatible con el esquema migrado.
+   La imagen debe ser el digest `api` desplegado; el comando, `node dist/jobs/runExpirations.js`; la identidad, `federala-prod-expirations`.
+3. **Recuperar** según el escenario:
+   - **Actualización fallida** y el Job sigue con la imagen anterior: volver a ejecutar `deploy` con el mismo digest, o desde Cloud Shell `gcloud run jobs update federala-prod-expirations --region=southamerica-east1 --image=<digest api>` y verificar comando e identidad.
+   - **Verificación fallida** con la imagen ya correcta: no repetir a ciegas el update de imagen. Restaurar comando, identidad o límites si cambiaron, y volver a verificar con `describe`.
+   - **Estado indeterminado:** describir el servicio y el Job antes de cualquier cambio. Recién entonces decidir si hace falta actualizar la imagen o corregir la configuración.
+4. **No ejecutar el Job** como prueba. El CD no modifica el Scheduler. Con el Scheduler pausado el Job no corre solo; si estuviera activo, pausarlo hasta recuperar, porque una imagen o configuración incorrecta podría no ser compatible con el esquema migrado.
 
 **Instancias.** La API tiene `max_instance_count = 2` en la plantilla (por revisión) y además a nivel de servicio, como tope combinado de las revisiones con tráfico. En un deploy, el peor caso es 2 instancias de tráfico más 2 de la candidata, que da 20 conexiones de Prisma, más 5 del Job de vencimientos: queda dentro del límite de 30 de `federala_app`.
 
@@ -523,6 +531,10 @@ Corre en cada PR hacia `main` que toque `infra/**`, `.github/scripts/**`, `.gith
 **Lock files.** `.terraform.lock.hcl` de `bootstrap` y de `environments/prod` fijan `hashicorp/google` 8.12.0 con checksums para **Windows AMD64** (uso local) y **Linux AMD64** (runners de CI). Con `-lockfile=readonly`, el CI falla si el paquete de su plataforma no está en el lock file. Al actualizar el provider o agregar una plataforma, regenerarlos con `terraform providers lock -platform=windows_amd64 -platform=linux_amd64` en cada raíz; no editar los hashes a mano.
 
 Terraform 1.17.3 y actionlint 1.7.12 se descargan con versión y checksum SHA-256 fijados en el workflow. Para actualizarlos, cambiar versión y checksum juntos, tomados de la fuente oficial (`terraform_<v>_SHA256SUMS`, `actionlint_<v>_checksums.txt`).
+
+**Evidencia de Infra CI aprobado.** En el PR #455, SantiTalavera confirmó que Infra CI quedó en verde sobre `4d37c4e` ([run 50538068090](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/50538068090)): los jobs `scripts`, `terraform` (bootstrap y prod) y `workflows` terminaron en `success`. Esa ejecución cubre las **validaciones automáticas** del workflow (sintaxis Bash, tests de scripts con binarios falsos, `terraform fmt`/`validate` sin backend remoto, actionlint y la estructura de Firebase Hosting).
+
+Quedan **pendientes las validaciones productivas**, que Infra CI no ejecuta: autenticación efectiva de GitHub Actions mediante WIF, primera ejecución de `publish` / `migrate` / `deploy` / `hosting`, smoke real contra la API productiva y recuperación operativa de un despliegue parcial. Un commit posterior de este PR debe volver a dejar Infra CI en verde; el run citado corresponde al commit revisado, no sustituye esa nueva ejecución.
 
 ## Dependencias entre recursos
 
