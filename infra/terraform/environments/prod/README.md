@@ -101,6 +101,7 @@ Argentina usa UTC-3 todo el año. Las horas de los backups y del mantenimiento s
 - **El disco no se reduce.** Cloud SQL no achica el disco, ni de forma automática ni manual. Con crecimiento automático, el tamaño real puede superar los 20 GB; por eso `disk_size` está en `ignore_changes`. El límite de 40 GB acota el gasto.
 - **Logs de transacciones:** se guardan en la ubicación de la instancia. Hay que observar el uso de disco durante las primeras semanas.
 - **Backups en `southamerica-east1`.** Es una ubicación admitida para backups personalizados. Por defecto irían a la multirregión más cercana.
+- **Riesgo de una sola región.** Instancia, backups automáticos, logs de PITR y secretos están todos en `southamerica-east1`. Ante una pérdida de la región no hay copia en otra ubicación desde la cual restaurar. Es un riesgo aceptado provisoriamente: la evaluación (backups en otra región o multirregión, exportaciones, costo, RPO/RTO acordados con el Club) corresponde a T14 y a #316 / #419, junto con el ensayo de restauración.
 - **Usuarios de PostgreSQL:** no se crean con `google_sql_user`. Los usuarios creados por la API reciben `cloudsqlsuperuser` automáticamente, lo que contradice el mínimo privilegio. El usuario `postgres` queda sin contraseña hasta el bootstrap.
 
 ## Inicialización de PostgreSQL desde la VPC
@@ -142,6 +143,31 @@ La inicialización de roles terminó correctamente: `federala_app` y `federala_m
 - **`DIRECT_URL`:** el Job de migraciones toma `DATABASE_URL` y `DIRECT_URL` de `database-url-migrate:1`. Cloud Run admite el mismo secreto en las dos variables. No hay un cuarto secreto.
 - El deployer **no** tiene acceso a los secretos: Cloud Run los resuelve con la identidad de cada servicio o Job.
 
+### Rotación de secretos
+
+Los consumidores fijan **versiones explícitas** (`database-url-app:1`, nunca `latest`). Rotar es agregar una versión nueva, mover cada consumidor a ella de forma deliberada, verificar y recién después retirar la anterior. Ningún consumidor cambia de valor sin un despliegue que se pueda observar y revertir.
+
+| Consumidor | Dónde se fija la versión | Cómo se mueve |
+|---|---|---|
+| API `federala-prod-api` | `run.tf` (`version = "1"`) | Terraform. El `apply` crea una revisión nueva con la imagen vigente (la imagen está en `ignore_changes`). **Esa revisión no recibe tráfico**: el CD fija el tráfico por revisión. Verificar esa revisión, incluida su conexión a PostgreSQL, **antes** de promover el tráfico con `gcloud run services update-traffic federala-prod-api --region=southamerica-east1 --to-revisions=<revisión nueva>=100` |
+| Jobs `federala-prod-expirations` y `federala-prod-migrate` | `run.tf` | Terraform. Toma efecto en la próxima ejecución |
+| Job temporal de `infra/postgres` | `--update-secrets=…:<N>` | En el comando de cada ejecución |
+
+**Otros secretos** (claves sin estado compartido): cargar la versión nueva, mover los consumidores, verificar, **deshabilitar** la versión anterior (`gcloud secrets versions disable`, reversible) y destruirla solo después de un período de observación. Hoy no hay otro secreto en uso: `jwt-secret` no tiene consumidores.
+
+**Credenciales de PostgreSQL** (`database-url-app`, `database-url-migrate`). La URL contiene la contraseña de un rol y PostgreSQL admite **una sola contraseña por rol**. Cambiarla invalida la anterior de inmediato para las conexiones nuevas: las abiertas siguen funcionando, pero una instancia que escala, un reinicio del pool o la próxima ejecución de un Job con la versión vieja fallan al autenticar. No hay transición con dos contraseñas válidas a la vez, así que el cambio se hace en una ventana controlada y corta:
+
+1. **Preparar:** sin migraciones en curso y con el Scheduler pausado. Generar la contraseña nueva como en [infra/postgres/README.md](../../../postgres/README.md#1-generar-credenciales) y cargar la URL completa como versión nueva (`add_version`). Nadie la usa todavía.
+2. **Cambiar la contraseña** del rol con el modo `set-passwords` del Job temporal, apuntando a la versión nueva (`--update-secrets=…:<N+1>`) y con el acceso temporal a los secretos del procedimiento original. Desde ese momento, las conexiones nuevas con la versión anterior fallan.
+3. **Mover los consumidores** de inmediato: cambiar la versión en `run.tf`, `plan` (solo cambios de versión de secreto) y `apply`. El `apply` crea una revisión nueva de la API **sin tráfico**.
+4. **Verificar la revisión nueva antes de promover el tráfico:** smoke contra esa revisión (`/health`, contrato de sesión y consulta a PostgreSQL). Solo si esa verificación pasa, pasar el tráfico al 100 % con `gcloud run services update-traffic`.
+5. **Verificar el servicio ya promovido:** `check-logins` del Job temporal con la versión nueva, el smoke del CD contra la API (incluye la consulta a PostgreSQL) y, para `federala_migrate`, la próxima ejecución de `migrate`. Retirar el acceso temporal del Job.
+6. **Retirar la versión anterior:** deshabilitarla cuando ninguna revisión con tráfico ni Job la referencie; destruirla después del período de observación. Las revisiones viejas de la API que la referencian dejan de poder arrancar: el rollback a esas revisiones ya no es posible.
+
+Si el paso 3 o el 4 fallan, la recuperación es terminar de mover los consumidores a la versión nueva y verificar la revisión nueva antes de darle tráfico, no volver a la anterior: la contraseña vieja ya no es válida.
+
+**Baja futura de `jwt-secret`.** Sin consumidores desde I1.2. Cuando no se considere volver a la autenticación anterior: deshabilitar la versión 1, observar, destruirla, y quitar el contenedor de `locals.tf` (requiere desactivar antes `deletion_protection` en un `apply` separado). No está hecho.
+
 ## Artifact Registry
 
 - Repositorio `federala-backend`, `DOCKER`, `STANDARD_REPOSITORY`, en `southamerica-east1`. Alojará `api` y `migrate`: `southamerica-east1-docker.pkg.dev/cclf-produccion/federala-backend/{api,migrate}`.
@@ -163,15 +189,28 @@ La condición del provider exige, con IDs numéricos que no cambian si se renomb
 - `ref == 'refs/heads/main'`;
 - `workflow_ref == 'La-Federala-UTN-FRLP/Club-La-Federala/.github/workflows/production-cd.yml@refs/heads/main'`;
 - `event_name == 'workflow_dispatch'`;
-- `environment == 'production'`.
+- `environment == 'produccion-gcp'`.
 
 Todos los campos de la condición están mapeados como atributos, como exige la documentación. Si un job no declara un environment, el token no trae ese claim, el mapeo falla y el intercambio se rechaza.
 
-**Compatibilidad con T12.** `production-cd.yml` y el environment `production` de GitHub todavía no existen. Cuando se creen:
+**Environment `produccion-gcp` (I1.4.1, PR #453).** Es exclusivo del despliegue en GCP: no se comparte con el environment de otras integraciones del repositorio (por ejemplo, Vercel), que tienen sus propias reglas y no deben poder satisfacer la condición de WIF ni quedar bloqueadas por ella.
 
 - el workflow debe llamarse exactamente `production-cd.yml` y ejecutarse desde `main` por `workflow_dispatch`;
-- **cada job que se autentique en Google Cloud** debe declarar `environment: production`, también el preflight;
-- el environment debe restringirse a `main`, con revisores obligatorios y *Prevent self-review*.
+- **cada job que se autentica en Google Cloud** declara `environment: produccion-gcp`: `publish`, `migrate`, `deploy` y `hosting`. Los jobs sin credenciales (`guard`, CI, `build-hosting`) no lo declaran.
+
+**Configuración manual en GitHub** (Settings → Environments → New environment `produccion-gcp`). No la administra Terraform:
+
+| Regla | Valor |
+|---|---|
+| Required reviewers | Al menos un revisor del equipo de infraestructura |
+| Prevent self-review | Activado: quien dispara el workflow no puede aprobarlo |
+| Deployment branches and tags | *Selected branches and tags*, solo `main` |
+| Allow administrators to bypass configured protection rules | Desactivado |
+| Secrets y variables del environment | Ninguno: la autenticación es solo por WIF |
+
+**Prevent self-review.** En la revisión del PR #455, SantiTalavera confirmó que el equipo activó *Prevent self-review* en GitHub. Este README registra esa confirmación del equipo; no afirma una verificación independiente de la configuración efectiva del environment.
+
+Cambiar el nombre del environment exige cambiar a la vez `local.github.environment`, aplicar (actualiza la condición del provider en el mismo recurso) y actualizar `production-cd.yml`. Hasta aplicar, los tokens con el environment nuevo se rechazan; después, los del anterior.
 
 Diferencia con staging: allí solo `publish` declara el environment. En producción la condición lo exige en todos los jobs con acceso a GCP.
 
@@ -220,13 +259,14 @@ Sin `frontend_origin` la API no se crea: en `production` el proceso exige `FRONT
 
 ### CD de producción (`production-cd.yml`)
 
-Tres operaciones manuales (`workflow_dispatch` desde `main`). Cada job que se autentica con GCP declara `environment: production` y usa WIF con `federala-prod-deployer`. Hay una sola ejecución productiva a la vez. El workflow nunca crea servicios ni Jobs: si no existen, falla.
+Cuatro operaciones manuales (`workflow_dispatch` desde `main`): `publish`, `migrate`, `deploy` y `hosting`. Cada job que se autentica con GCP declara `environment: produccion-gcp` y usa WIF con `federala-prod-deployer`. Hay una sola ejecución productiva a la vez. El workflow nunca crea servicios ni Jobs: si no existen, falla.
 
 | Operación | Entrada | Qué hace |
 |---|---|---|
 | `publish` | — | Corre backend-ci, docker-ci y Trivy sobre el SHA de `main`, y publica `api` y `migrate` con tag = SHA completo (`<sha>-<run_id>` si el tag ya existe, porque los tags son inmutables). El resumen de la ejecución informa los digests |
 | `migrate` | `image` = `…/federala-backend/migrate@sha256:…` | Actualiza solo la imagen de `federala-prod-migrate`, lo ejecuta y falla si la ejecución no termina bien |
 | `deploy` | `image` = `…/federala-backend/api@sha256:…` y `migrations_verified` marcado | Comprueba la correspondencia con las migraciones. Despliega una revisión sin tráfico, ejecuta el smoke, la promueve al 100 %, vuelve a ejecutar el smoke y actualiza la imagen de `federala-prod-expirations`. El resumen informa la revisión anterior, para el rollback |
+| `hosting` | — | Compila el frontend sin credenciales y lo publica en Firebase Hosting. Ver [Operación `hosting`](#operación-hosting-de-production-cdyml) |
 
 **Smoke (`smoke-backend.sh`, compartido con staging).** Sin credenciales de la aplicación:
 
@@ -244,7 +284,7 @@ El workflow rechaza un digest de otro repositorio o del tipo de imagen equivocad
 - que la última ejecución del Job haya usado esa imagen;
 - que esa ejecución haya terminado bien.
 
-Si no se cumplen, falla antes de tocar el servicio (`.github/scripts/cd/check-release-match.sh`). Las tres operaciones siguen siendo independientes: se puede volver a ejecutar `migrate` o `deploy` por separado.
+Si no se cumplen, falla antes de tocar el servicio (`.github/scripts/cd/check-release-match.sh`). Las operaciones siguen siendo independientes: se puede volver a ejecutar `migrate`, `deploy` o `hosting` por separado.
 
 **Despliegue parcial y recuperación.** Las migraciones nunca se revierten automáticamente.
 
@@ -252,16 +292,36 @@ Si no se cumplen, falla antes de tocar el servicio (`.github/scripts/cd/check-re
 |---|---|---|
 | Antes de promover (correspondencia, candidata o smoke de la candidata) | El tráfico sigue al 100 % en la revisión anterior. La candidata queda sin tráfico | Revisar el error y volver a ejecutar `deploy` |
 | Smoke después de promover | El workflow devuelve automáticamente el tráfico a la revisión anterior. El Job de vencimientos no se tocó | Revisar los logs de la revisión nueva antes de reintentar |
-| Actualización del Job de vencimientos | La API nueva sirve el 100 %. El Job conserva la imagen anterior | Volver a ejecutar `deploy` con el mismo digest, o desde Cloud Shell: `gcloud run jobs update federala-prod-expirations --region=southamerica-east1 --image=<digest api>` |
+| Job de vencimientos, después de promover y verificar la API | **Despliegue parcial:** la API nueva sirve el 100 %. El Job puede no haberse actualizado, o haberse actualizado y fallar la verificación posterior. El workflow queda fallido. El resumen distingue ambos casos y, si puede leerlos, informa el tráfico de la API, la imagen esperada, la imagen efectiva y el resultado de las comprobaciones de configuración | Ver [Fallo del Job de vencimientos tras promover la API](#fallo-del-job-de-vencimientos-tras-promover-la-api) |
 | Rollback manual de la API | — | `gcloud run services update-traffic federala-prod-api --region=southamerica-east1 --to-revisions=<revisión anterior del resumen>=100` |
 
 Volver a una API anterior sobre un esquema ya migrado solo es seguro si las migraciones fueron compatibles hacia atrás.
+
+#### Fallo del Job de vencimientos tras promover la API
+
+No hay reversión automática: la API queda promovida y las migraciones aplicadas. Revertir la API solo por este fallo dejaría una versión anterior sobre el esquema nuevo. El resumen lo arma `report-partial-expirations.sh` (solo lectura): no ejecuta el Job ni modifica el Scheduler.
+
+1. **Leer el resumen** de la ejecución (sección "Despliegue parcial"). Distingue:
+   - **fallo de actualización:** `gcloud run jobs update` no llegó a aplicarse; el Job suele conservar la imagen anterior;
+   - **fallo de verificación posterior:** el update se ejecutó; la imagen puede haber cambiado y el comando, la identidad o los límites pueden no coincidir;
+   - **estado indeterminado:** no se pudo leer el Job; no se puede afirmar cuál de los dos casos ocurrió.
+2. **Verificar** tráfico, imagen y configuración, aunque el resumen ya los haya informado:
+   ```bash
+   gcloud run services describe federala-prod-api --region=southamerica-east1 --format='value(status.traffic)'
+   gcloud run jobs describe federala-prod-expirations --region=southamerica-east1
+   ```
+   La imagen debe ser el digest `api` desplegado; el comando, `node dist/jobs/runExpirations.js`; la identidad, `federala-prod-expirations`.
+3. **Recuperar** según el escenario:
+   - **Actualización fallida** y el Job sigue con la imagen anterior: volver a ejecutar `deploy` con el mismo digest, o desde Cloud Shell `gcloud run jobs update federala-prod-expirations --region=southamerica-east1 --image=<digest api>` y verificar comando e identidad.
+   - **Verificación fallida** con la imagen ya correcta: no repetir a ciegas el update de imagen. Restaurar comando, identidad o límites si cambiaron, y volver a verificar con `describe`.
+   - **Estado indeterminado:** describir el servicio y el Job antes de cualquier cambio. Recién entonces decidir si hace falta actualizar la imagen o corregir la configuración.
+4. **No ejecutar el Job** como prueba. El CD no modifica el Scheduler. Con el Scheduler pausado el Job no corre solo; si estuviera activo, pausarlo hasta recuperar, porque una imagen o configuración incorrecta podría no ser compatible con el esquema migrado.
 
 **Instancias.** La API tiene `max_instance_count = 2` en la plantilla (por revisión) y además a nivel de servicio, como tope combinado de las revisiones con tráfico. En un deploy, el peor caso es 2 instancias de tráfico más 2 de la candidata, que da 20 conexiones de Prisma, más 5 del Job de vencimientos: queda dentro del límite de 30 de `federala_app`.
 
 **IA.** El backend no tiene un flag para deshabilitar el resumen generativo. La configuración (`VERTEX_PROJECT`, `VERTEX_LOCATION`, `AI_SUMMARY_MODEL`) se valida solo cuando se pide un resumen. Como este stack no define `VERTEX_PROJECT` ni habilita Vertex AI, `POST /api/reportes/resumen` responde `502 AI_UNAVAILABLE` y registra un error de configuración. Los reportes tradicionales no dependen de esa configuración.
 
-**Antes de la primera ejecución:** crear en GitHub el environment `production`, restringido a `main`, con revisores obligatorios y *Prevent self-review*. La condición de WIF rechaza cualquier token sin ese environment.
+**Antes de la primera ejecución:** crear en GitHub el environment `produccion-gcp` con la [configuración manual](#workload-identity-federation) y aplicar Terraform con la condición actualizada. La condición de WIF rechaza cualquier token sin ese environment.
 
 ## Firebase Hosting (T10)
 
@@ -311,7 +371,7 @@ No recibe inputs además de `operation`.
 |---|---|---|
 | `frontend-ci` | Ninguna | El mismo workflow que corre en los PR |
 | `build-hosting` | Ninguna | `.github/scripts/cd/build-hosting.sh`: `npm ci` y `npm run build:hosting` con los mocks en `false`. Rechaza un bundle que contenga `run.app` o `localhost:3000` y genera `SHA256SUMS`. Es el mismo procedimiento que el `build-web` de staging. Artefacto con retención de 1 día |
-| `hosting` | `environment: production`, WIF | 1. Verifica `SHA256SUMS` del artefacto. 2. Comprueba que `federala-prod-api` exista y obtiene su URL: sin ella el rewrite no tendría destino y no se publica nada. 3. Lee la versión publicada (para el rollback). 4. **Antes de publicar**, `smoke-backend.sh` contra la URL `run.app` de la API, con `Origin` = `https://cclf-produccion.web.app`: `/health`, contrato de sesión y PostgreSQL. Si falla, no se publica. 5. `deploy-hosting.sh` con `FIREBASE_CONFIG=firebase.production.json`: vuelve a verificar los checksums y el rewrite, ejecuta `firebase deploy --only hosting --project cclf-produccion --config firebase.production.json`, comprueba que haya una versión nueva y ejecuta `verify-hosting.sh` |
+| `hosting` | `environment: produccion-gcp`, WIF | 1. Verifica `SHA256SUMS` del artefacto. 2. Comprueba que `federala-prod-api` exista y obtiene su URL: sin ella el rewrite no tendría destino y no se publica nada. 3. Lee la versión publicada (para el rollback). 4. **Antes de publicar**, `smoke-backend.sh` contra la URL `run.app` de la API, con `Origin` = `https://cclf-produccion.web.app`: `/health`, contrato de sesión y PostgreSQL. Si falla, no se publica. 5. `deploy-hosting.sh` con `FIREBASE_CONFIG=firebase.production.json`: vuelve a verificar los checksums y el rewrite, ejecuta `firebase deploy --only hosting --project cclf-produccion --config firebase.production.json`, comprueba que haya una versión nueva y ejecuta `verify-hosting.sh` |
 
 `verify-hosting.sh` comprueba sobre `https://cclf-produccion.web.app`:
 
@@ -350,7 +410,7 @@ Hosting y la API se revierten por separado.
 ### Orden de despliegue
 
 1. `apply`: APIs, CORS del bucket y el rol de Hosting del deployer.
-2. Crear el environment `production` en GitHub.
+2. Crear el environment `produccion-gcp` en GitHub y aplicar la condición de WIF.
 3. `publish` → `migrate` → `verify-post`. Después, escribir `api_image` y aplicar: así se crean la API (con `FRONTEND_URL=https://cclf-produccion.web.app`) y el Job de vencimientos.
 4. `deploy` cuando haya una versión nueva de la API.
 5. `hosting`. Siempre después de que exista la API. Si un cambio afecta el contrato entre frontend y API, primero `deploy` y después `hosting`.
@@ -358,7 +418,7 @@ Hosting y la API se revierten por separado.
 ### Dependencias pendientes
 
 - `federala-prod-api` debe existir antes de `hosting`.
-- El environment `production` de GitHub.
+- El environment `produccion-gcp` de GitHub.
 - Primer administrador (#403): ver [Pendientes antes del Go-Live](#pendientes-antes-del-go-live).
 
 ## Cloud Monitoring (T11)
@@ -458,6 +518,24 @@ Cada prueba se registra con la fecha y el ID del incidente. Las políticas tempo
 
 El presupuesto de USD 55 ya existe fuera de este stack. No se duplica en Terraform.
 
+## CI de infraestructura (`infra-ci.yml`, I1.4.2)
+
+Corre en cada PR hacia `main` que toque `infra/**`, `.github/scripts/**`, `.github/workflows/**`, `firebase.json` o `firebase.production.json`, y a mano (`workflow_dispatch`). Un push nuevo al PR cancela la ejecución anterior. Permisos: solo `contents: read`. No usa GCP, Firebase, WIF, secretos ni environments.
+
+| Job | Qué valida |
+|---|---|
+| `scripts` | `bash -n` de `.github/scripts/cd/*.sh`, sus tests e `infra/postgres/*.sh`; `trivy-policy.test.mjs` y `cd-scripts.test.sh` (binarios falsos, sin red). Exige que `jq` exista en el runner: no lo instala |
+| `terraform` | Para `bootstrap` y `environments/prod`: `fmt -check`, `init -backend=false -lockfile=readonly` (no lee el estado remoto; usa el lock file versionado) y `validate`. Sin `plan` ni `apply` |
+| `workflows` | `actionlint` sobre todos los workflows (con el shellcheck del runner) y la estructura de `firebase.json` y `firebase.production.json`: sitio, `public`, rewrite `/api` primero hacia el servicio de su entorno y fallback SPA al final |
+
+**Lock files.** `.terraform.lock.hcl` de `bootstrap` y de `environments/prod` fijan `hashicorp/google` 8.12.0 con checksums para **Windows AMD64** (uso local) y **Linux AMD64** (runners de CI). Con `-lockfile=readonly`, el CI falla si el paquete de su plataforma no está en el lock file. Al actualizar el provider o agregar una plataforma, regenerarlos con `terraform providers lock -platform=windows_amd64 -platform=linux_amd64` en cada raíz; no editar los hashes a mano.
+
+Terraform 1.17.3 y actionlint 1.7.12 se descargan con versión y checksum SHA-256 fijados en el workflow. Para actualizarlos, cambiar versión y checksum juntos, tomados de la fuente oficial (`terraform_<v>_SHA256SUMS`, `actionlint_<v>_checksums.txt`).
+
+**Evidencia de Infra CI aprobado.** En el PR #455, SantiTalavera confirmó que Infra CI quedó en verde sobre `4d37c4e` ([run 50538068090](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/50538068090)): los jobs `scripts`, `terraform` (bootstrap y prod) y `workflows` terminaron en `success`. Esa ejecución cubre las **validaciones automáticas** del workflow (sintaxis Bash, tests de scripts con binarios falsos, `terraform fmt`/`validate` sin backend remoto, actionlint y la estructura de Firebase Hosting).
+
+Quedan **pendientes las validaciones productivas**, que Infra CI no ejecuta: autenticación efectiva de GitHub Actions mediante WIF, primera ejecución de `publish` / `migrate` / `deploy` / `hosting`, smoke real contra la API productiva y recuperación operativa de un despliegue parcial. Un commit posterior de este PR debe volver a dejar Infra CI en verde; el run citado corresponde al commit revisado, no sustituye esa nueva ejecución.
+
 ## Dependencias entre recursos
 
 | Recurso | Depende de | Cómo |
@@ -520,7 +598,7 @@ Cloud Run con mínimo 0 no reserva instancias. El Scheduler pausado no dispara e
 - Verificación posterior a Prisma (`verify-post`) y limpieza del Job administrativo temporal.
 - Primer digest `migrate`, ejecución de Prisma y, después, digest `api` más el origen `frontend_origin`.
 - Definir el origen del frontend productivo y agregar CORS al bucket.
-- Crear `production-cd.yml` y el environment `production` compatibles con la condición de WIF (T12).
+- Crear el environment `produccion-gcp` compatible con la condición de WIF (I1.4.1).
 - Firebase Hosting (T12).
 - Política de retención de imágenes, compatible con el rollback y los tags inmutables.
 - Probar una restauración de backup y un PITR en una instancia temporal.
@@ -539,3 +617,5 @@ Cloud Run con mínimo 0 no reserva instancias. El Scheduler pausado no dispara e
 - **Cambios destructivos:** cambiar el nombre de la VPC, la subred o la instancia, o el CIDR del rango PSA, recrea el recurso. La red privada de la instancia no puede quitarse una vez configurada.
 - **Cuenta de servicio predeterminada de Compute Engine:** `915515912600-compute@developer.gserviceaccount.com` puede tener el rol Editor según la configuración del proyecto. Este stack no la usa ni la modifica. Revisarla es una tarea de hardening aparte.
 - **Red `default`:** puede existir con sus reglas de firewall. Este stack no la administra.
+- **Backups en una sola región:** ver [Cloud SQL](#cloud-sql). Pendiente de evaluación en T14 y #316 / #419.
+- **Rotación de credenciales de PostgreSQL:** no admite dos contraseñas válidas a la vez; requiere la ventana controlada de [Rotación de secretos](#rotación-de-secretos).

@@ -1,6 +1,6 @@
 locals {
-  # Mismas claves que staging y el bootstrap; el valor coincide con el entorno
-  # "production" de GitHub Actions.
+  # Mismas claves que staging y el bootstrap. Es la etiqueta de los recursos, no el
+  # environment de GitHub Actions (local.github.environment).
   labels = {
     environment = "production"
     managed-by  = "terraform"
@@ -53,7 +53,8 @@ locals {
     workflow_ref        = "La-Federala-UTN-FRLP/Club-La-Federala/.github/workflows/production-cd.yml@refs/heads/main"
     ref                 = "refs/heads/main"
     event_name          = "workflow_dispatch"
-    environment         = "production"
+    # Environment exclusivo del despliegue en GCP (PR #453), separado del que usan otras integraciones.
+    environment = "produccion-gcp"
   }
 
   # Número del proyecto cclf-produccion. Lo usa el agente de Cloud Scheduler.

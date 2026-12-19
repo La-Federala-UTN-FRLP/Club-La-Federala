@@ -18,7 +18,9 @@ case "$args" in
   "config get-value account") echo "${FAKE_ACCOUNT:-dep@p.iam}" ;;
   "config get-value project") echo "${FAKE_PROJECT:-p-test-123}" ;;
   "auth print-access-token") echo token-de-prueba ;;
-  "run services describe"*) cat "$S/service.json" ;;
+  "run services describe"*)
+    [ "${FAKE_SERVICE_DESCRIBE_RC:-0}" = 0 ] || { echo "gcloud falso: no se pudo leer el servicio" >&2; exit "$FAKE_SERVICE_DESCRIBE_RC"; }
+    cat "$S/service.json" ;;
   "run services update-traffic"*"--remove-tags=candidate"*)
     [ "${FAKE_TAG_STUCK:-0}" = 1 ] && exit 0
     jq '.status.traffic |= map(select(.tag != "candidate"))' "$S/service.json" > "$S/t" && mv "$S/t" "$S/service.json" ;;
@@ -38,10 +40,21 @@ case "$args" in
     jq -n --arg img "$(cat "$S/deployed-image")" --arg ready "${FAKE_REV_READY:-True}" --arg sa "${FAKE_REV_SA:-web@p.iam}" \
       '{status:{conditions:[{type:"Ready",status:$ready}]},spec:{serviceAccountName:$sa,containers:[{image:$img,env:[{name:"GOOGLE_CLOUD_PROJECT",value:"p-test-123"},{name:"NODE_ENV",value:"production"}]}]}}' ;;
   "run jobs describe "*)
+    [ "${FAKE_JOB_DESCRIBE_RC:-0}" = 0 ] || { echo "gcloud falso: no se pudo leer el Job" >&2; exit "$FAKE_JOB_DESCRIBE_RC"; }
+    if [ -f "$S/job-updated" ] && [ "${FAKE_JOB_DESCRIBE_AFTER_UPDATE_RC:-0}" != 0 ]; then
+      echo "gcloud falso: no se pudo verificar el Job" >&2; exit "$FAKE_JOB_DESCRIBE_AFTER_UPDATE_RC"
+    fi
     job=$(awk '{print $4}' <<<"$args"); cat "$S/job-$job.json" ;;
   "run jobs update "*)
+    [ "${FAKE_JOB_UPDATE_RC:-0}" = 0 ] || { echo "gcloud falso: update del Job falló" >&2; exit "$FAKE_JOB_UPDATE_RC"; }
     job=$(awk '{print $4}' <<<"$args"); img=$(sed -E 's/.*--image=([^ ]+).*/\1/' <<<"$args")
-    jq --arg i "$img" --arg sa "${FAKE_UPDATE_SA:-}" '.spec.template.spec.template.spec.containers[0].image = $i | if $sa != "" then .spec.template.spec.template.spec.serviceAccountName = $sa else . end' "$S/job-$job.json" > "$S/t" && mv "$S/t" "$S/job-$job.json" ;;
+    [ "${FAKE_UPDATE_KEEP_IMAGE:-0}" = 1 ] && img=$(jq -r '.spec.template.spec.template.spec.containers[0].image' "$S/job-$job.json")
+    jq --arg i "$img" --arg sa "${FAKE_UPDATE_SA:-}" --arg cmd "${FAKE_UPDATE_CMD:-}" \
+      '.spec.template.spec.template.spec.containers[0].image = $i
+       | if $sa != "" then .spec.template.spec.template.spec.serviceAccountName = $sa else . end
+       | if $cmd != "" then .spec.template.spec.template.spec.containers[0].command = [$cmd] | .spec.template.spec.template.spec.containers[0].args = [] else . end' \
+      "$S/job-$job.json" > "$S/t" && mv "$S/t" "$S/job-$job.json"
+    : > "$S/job-updated" ;;
   "run jobs executions list"*"--limit=1 --format=value(metadata.name)") echo exec-1 ;;
   "run jobs executions list"*) cat "$S/executions.json" ;;
   "run jobs execute"*) echo exec-1; jq -n --argjson ok "${FAKE_EXEC_OK:-1}" --argjson ko "${FAKE_EXEC_FAILED:-0}" '{status:{succeededCount:$ok,failedCount:$ko,completionTime:"2026-11-29T00:00:00Z"}}' > "$S/exec.json"; exit "${FAKE_EXEC_RC:-0}" ;;
@@ -96,6 +109,20 @@ echo "npx $*" >> "$FAKE_STATE/calls"
 [ "${FAKE_NPX_RC:-0}" = 0 ] && [ "${FAKE_HOSTING_UNCHANGED:-0}" != 1 ] && echo v2 > "$FAKE_STATE/hosting-version"
 exit "${FAKE_NPX_RC:-0}"
 EOF
+cat > "$WORK/bin/npm" <<'EOF'
+#!/usr/bin/env bash
+echo "npm $*" >> "$FAKE_STATE/calls"
+case "$*" in
+  ci) : ;;
+  "run build:hosting")
+    # Como el guard de config/hosting.js: los mocks deben llegar en false.
+    [ "$VITE_REPORTES_MOCK" = false ] && [ "$VITE_AUTH_USE_MOCK" = false ] && [ "$VITE_RBAC_DISABLE_UI" = false ] || { echo "mocks activos" >&2; exit 1; }
+    mkdir -p dist/assets
+    echo '<html><script src="/assets/index-Ab12.js"></script></html>' > dist/index.html
+    printf '%s\n' "${FAKE_BUNDLE:-const a=\"/api\";}" > dist/assets/index-Ab12.js ;;
+  *) echo "npm falso: $*" >&2; exit 99 ;;
+esac
+EOF
 chmod +x "$WORK/bin/"*
 export PATH="$WORK/bin:$PATH"
 
@@ -108,7 +135,7 @@ API_REF="$AR_REPO/api@sha256:$D64"; MIG_REF="$AR_REPO/migrate@sha256:$D64"
 reset_state() {
   export FAKE_STATE="$WORK/state-$RANDOM$RANDOM"; mkdir -p "$FAKE_STATE"; : > "$FAKE_STATE/calls"
   export GITHUB_STEP_SUMMARY="$FAKE_STATE/summary" GITHUB_OUTPUT="$FAKE_STATE/output"
-  unset FAKE_ACCOUNT FAKE_SPLIT FAKE_DEPLOY_SHIFTS_TRAFFIC FAKE_REV_READY FAKE_REV_SA FAKE_UPDATE_SA FAKE_EXEC_OK FAKE_EXEC_FAILED FAKE_EXEC_RC FAKE_EXISTING_TAGS FAKE_HEALTH_CODE FAKE_NO_REQID FAKE_PROTECTED_CODE FAKE_API_CACHE FAKE_NO_CSRF FAKE_FRONTEND_URL FAKE_DB_CODE FAKE_NPX_RC FAKE_HOSTING_UNCHANGED FAKE_TAGS_JSON FAKE_TAG_STUCK
+  unset FAKE_ACCOUNT FAKE_SPLIT FAKE_DEPLOY_SHIFTS_TRAFFIC FAKE_REV_READY FAKE_REV_SA FAKE_UPDATE_SA FAKE_UPDATE_CMD FAKE_UPDATE_KEEP_IMAGE FAKE_JOB_UPDATE_RC FAKE_JOB_DESCRIBE_RC FAKE_JOB_DESCRIBE_AFTER_UPDATE_RC FAKE_SERVICE_DESCRIBE_RC FAKE_EXEC_OK FAKE_EXEC_FAILED FAKE_EXEC_RC FAKE_EXISTING_TAGS FAKE_HEALTH_CODE FAKE_NO_REQID FAKE_PROTECTED_CODE FAKE_API_CACHE FAKE_NO_CSRF FAKE_FRONTEND_URL FAKE_DB_CODE FAKE_NPX_RC FAKE_HOSTING_UNCHANGED FAKE_BUNDLE FAKE_TAGS_JSON FAKE_TAG_STUCK
   echo '{"metadata":{"annotations":{"run.googleapis.com/urls":"[\"https://svc-123456.r.run.app\",\"https://svc-abc123-rj.a.run.app\"]"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"latestCreatedRevisionName":"svc-old","latestReadyRevisionName":"svc-old","traffic":[{"revisionName":"svc-old","percent":100}],"url":"https://svc-abc123-rj.a.run.app"},"spec":{"template":{"spec":{"serviceAccountName":"web@p.iam","containers":[{"image":"old"}]}}}}' > "$FAKE_STATE/service.json"
   for j in mj ej; do
     cmd='[]'; args='[]'; [ "$j" = ej ] && cmd='["node"]' && args='["dist/jobs/runExpirations.js"]'
@@ -223,8 +250,70 @@ check "promote: tráfico dividido falla" '!0:distribución de tráfico inesperad
 # ---------- expirations ----------
 reset_state
 check "expirations: misma imagen, resto igual" 0 env API_IMAGE="$API_REF" bash "$CD/update-expirations.sh"
+assert "expirations: phase=done tras verificar" grep -qx 'phase=done' "$GITHUB_OUTPUT"
 reset_state; export FAKE_UPDATE_SA=otra@p.iam
 check "expirations: cambio de identidad detectado" '!0:cambió algo más que la imagen' env API_IMAGE="$API_REF" bash "$CD/update-expirations.sh"
+assert "expirations: identidad alterada deja phase=verify" grep -qx 'phase=verify' "$GITHUB_OUTPUT"
+reset_state; export FAKE_JOB_UPDATE_RC=1
+check "expirations: fallo de gcloud update" '!0:update del Job falló' env API_IMAGE="$API_REF" bash "$CD/update-expirations.sh"
+assert "expirations: update fallido deja phase=update" grep -qx 'phase=update' "$GITHUB_OUTPUT"
+assert "expirations: update fallido no cambia la imagen" jq -e '.spec.template.spec.template.spec.containers[0].image == "old"' "$FAKE_STATE/job-ej.json"
+assert "expirations: update fallido no ejecuta el Job" not_called "jobs execute"
+reset_state; export FAKE_JOB_DESCRIBE_AFTER_UPDATE_RC=1
+check "expirations: no se puede verificar después del update" '!0:no se pudo verificar el Job' env API_IMAGE="$API_REF" bash "$CD/update-expirations.sh"
+assert "expirations: describe posterior fallido deja phase=verify" grep -qx 'phase=verify' "$GITHUB_OUTPUT"
+reset_state; export FAKE_UPDATE_KEEP_IMAGE=1
+check "expirations: update sin cambiar la imagen falla la verificación" '!0:no quedó con el digest de la API' env API_IMAGE="$API_REF" bash "$CD/update-expirations.sh"
+reset_state; export FAKE_UPDATE_CMD=otro-comando
+check "expirations: comando alterado detectado" '!0:cambió algo más que la imagen' env API_IMAGE="$API_REF" bash "$CD/update-expirations.sh"
+
+# ---------- despliegue parcial (Job de vencimientos) ----------
+partial() { env API_IMAGE="$API_REF" NEW_REVISION=svc-new UPDATE_PHASE="${1:-}" bash "$CD/report-partial-expirations.sh"; }
+reset_state
+check "parcial: informe de solo lectura termina bien" 0 partial update
+assert "parcial: no actualiza el Job" not_called "jobs update"
+assert "parcial: no ejecuta el Job" not_called "jobs execute"
+assert "parcial: no mueve tráfico" not_called "update-traffic"
+assert "parcial: no toca Scheduler" not_called "scheduler"
+reset_state
+check "parcial: fallo de actualización con imagen anterior" 0 partial update
+assert "parcial: informa escenario de actualización" grep -q 'falló la actualización del Job' "$GITHUB_STEP_SUMMARY"
+assert "parcial: informa imagen esperada" grep -q "$API_REF" "$GITHUB_STEP_SUMMARY"
+assert "parcial: informa imagen efectiva anterior" grep -q 'Imagen efectiva del Job:.*old' "$GITHUB_STEP_SUMMARY"
+assert "parcial: informa tráfico de la API" grep -q 'svc-old 100 %' "$GITHUB_STEP_SUMMARY"
+assert "parcial: informa configuración leída" grep -q 'comando `node dist/jobs/runExpirations.js`' "$GITHUB_STEP_SUMMARY"
+assert "parcial: recuperación de actualización menciona deploy" grep -q 'volver a ejecutar `deploy`' "$GITHUB_STEP_SUMMARY"
+reset_state
+jq --arg i "$API_REF" --arg sa "otra@p.iam" '.spec.template.spec.template.spec.containers[0].image = $i | .spec.template.spec.template.spec.serviceAccountName = $sa' "$FAKE_STATE/job-ej.json" > "$FAKE_STATE/t" && mv "$FAKE_STATE/t" "$FAKE_STATE/job-ej.json"
+jq '.status.traffic = [{"revisionName":"svc-new","percent":100}]' "$FAKE_STATE/service.json" > "$FAKE_STATE/t" && mv "$FAKE_STATE/t" "$FAKE_STATE/service.json"
+check "parcial: fallo de verificación con identidad alterada" 0 partial verify
+assert "parcial: informa escenario de verificación" grep -q 'falló la verificación posterior' "$GITHUB_STEP_SUMMARY"
+assert "parcial: verificación informa digest ya aplicado" grep -q 'coincide con el digest esperado' "$GITHUB_STEP_SUMMARY"
+assert "parcial: verificación informa identidad leída" grep -q 'otra@p.iam' "$GITHUB_STEP_SUMMARY"
+assert "parcial: verificación no pide update ciego de imagen" grep -q 'no repetir a ciegas' "$GITHUB_STEP_SUMMARY"
+assert "parcial: verificación no afirma que el Job no se actualizó" not_grep 'no quedó actualizado' "$GITHUB_STEP_SUMMARY"
+reset_state
+jq --arg i "$API_REF" '.spec.template.spec.template.spec.containers[0].image = $i | .spec.template.spec.template.spec.containers[0].command = ["otro"] | .spec.template.spec.template.spec.containers[0].args = []' "$FAKE_STATE/job-ej.json" > "$FAKE_STATE/t" && mv "$FAKE_STATE/t" "$FAKE_STATE/job-ej.json"
+check "parcial: verificación con comando inesperado" 0 partial verify
+assert "parcial: informa comando inesperado" grep -q 'comando inesperado' "$GITHUB_STEP_SUMMARY"
+assert "parcial: comando inesperado no se recupera solo con --image" grep -q 'no corrige ese desvío' "$GITHUB_STEP_SUMMARY"
+reset_state
+jq --arg i "$API_REF" '.spec.template.spec.template.spec.containers[0].image = $i' "$FAKE_STATE/job-ej.json" > "$FAKE_STATE/t" && mv "$FAKE_STATE/t" "$FAKE_STATE/job-ej.json"
+check "parcial: verificación con imagen ya correcta" 0 partial verify
+assert "parcial: imagen correcta y config esperada pide revisar límites" grep -q 'Revisar identidad, reintentos, timeout' "$GITHUB_STEP_SUMMARY"
+reset_state; export FAKE_JOB_DESCRIBE_RC=1
+check "parcial: estado del Job indeterminado" 0 partial verify
+assert "parcial: declara estado indeterminado" grep -q 'no se pudo determinar el estado efectivo del Job' "$GITHUB_STEP_SUMMARY"
+assert "parcial: indeterminado no afirma que el Job no se actualizó" not_grep 'no quedó actualizado' "$GITHUB_STEP_SUMMARY"
+assert "parcial: indeterminado pide describir antes de actuar" grep -q 'describir el servicio y el Job antes de cualquier acción' "$GITHUB_STEP_SUMMARY"
+reset_state; export FAKE_SERVICE_DESCRIBE_RC=1
+check "parcial: tráfico de la API ilegible" 0 partial update
+assert "parcial: informa que el tráfico no se pudo leer" grep -q 'tráfico actual: no se pudo leer' "$GITHUB_STEP_SUMMARY"
+assert "parcial: con tráfico ilegible igual informa imagen del Job" grep -q 'Imagen efectiva del Job:' "$GITHUB_STEP_SUMMARY"
+reset_state
+jq --arg i "$API_REF" '.spec.template.spec.template.spec.containers[0].image = $i' "$FAKE_STATE/job-ej.json" > "$FAKE_STATE/t" && mv "$FAKE_STATE/t" "$FAKE_STATE/job-ej.json"
+check "parcial: sin phase, imagen nueva se trata como verificación" 0 partial
+assert "parcial: infiere verificación si la imagen ya coincide" grep -q 'falló la verificación posterior' "$GITHUB_STEP_SUMMARY"
 
 # ---------- check-release-match (producción, solo lectura) ----------
 # FAKE_TAGS_JSON imita el formato real de `gcloud artifacts docker tags list --format=json`: cada elemento
@@ -364,6 +453,21 @@ host_state; export FAKE_NPX_RC=1
 check "hosting: error de firebase corta" '!0:firebase deploy falló' hosting
 host_state; export FAKE_HOSTING_UNCHANGED=1
 check "hosting: sin versión nueva falla" '!0:no publicó una versión nueva' hosting
+
+# ---------- build-hosting ----------
+# OUT_DIR relativo a la raíz, como en el workflow: el script entra a frontend/ y debe resolverlo antes.
+build_state() { reset_state; B="$WORK/build-$RANDOM"; mkdir -p "$B/frontend"; }
+build() { (cd "$B" && env OUT_DIR=out bash "$CD/build-hosting.sh"); }
+build_state
+check "build-hosting: build, controles y SHA256SUMS en OUT_DIR" 0 build
+assert "build-hosting: SHA256SUMS verificable como en deploy-hosting" bash -c "cd '$B/out' && sha256sum --strict -c --quiet SHA256SUMS"
+assert "build-hosting: rutas dist/… en SHA256SUMS" grep -qE '^[0-9a-f]{64} [ *]dist/index.html$' "$B/out/SHA256SUMS"
+assert "build-hosting: sin SHA256SUMS residual en frontend" test ! -e "$B/frontend/SHA256SUMS"
+build_state; export FAKE_BUNDLE='const a="https://svc-abc123-rj.a.run.app/api";'
+check "build-hosting: bundle con URL run.app rechazado" '!0:contiene la URL de un backend' build
+assert "build-hosting: rechazado sin artefacto" test ! -e "$B/out/SHA256SUMS"
+build_state; mkdir -p "$B/out/dist"
+check "build-hosting: OUT_DIR con un build previo rechazado" '!0:ya contiene un build' build
 
 # ---------- report ----------
 reset_state

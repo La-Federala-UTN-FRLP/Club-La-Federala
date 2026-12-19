@@ -1,0 +1,140 @@
+# CI de infraestructura: valida en cada PR hacia main los scripts del CD, Terraform, los workflows y la
+# configuración de Firebase Hosting. No accede a GCP ni a Firebase, no usa WIF, secretos ni environments,
+# no lee estado remoto de Terraform y no ejecuta plan ni apply. Documentación: infra/terraform/environments/prod/README.md
+name: Infra CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'infra/**'
+      - '.github/scripts/**'
+      - '.github/workflows/**'
+      - 'firebase.json'
+      - 'firebase.production.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Un push nuevo al mismo PR cancela la ejecución anterior. Grupo independiente de los demás CI.
+concurrency:
+  group: infra-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # Versiones fijadas con el checksum SHA-256 publicado por cada proyecto para linux_amd64.
+  # Terraform: compatible con required_version (>= 1.17.0, < 2.0.0); es la versión validada localmente.
+  TERRAFORM_VERSION: 1.17.3
+  TERRAFORM_SHA256: c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
+  ACTIONLINT_VERSION: 1.7.12
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+jobs:
+  scripts:
+    name: Scripts del CD (sintaxis y tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Actions fijadas por SHA del repositorio oficial; el comentario indica la release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # Los tests usan jq con binarios falsos de gcloud, docker y curl. Viene en la imagen del runner:
+      # si falta, el job falla en lugar de instalar una versión no fijada.
+      - name: Herramientas requeridas
+        run: |
+          jq --version
+          git --version
+          bash --version | head -1
+      - name: bash -n
+        run: |
+          set -euo pipefail
+          for f in .github/scripts/cd/*.sh .github/scripts/tests/*.sh infra/postgres/*.sh; do
+            bash -n "$f"
+            echo "ok $f"
+          done
+      - name: Tests de los scripts del CD y de la política de escaneo
+        run: |
+          node --test .github/scripts/tests/trivy-policy.test.mjs
+          bash .github/scripts/tests/cd-scripts.test.sh
+
+  terraform:
+    name: Terraform (${{ matrix.dir }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [infra/terraform/bootstrap, infra/terraform/environments/prod]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    env:
+      TF_IN_AUTOMATION: '1'
+      TF_INPUT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalar Terraform ${{ env.TERRAFORM_VERSION }} (checksum verificado)
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          zip="terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+          curl -fsSLo "$zip" "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/$zip"
+          echo "$TERRAFORM_SHA256  $zip" | sha256sum --strict -c -
+          mkdir -p bin && unzip -q -o "$zip" terraform -d bin
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: terraform version
+      - name: terraform fmt -check
+        run: terraform fmt -check -recursive -diff
+      # Sin backend: no lee ni bloquea el estado remoto. El lock file versionado fija provider y hashes;
+      # readonly falla si init necesitara modificarlo.
+      - name: terraform init (sin backend)
+        run: terraform init -backend=false -lockfile=readonly -input=false
+      - name: terraform validate
+        run: terraform validate -no-color
+
+  workflows:
+    name: Workflows y configuración de Hosting
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalar actionlint ${{ env.ACTIONLINT_VERSION }} (checksum verificado)
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          tgz="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSLo "$tgz" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$tgz"
+          echo "$ACTIONLINT_SHA256  $tgz" | sha256sum --strict -c -
+          mkdir -p bin && tar -xzf "$tgz" -C bin actionlint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      # actionlint revisa también los bloques run: con el shellcheck de la imagen del runner (se informa su versión).
+      - name: actionlint
+        run: |
+          actionlint -version
+          if command -v shellcheck >/dev/null; then shellcheck --version | sed -n 2p
+          else echo "::warning::shellcheck no disponible: actionlint no analiza los bloques run:"; fi
+          actionlint -color
+      # Las dos configuraciones deben ser JSON válido, con el rewrite /api primero y hacia el servicio de su
+      # entorno, y el fallback SPA al final (deploy-hosting.sh repite este control antes de publicar).
+      - name: firebase.json y firebase.production.json
+        run: |
+          set -euo pipefail
+          check() { # archivo sitio servicio
+            jq -e --arg site "$2" --arg svc "$3" '
+              .hosting.site == $site and .hosting.public == "frontend/dist"
+              and (.hosting.rewrites[0] | .source == "/api{,/**}" and .run.serviceId == $svc and .run.region == "southamerica-east1")
+              and (.hosting.rewrites[-1] == {"source": "**", "destination": "/index.html"})' "$1" >/dev/null \
+              || { echo "::error file=$1::configuración de Hosting inválida o inesperada"; exit 1; }
+            echo "ok $1"
+          }
+          check firebase.json la-federala-staging-utn federala-staging-api
+          check firebase.production.json cclf-produccion federala-prod-api
