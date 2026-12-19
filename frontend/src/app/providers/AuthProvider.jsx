@@ -7,6 +7,7 @@
 //  - checkFailed: no se pudo comprobar (red o servidor). No es lo mismo que no tener sesión.
 //  - endReason: por qué terminó la última sesión ("expired" | "logout" | null).
 //  - refresh: vuelve a leer la identidad después de cambiar la propia cuenta (ver más abajo).
+//    Con `exigirIdentidad`, si no se puede comprobar, no se conservan los permisos anteriores.
 
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { apiLogin, apiLogout, apiMe } from "../../lib/auth/api";
@@ -114,7 +115,7 @@ export function AuthProvider({ children }) {
   // desmontar la pantalla si la identidad sigue siendo la misma (por ejemplo, solo cambió el nombre). Si el
   // backend revocó la sesión (cambio de rol, email o inmobiliaria, desactivación), /auth/me responde 401 y
   // la sesión local se cierra: no se conservan permisos que el servidor ya no reconoce.
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async ({ exigirIdentidad = false } = {}) => {
     const session = getSession();
     if (!session.active) return;
     // Dos refrescos seguidos en la misma sesión pueden responder en otro orden: vale solo el último.
@@ -124,6 +125,12 @@ export function AuthProvider({ children }) {
       me = await apiMe();
     } catch (error) {
       if (error?.name === "AbortError") return; // otra operación ya cambió la sesión
+      // Tras un cambio que puede haber revocado el acceso, no se siguen mostrando los permisos anteriores
+      // como si estuvieran confirmados. No es un logout: el servidor no lo confirmó. retry() vuelve a preguntar.
+      if (exigirIdentidad && getSession() === session && pedido === ultimoRefresh.current) {
+        cancelCheck();
+        setState({ status: "error", user: null, endReason: null });
+      }
       throw error;
     }
     // Cualquier cambio de sesión crea otro objeto: si sigue siendo el mismo, `user` es el vigente.
@@ -132,7 +139,7 @@ export function AuthProvider({ children }) {
     // Otra identidad: lo que siga en curso pertenece a la anterior.
     if (identityOf(user) !== identityOf(me)) startSession();
     setState({ status: "authenticated", user: me, endReason: null });
-  }, [close, user]);
+  }, [cancelCheck, close, user]);
 
   // El destino después de entrar lo decide Login, que conoce la ruta de origen.
   const login = useCallback(async ({ email, password }) => {

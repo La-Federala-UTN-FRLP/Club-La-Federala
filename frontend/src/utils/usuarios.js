@@ -94,6 +94,26 @@ export function bloqueadaPorInmobiliaria(usuario) {
 }
 
 /**
+ * Texto de acceso de la ficha: combina el estado de la cuenta con la baja de su inmobiliaria.
+ * No introduce un estado nuevo: ACTIVO con inmobiliaria de baja sigue siendo ACTIVO, sin poder entrar.
+ */
+export function textoDeAcceso(usuario, inmobiliariaDeBaja = bloqueadaPorInmobiliaria(usuario)) {
+  if (usuario?.estado === "INACTIVO") {
+    return "No puede iniciar sesión. Reactivarla no recupera sesiones ni enlaces anteriores.";
+  }
+  if (inmobiliariaDeBaja) {
+    return "No puede iniciar sesión mientras su inmobiliaria esté dada de baja.";
+  }
+  if (usuario?.estado === "PENDIENTE_ACTIVACION") {
+    return "Todavía no eligió su contraseña. Generá un enlace de activación y compartilo con la persona.";
+  }
+  if (usuario?.estado === "ACTIVO") {
+    return "Puede iniciar sesión. Si olvidó su contraseña, generá un enlace de recuperación.";
+  }
+  return "";
+}
+
+/**
  * Opciones del filtro por inmobiliaria: el catálogo de operativas más las de las cuentas, que incluyen a
  * las dadas de baja (el catálogo solo trae operativas). Formato del catálogo: { id, nombre, estado }.
  */

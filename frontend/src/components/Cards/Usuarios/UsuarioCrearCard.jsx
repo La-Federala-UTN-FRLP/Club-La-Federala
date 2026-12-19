@@ -51,9 +51,9 @@ function Creado({ usuario, emitir, onClose }) {
 export default function UsuarioCrearCard({ roles, inmobiliarias, inmobiliariaInicial, crear, emitir, onClose, onRevisar }) {
   const [creado, setCreado] = useState(null);
   const [error, setError] = useState(null);
-  // Sin respuesta del servidor: la cuenta pudo haberse creado. No se reintenta el POST, ni solo ni con un
-  // clic: primero hay que mirar el listado.
-  const [sinRespuesta, setSinRespuesta] = useState(false);
+  // Sin respuesta o 2xx ilegible: la cuenta pudo haberse creado. No se reintenta el POST, ni solo ni con un
+  // clic: primero hay que mirar el listado. Tampoco se genera un enlace sin la identidad confirmada.
+  const [sinConfirmacion, setSinConfirmacion] = useState(null);
   const enviando = useRef(false);
   const unaSolaOpcion = roles.length === 1 ? roles[0] : "";
   const { control, register, handleSubmit, watch, setError: marcarCampo, formState: { errors, isSubmitting } } = useForm({
@@ -71,14 +71,15 @@ export default function UsuarioCrearCard({ roles, inmobiliarias, inmobiliariaIni
 
   const onSubmit = async (datos) => {
     // El estado de envío llega en el próximo render: el ref corta un segundo envío inmediato (Enter + clic).
-    if (enviando.current || sinRespuesta) return;
+    if (enviando.current || sinConfirmacion) return;
     enviando.current = true;
     setError(null);
     try {
       setCreado(await crear(usuarioBody(datos)));
     } catch (e) {
       if (e?.name === "AbortError" || e?.status === 401) return; // la sesión cambió: la pantalla se vuelve a montar
-      if (e?.sinRespuesta) return setSinRespuesta(true);
+      if (e?.sinRespuesta) return setSinConfirmacion("sin-respuesta");
+      if (e?.resultadoIncierto) return setSinConfirmacion("incierto");
       marcarErroresDelBackend(marcarCampo, e);
       // Los valores quedan como estaban: email repetido, rol no permitido o inmobiliaria de baja se corrigen acá.
       setError(e?.message || "No se pudo crear el usuario.");
@@ -96,8 +97,8 @@ export default function UsuarioCrearCard({ roles, inmobiliarias, inmobiliariaIni
       onSave={handleSubmit(onSubmit)}
       saving={isSubmitting}
       savingText="Creando…"
-      saveButtonText={sinRespuesta ? null : "Crear usuario"}
-      cancelText={sinRespuesta ? "Cerrar" : "Cancelar"}
+      saveButtonText={sinConfirmacion ? null : "Crear usuario"}
+      cancelText={sinConfirmacion ? "Cerrar" : "Cancelar"}
       closeOnEscape
     >
       <form onSubmit={handleSubmit(onSubmit)} noValidate>
@@ -114,11 +115,12 @@ export default function UsuarioCrearCard({ roles, inmobiliarias, inmobiliariaIni
           El usuario establecerá su contraseña mediante un enlace de activación.
         </div>
         {error && <div className="usr-error" role="alert">{error}</div>}
-        {sinRespuesta && (
+        {sinConfirmacion && (
           <div className="venta-alert venta-alert--warning usr-scope" role="alert" style={{ margin: "14px 0 0" }}>
             <p style={{ margin: "0 0 10px" }}>
-              No llegó la respuesta del servidor: la cuenta pudo haberse creado o no. Revisá el listado antes de
-              volver a intentarlo, para no crearla dos veces.
+              {sinConfirmacion === "incierto"
+                ? "No se pudo confirmar si la cuenta se creó. Revisá el listado antes de volver a intentarlo, para no crearla dos veces."
+                : "No llegó la respuesta del servidor: la cuenta pudo haberse creado o no. Revisá el listado antes de volver a intentarlo, para no crearla dos veces."}
             </p>
             <button type="button" className="tl-btn tl-btn--soft" onClick={onRevisar}>Revisar el listado</button>
           </div>

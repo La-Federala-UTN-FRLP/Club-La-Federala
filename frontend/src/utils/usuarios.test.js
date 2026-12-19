@@ -1,7 +1,7 @@
 // Qué acciones ofrece el módulo Usuarios: mismas reglas que el backend (usuario.service y D4.3A).
 import { describe, expect, it } from "vitest";
-import { accionesDeCuenta, bloqueadaPorInmobiliaria, inmobiliariasParaFiltro, tokenDelFragmento, urlDeEnlace } from "./usuarios";
-import { usuarioCambios } from "../lib/validations/usuario.schema";
+import { accionesDeCuenta, bloqueadaPorInmobiliaria, inmobiliariasParaFiltro, textoDeAcceso, tokenDelFragmento, urlDeEnlace } from "./usuarios";
+import { reconciliarEdicionUsuario, usuarioCambios } from "../lib/validations/usuario.schema";
 import { applyUsuarioFilters } from "./applyUsuarioFilters";
 import { canAdministrarCuenta, rolesAsignables, userCanAccessRoute } from "../lib/auth/rbac.ui";
 import { can, PERMISSIONS } from "../lib/auth/rbac";
@@ -81,6 +81,36 @@ describe("enlace de acceso", () => {
   it("sin fragmento no hay token", () => {
     expect(tokenDelFragmento("")).toBeNull();
     expect(tokenDelFragmento("#otra=1")).toBeNull();
+  });
+});
+
+describe("texto de acceso de la ficha", () => {
+  it.each([
+    [cuenta("TECNICO", "ACTIVO"), "Puede iniciar sesión"],
+    [cuenta("TECNICO", "PENDIENTE_ACTIVACION"), "Todavía no eligió su contraseña"],
+    [cuenta("TECNICO", "INACTIVO"), "Reactivarla no recupera sesiones"],
+    [cuenta("INMOBILIARIA", "ACTIVO", { id: 2, estadoOperativo: "ELIMINADO" }), "mientras su inmobiliaria esté dada de baja"],
+    [cuenta("INMOBILIARIA", "PENDIENTE_ACTIVACION", { id: 2, estadoOperativo: "ELIMINADO" }), "mientras su inmobiliaria esté dada de baja"],
+    [cuenta("INMOBILIARIA", "INACTIVO", { id: 2, estadoOperativo: "ELIMINADO" }), "Reactivarla no recupera sesiones"],
+  ])("%o", (usuario, fragmento) => {
+    expect(textoDeAcceso(usuario)).toContain(fragmento);
+  });
+});
+
+describe("edición concurrente: reconciliar el formulario", () => {
+  const base = { username: "Ana", email: "ana@x.test", role: "TECNICO", inmobiliaria: null };
+  const form = (extra) => ({ username: "Ana", email: "ana@x.test", rol: "TECNICO", inmobiliariaId: "", ...extra });
+
+  it("un campo no editado toma el valor nuevo del servidor", () => {
+    const { formulario, conflictos } = reconciliarEdicionUsuario(base, { ...base, username: "Ana María" }, form({ email: "nueva@x.test" }));
+    expect(formulario).toMatchObject({ username: "Ana María", email: "nueva@x.test" });
+    expect(conflictos).toEqual([]);
+  });
+
+  it("si ambos cambiaron el mismo campo, queda en conflicto y se conserva lo escrito", () => {
+    const { formulario, conflictos } = reconciliarEdicionUsuario(base, { ...base, username: "Otra" }, form({ username: "Ana B" }));
+    expect(formulario.username).toBe("Ana B");
+    expect(conflictos).toEqual(["username"]);
   });
 });
 

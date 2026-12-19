@@ -155,7 +155,22 @@ describe("operaciones", () => {
     expect(screen.getByText(/Es tu cuenta: al guardar se cierran todas tus sesiones/)).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
     await waitFor(() => expect(auth.refresh).toHaveBeenCalledTimes(1));
+    expect(auth.refresh).toHaveBeenCalledWith({ exigirIdentidad: true });
     expect(api.actualizarUsuario).toHaveBeenCalledWith(1, { email: "nuevo@x.test" });
+  });
+
+  it("cambiar solo el nombre de la propia cuenta relee la identidad sin exigirla", async () => {
+    api.actualizarUsuario.mockResolvedValue({ ...ADMIN, username: "Admin Nuevo" });
+    montar();
+    await screen.findByText("Admin");
+    await userEvent.click(within(fila("Admin")).getByRole("button", { name: "Editar usuario" }));
+    const nombre = enDialogo().getByLabelText("Nombre");
+    await userEvent.clear(nombre);
+    await userEvent.type(nombre, "Admin Nuevo");
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    await waitFor(() => expect(auth.refresh).toHaveBeenCalledTimes(1));
+    expect(auth.refresh).toHaveBeenCalledWith({});
+    expect(api.actualizarUsuario).toHaveBeenCalledWith(1, { username: "Admin Nuevo" });
   });
 
   it("un 409 al editar deja el formulario abierto con lo escrito y sin informar éxito", async () => {
@@ -170,6 +185,49 @@ describe("operaciones", () => {
     expect(await screen.findByText("Email ya registrado")).toBeVisible();
     expect(enDialogo().getByLabelText("Email")).toHaveValue("gestora@x.test");
     expect(screen.queryByText("Usuario actualizado")).toBeNull();
+  });
+
+  it("tras un 409, un cambio externo en un campo no editado no se pisa al guardar", async () => {
+    api.actualizarUsuario.mockRejectedValueOnce(conflicto("Email ya registrado"));
+    api.listarUsuarios
+      .mockResolvedValueOnce(TODOS)
+      .mockResolvedValueOnce(TODOS.map((u) => (u.id === NORTE.id ? { ...NORTE, username: "Quique Actualizado" } : u)));
+    montar();
+    await screen.findByText("Quique");
+    await userEvent.click(within(fila("Quique")).getByRole("button", { name: "Editar usuario" }));
+    const email = enDialogo().getByLabelText("Email");
+    await userEvent.clear(email);
+    await userEvent.type(email, "gestora@x.test");
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    expect(await screen.findByText("Email ya registrado")).toBeVisible();
+    await waitFor(() => expect(enDialogo().getByLabelText("Nombre")).toHaveValue("Quique Actualizado"));
+    expect(enDialogo().getByLabelText("Email")).toHaveValue("gestora@x.test");
+
+    api.actualizarUsuario.mockResolvedValueOnce({ ...NORTE, username: "Quique Actualizado", email: "nuevo@x.test" });
+    await userEvent.clear(email);
+    await userEvent.type(email, "nuevo@x.test");
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    await waitFor(() => expect(api.actualizarUsuario).toHaveBeenLastCalledWith(NORTE.id, { email: "nuevo@x.test" }));
+  });
+
+  it("tras un 409, si ambos cambiaron el mismo campo no se sobrescribe en silencio", async () => {
+    api.actualizarUsuario.mockRejectedValueOnce(conflicto("La operación no se pudo hacer porque la cuenta cambió. Actualizá el listado."));
+    api.listarUsuarios
+      .mockResolvedValueOnce(TODOS)
+      .mockResolvedValueOnce(TODOS.map((u) => (u.id === NORTE.id ? { ...NORTE, username: "Quique Servidor" } : u)));
+    montar();
+    await screen.findByText("Quique");
+    await userEvent.click(within(fila("Quique")).getByRole("button", { name: "Editar usuario" }));
+    const nombre = enDialogo().getByLabelText("Nombre");
+    await userEvent.clear(nombre);
+    await userEvent.type(nombre, "Quique Operador");
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    expect(await screen.findByText(/Revisá los datos actualizados antes de volver a guardar/)).toBeVisible();
+    expect(enDialogo().getByLabelText("Nombre")).toHaveValue("Quique Operador");
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    expect(api.actualizarUsuario).toHaveBeenCalledTimes(1);
+    await userEvent.click(enDialogo().getByRole("button", { name: "Restablecer" }));
+    expect(enDialogo().getByLabelText("Nombre")).toHaveValue("Quique Servidor");
   });
 
   it("guardar sin cambios no llama al backend", async () => {
@@ -196,5 +254,31 @@ describe("operaciones", () => {
     await userEvent.click(within(document.querySelector(".cclf-footer")).getByRole("button", { name: "Cerrar" }));
     expect(fila("Nueva")).toBeTruthy();
     expect(api.listarUsuarios).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("ficha: acceso según estado e inmobiliaria", () => {
+  const PENDIENTE = { id: 6, username: "Pendiente", email: "pendiente@x.test", role: "TECNICO", estado: "PENDIENTE_ACTIVACION", createdAt: "2026-01-01", inmobiliaria: null };
+  const PENDIENTE_BAJA = { id: 7, username: "Pendiente Baja", email: "pb@x.test", role: "INMOBILIARIA", estado: "PENDIENTE_ACTIVACION", createdAt: "2026-01-01", inmobiliaria: { id: 9, nombre: "Aromos", estadoOperativo: "ELIMINADO" } };
+  const INACTIVO_BAJA = { id: 8, username: "Inactivo Baja", email: "ib@x.test", role: "INMOBILIARIA", estado: "INACTIVO", createdAt: "2026-01-01", inmobiliaria: { id: 9, nombre: "Aromos", estadoOperativo: "ELIMINADO" } };
+
+  it.each([
+    [NORTE, "Puede iniciar sesión. Si olvidó su contraseña, generá un enlace de recuperación."],
+    [AROMOS, "No puede iniciar sesión mientras su inmobiliaria esté dada de baja."],
+    [PENDIENTE, "Todavía no eligió su contraseña. Generá un enlace de activación y compartilo con la persona."],
+    [PENDIENTE_BAJA, "No puede iniciar sesión mientras su inmobiliaria esté dada de baja."],
+    [TECNICO, "No puede iniciar sesión. Reactivarla no recupera sesiones ni enlaces anteriores."],
+    [INACTIVO_BAJA, "No puede iniciar sesión. Reactivarla no recupera sesiones ni enlaces anteriores."],
+  ])("%o muestra el acceso coherente", async (cuenta, texto) => {
+    api.listarUsuarios.mockResolvedValue([...TODOS, PENDIENTE, PENDIENTE_BAJA, INACTIVO_BAJA]);
+    montar();
+    await screen.findByText(cuenta.username);
+    await userEvent.click(within(fila(cuenta.username)).getByRole("button", { name: "Ver usuario" }));
+    const dialogo = screen.getByRole("dialog");
+    expect(dialogo).toHaveTextContent(texto);
+    if (cuenta.estado === "ACTIVO" && cuenta.inmobiliaria?.estadoOperativo === "ELIMINADO") {
+      expect(dialogo).not.toHaveTextContent("Puede iniciar sesión");
+      expect(dialogo).toHaveTextContent("está dada de baja");
+    }
   });
 });

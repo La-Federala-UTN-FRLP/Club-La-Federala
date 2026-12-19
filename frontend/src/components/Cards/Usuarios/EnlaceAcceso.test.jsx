@@ -190,6 +190,21 @@ describe("UsuarioCrearCard", () => {
     expect(await screen.findByLabelText("Email")).toHaveAttribute("aria-invalid", "true");
   });
 
+  it("un 2xx ilegible no informa el alta ni genera un enlace: primero se revisa el listado", async () => {
+    const crear = vi.fn().mockRejectedValue(Object.assign(new Error("No se pudo confirmar si la cuenta se creó. Revisá el listado antes de volver a intentarlo."), { status: 201, resultadoIncierto: true }));
+    const emitir = vi.fn();
+    const onRevisar = vi.fn();
+    montar({ crear, emitir, onRevisar });
+    await llenar();
+    await userEvent.click(screen.getByRole("button", { name: "Crear usuario" }));
+    expect(await screen.findByText(/No se pudo confirmar si la cuenta se creó/)).toBeVisible();
+    expect(screen.queryByText("La cuenta se creó correctamente.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Crear usuario" })).toBeNull();
+    expect(emitir).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Revisar el listado" }));
+    expect(onRevisar).toHaveBeenCalled();
+  });
+
   it("sin respuesta no se puede reintentar el alta: primero se revisa el listado", async () => {
     const crear = vi.fn().mockRejectedValue(Object.assign(new Error("No se pudo conectar"), { status: 0, sinRespuesta: true }));
     const onRevisar = vi.fn();

@@ -17,6 +17,7 @@ const BASE = "/usuarios";
 
 const SIN_CONEXION = "No se pudo conectar con el servidor. Revisá tu conexión e intentá de nuevo.";
 const SIN_SERVICIO = "El servidor no pudo completar la operación. Intentá de nuevo en unos minutos.";
+const ALTA_INCIERTA = "No se pudo confirmar si la cuenta se creó. Revisá el listado antes de volver a intentarlo.";
 
 const POR_ESTADO = {
   400: "Revisá los datos ingresados.",
@@ -90,7 +91,15 @@ export async function listarUsuarios({ signal } = {}) {
 
 /** Alta: nace PENDIENTE_ACTIVACION y sin contraseña. Devuelve la cuenta creada. */
 export async function crearUsuario(datos) {
-  return cuentaDe(await pedir(BASE, { method: "POST", body: cuerpo(datos) }), "usuario");
+  try {
+    return cuentaDe(await pedir(BASE, { method: "POST", body: cuerpo(datos) }), "usuario");
+  } catch (e) {
+    // Un 2xx sin la cuenta no confirma el alta ni el fracaso: el backend pudo haberla creado.
+    if (e?.status >= 200 && e?.status < 300) {
+      throw errorDeUsuarios(e.status, ALTA_INCIERTA, { resultadoIncierto: true });
+    }
+    throw e;
+  }
 }
 
 /** Edición parcial: solo viajan los campos presentes. Devuelve la cuenta como quedó. */

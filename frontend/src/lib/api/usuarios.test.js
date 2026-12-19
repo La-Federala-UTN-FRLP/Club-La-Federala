@@ -103,6 +103,16 @@ describe("errores", () => {
     await expect(api.crearUsuario({ username: "Ana" })).rejects.toMatchObject({ status: 0, sinRespuesta: true, message: expect.stringMatching(/conectar/) });
   });
 
+  it.each([
+    ["HTML", () => new Response("<html>spa</html>", { status: 201, headers: { "Content-Type": "text/html" } })],
+    ["sin usuario", () => responder(201, { success: true, data: {} })],
+    ["JSON inválido", () => new Response("{", { status: 201, headers: { "Content-Type": "application/json" } })],
+  ])("un 2xx de alta %s es resultado incierto, no un alta confirmada ni un rechazo", async (_caso, respuesta) => {
+    fetch.mockResolvedValue(respuesta());
+    await expect(api.crearUsuario({ username: "Ana", email: "ana@correo.test", rol: "TECNICO", inmobiliariaId: null }))
+      .rejects.toMatchObject({ resultadoIncierto: true, message: expect.stringMatching(/Revisá el listado/) });
+  });
+
   it("401: el mecanismo de D4.2 cierra la sesión una sola vez", async () => {
     fetch.mockResolvedValue(responder(401, { code: "SESION_INVALIDA" }));
     await expect(api.listarUsuarios()).rejects.toBeTruthy();

@@ -10,6 +10,8 @@
 // - Se descarta al terminar bien o ante un rechazo definitivo. Ante un error que permite reintentar
 //   (conexión, servidor, límite de intentos, contraseña rechazada) se conserva para no pedir otro enlace.
 // - Si se recarga después de limpiar la URL, ya no está: se pide volver a abrir el enlace original.
+// - Otro enlace en la misma pestaña abre un ciclo nuevo: se limpia el formulario y se ignoran las
+//   respuestas del anterior, aunque el navegador no haya podido cancelar el pedido.
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../app/providers/AuthProvider";
@@ -72,17 +74,40 @@ function UsoDelEnlace({ tipo }) {
   const [error, setError] = useState(null);
   const [enviando, setEnviando] = useState(false);
   const [esperaHasta, setEsperaHasta] = useState(0);
+  const [ciclo, setCiclo] = useState(0);
+  const tokenActual = useRef(token);
+  const pedidoActual = useRef(0);
+  const abortar = useRef(null);
   const enCurso = useRef(false);
+
+  const abrirCicloNuevo = () => {
+    pedidoActual.current += 1;
+    abortar.current?.abort();
+    abortar.current = null;
+    enCurso.current = false;
+    setEnviando(false);
+    setError(null);
+    setEsperaHasta(0);
+    setCiclo((n) => n + 1);
+  };
 
   useEffect(() => {
     if (!location.hash) return;
     // Otro enlace abierto en esta misma pestaña: la ruta no cambia y el componente sigue montado, así que el
     // fragmento nuevo reemplaza al anterior. En el primer montaje vuelve a leer lo mismo (también en StrictMode).
-    setEnlace(leerEnlace(location.hash));
-    setError(null);
-    setEsperaHasta(0);
+    const siguiente = leerEnlace(location.hash);
+    if (siguiente.token !== tokenActual.current) {
+      tokenActual.current = siguiente.token;
+      abrirCicloNuevo();
+    }
+    setEnlace(siguiente);
     navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: location.state });
   }, [location.hash, location.pathname, location.search, location.state, navigate]);
+
+  useEffect(() => () => {
+    pedidoActual.current += 1;
+    abortar.current?.abort();
+  }, []);
 
   // Retry-After del límite de intentos: el botón vuelve a habilitarse cuando termina la espera.
   useEffect(() => {
@@ -94,13 +119,18 @@ function UsoDelEnlace({ tipo }) {
   async function enviar(password) {
     // Envío único: el estado llega en el próximo render, el ref corta un doble envío inmediato.
     if (enCurso.current || !token) return;
+    const pedido = ++pedidoActual.current;
+    const controller = new AbortController();
+    abortar.current = controller;
     enCurso.current = true;
     setEnviando(true);
     setError(null);
     try {
-      await apiUsarEnlace(tipo, { token, password });
+      await apiUsarEnlace(tipo, { token, password, signal: controller.signal });
+      if (pedido !== pedidoActual.current) return;
       setEnlace({ token: null, fase: "exito" }); // la contraseña quedaba en el formulario, que se desmonta
     } catch (e) {
+      if (pedido !== pedidoActual.current) return;
       if (e?.terminal) {
         setEnlace({ token: null, fase: "invalido" });
       } else {
@@ -108,8 +138,11 @@ function UsoDelEnlace({ tipo }) {
         if (e?.retryAfterSeconds) setEsperaHasta(Date.now() + e.retryAfterSeconds * 1000);
       }
     } finally {
-      enCurso.current = false;
-      setEnviando(false);
+      if (pedido === pedidoActual.current) {
+        abortar.current = null;
+        enCurso.current = false;
+        setEnviando(false);
+      }
     }
   }
 
@@ -182,6 +215,7 @@ function UsoDelEnlace({ tipo }) {
       )}
       {error && <div role="alert" className="alert alert-danger py-2">{error}</div>}
       <FormularioContrasena
+        key={`${tipo}:${ciclo}`}
         textoBoton={textos.boton}
         textoEnviando={textos.enviando}
         enviando={enviando}

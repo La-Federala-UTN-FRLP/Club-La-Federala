@@ -66,6 +66,7 @@ function Cuenta() {
       <p>Nombre visible: {user.username}</p>
       <p>Montado con {montadoCon}</p>
       <button type="button" onClick={() => refresh().catch(() => {})}>Releer identidad</button>
+      <button type="button" onClick={() => refresh({ exigirIdentidad: true }).catch(() => {})}>Releer identidad exigida</button>
     </div>
   );
 }
@@ -403,5 +404,56 @@ describe("refresh: después de cambiar la propia cuenta", () => {
     await userEvent.click(screen.getByRole("button", { name: "Releer identidad" }));
     expect(screen.getByText("Nombre visible: Ana")).toBeInTheDocument();
     expect(getSession().active).toBe(true);
+  });
+
+  it("si solo cambió el nombre y /auth/me falla, se conserva la sesión", async () => {
+    api["/auth/me"] = () => ok(ana);
+    montar("/cuenta");
+    await screen.findByText("Nombre visible: Ana");
+    api["/auth/me"] = () => error(500);
+    await userEvent.click(screen.getByRole("button", { name: "Releer identidad" }));
+    expect(screen.getByText("Nombre visible: Ana")).toBeInTheDocument();
+    expect(screen.getByText("Montado con Ana")).toBeInTheDocument();
+    expect(getSession().active).toBe(true);
+  });
+
+  it.each([
+    ["un 500", () => error(500)],
+    ["un error de red", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ])("si el acceso pudo cambiar y /auth/me da %s, no se conservan los permisos anteriores", async (_caso, falla) => {
+    api["/auth/me"] = () => ok(ana);
+    montar("/cuenta");
+    await screen.findByText("Nombre visible: Ana");
+    api["/auth/me"] = falla;
+    await userEvent.click(screen.getByRole("button", { name: "Releer identidad exigida" }));
+    expect(await screen.findByText("No pudimos comprobar tu sesión")).toBeInTheDocument();
+    expect(screen.queryByText("Nombre visible: Ana")).toBeNull();
+    expect(screen.queryByText("Tu sesión venció o se cerró. Volvé a ingresar.")).toBeNull();
+  });
+
+  it("después de no poder verificar un cambio de acceso, el reintento recupera la identidad", async () => {
+    api["/auth/me"] = () => ok(ana);
+    montar("/cuenta");
+    await screen.findByText("Nombre visible: Ana");
+    api["/auth/me"] = () => error(500);
+    await userEvent.click(screen.getByRole("button", { name: "Releer identidad exigida" }));
+    await screen.findByText("No pudimos comprobar tu sesión");
+    api["/auth/me"] = () => ok({ ...ana, role: "GESTOR" });
+    await userEvent.click(screen.getByRole("button", { name: "Reintentar" }));
+    expect(await screen.findByText("Nombre visible: Ana")).toBeInTheDocument();
+  });
+
+  it("una verificación exigida que llega después del logout no reabre la sesión", async () => {
+    api["/auth/me"] = () => ok(ana);
+    montar("/cuenta");
+    await screen.findByText("Nombre visible: Ana");
+    const tardia = deferred();
+    api["/auth/me"] = () => tardia.promise;
+    await userEvent.click(screen.getByRole("button", { name: "Releer identidad exigida" }));
+    await otraPestania("logout");
+    expect(await screen.findByText("Iniciar sesión")).toBeInTheDocument();
+    await act(async () => tardia.resolve(ok(ana)));
+    expect(screen.getByText("Iniciar sesión")).toBeInTheDocument();
+    expect(getSession().active).toBe(false);
   });
 });

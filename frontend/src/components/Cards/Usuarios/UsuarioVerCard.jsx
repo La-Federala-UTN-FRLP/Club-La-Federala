@@ -3,15 +3,9 @@
 import { KeyRound, Link2Off, RotateCcw, UserX } from "lucide-react";
 import useDialogoTeclado from "../Base/useDialogoTeclado";
 import EstadoUsuarioBadge from "../../Table/TablaUsuarios/cells/EstadoUsuarioBadge.jsx";
-import { accionesDeCuenta, ENLACES, fmtFecha, rolLabel } from "../../../utils/usuarios";
+import { accionesDeCuenta, ENLACES, fmtFecha, rolLabel, textoDeAcceso } from "../../../utils/usuarios";
 import "../Base/cards.css";
 import "./usuarios.css";
-
-const TEXTO_ACCESO = {
-  PENDIENTE_ACTIVACION: "Todavía no eligió su contraseña. Generá un enlace de activación y compartilo con la persona.",
-  ACTIVO: "Puede iniciar sesión. Si olvidó su contraseña, generá un enlace de recuperación.",
-  INACTIVO: "No puede iniciar sesión. Reactivarla no recupera sesiones ni enlaces anteriores.",
-};
 
 function Fila({ label, children }) {
   return (
@@ -69,7 +63,7 @@ export default function UsuarioVerCard({ usuario, puedeAdministrar, inmobiliaria
 
           <section className="usr-seccion" aria-labelledby="usr-ver-acceso">
             <h3 id="usr-ver-acceso" className="venta-section-title">Acceso</h3>
-            <p className="usr-texto">{TEXTO_ACCESO[usuario.estado]}</p>
+            <p className="usr-texto">{textoDeAcceso(usuario, inmobiliariaDeBaja)}</p>
             {puedeAdministrar ? (
               <div className="usr-acciones usr-scope">
                 {tipo && (

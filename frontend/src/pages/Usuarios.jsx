@@ -125,10 +125,22 @@ export default function Usuarios() {
     throw e;
   };
 
+  const afectaAcceso = (cambios) => cambios == null
+    || cambios.email !== undefined
+    || cambios.rol !== undefined
+    || cambios.inmobiliariaId !== undefined;
+  const resultadoAmbiguo = (e) => e?.sinRespuesta || e?.resultadoIncierto || (e?.status >= 200 && e?.status < 300);
+
   // Una operación sobre la propia cuenta puede cambiar la identidad o cerrar la sesión: AuthProvider la
-  // vuelve a leer y, si el backend la revocó, lleva al login. No se conservan los permisos anteriores.
-  const despuesDeCambiarLaPropia = async (u) => {
-    if (esPropia(u)) await refresh().catch(() => {});
+  // vuelve a leer. Si solo cambió el nombre, un error transitorio no cierra la sesión. Si el cambio puede
+  // haber revocado el acceso y no se puede verificar, no se siguen mostrando los permisos anteriores.
+  const despuesDeCambiarLaPropia = async (u, cambios) => {
+    if (!esPropia(u)) return;
+    try {
+      await refresh(afectaAcceso(cambios) ? { exigirIdentidad: true } : {});
+    } catch {
+      // refresh ya cerró la sesión revocada o dejó la comprobación pendiente si hacía falta exigirla.
+    }
   };
 
   const crear = async (body) => {
@@ -138,9 +150,14 @@ export default function Usuarios() {
   };
   const emitir = (u, tipo) => api.emitirEnlace(u.id, tipo).catch(siQuedoViejo);
   const guardar = async (u, cambios) => {
-    reemplazar(await api.actualizarUsuario(u.id, cambios).catch(siQuedoViejo));
+    try {
+      reemplazar(await api.actualizarUsuario(u.id, cambios).catch(siQuedoViejo));
+    } catch (e) {
+      if (resultadoAmbiguo(e)) await despuesDeCambiarLaPropia(u, cambios);
+      throw e;
+    }
     success("Usuario actualizado");
-    await despuesDeCambiarLaPropia(u);
+    await despuesDeCambiarLaPropia(u, cambios);
   };
   const ejecutar = {
     invalidar: async (u) => {
@@ -150,9 +167,14 @@ export default function Usuarios() {
       else info(`${u.username} no tenía enlaces vigentes`);
     },
     desactivar: async (u) => {
-      reemplazar(await api.desactivarUsuario(u.id).catch(siQuedoViejo));
+      try {
+        reemplazar(await api.desactivarUsuario(u.id).catch(siQuedoViejo));
+      } catch (e) {
+        if (resultadoAmbiguo(e)) await despuesDeCambiarLaPropia(u, null);
+        throw e;
+      }
       success(`${u.username} quedó inactivo`);
-      await despuesDeCambiarLaPropia(u);
+      await despuesDeCambiarLaPropia(u, null);
     },
     reactivar: async (u) => {
       const r = await api.reactivarUsuario(u.id).catch(siQuedoViejo);

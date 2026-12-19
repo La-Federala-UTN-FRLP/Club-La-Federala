@@ -104,7 +104,7 @@ describe("el enlace", () => {
 });
 
 it("otro enlace abierto en la misma pestaña reemplaza al anterior", async () => {
-  respuestas["/auth/activar"] = () => Response.json({ success: true });
+  respuestas["/auth/activar"] = () => Response.json({ success: true, message: "Cuenta activada." });
   montar(`/activar#token=${TOKEN}`);
   await elegir();
   await enviar();
@@ -117,6 +117,89 @@ it("otro enlace abierto en la misma pestaña reemplaza al anterior", async () =>
   await enviar();
   await screen.findByText("Tu cuenta quedó activada.");
   expect(cuerpo("/auth/activar", 1).token).toBe(OTRO);
+});
+
+describe("aislamiento entre enlaces", () => {
+  const OTRO = "Y".repeat(43);
+  const TERCERO = "Z".repeat(43);
+
+  it("abrir otro enlace después de completar a medias limpia el formulario", async () => {
+    montar(`/activar#token=${TOKEN}`);
+    await elegir();
+    await userEvent.click(screen.getByRole("button", { name: "Mostrar contraseñas" }));
+    expect(screen.getByLabelText("Contraseña nueva")).toHaveValue("clave-nueva");
+    await act(async () => ubicacion.navegar(`/activar#token=${OTRO}`));
+    expect(await screen.findByLabelText("Contraseña nueva")).toHaveValue("");
+    expect(screen.getByLabelText("Repetí la contraseña")).toHaveValue("");
+    expect(screen.getByLabelText("Contraseña nueva")).toHaveAttribute("type", "password");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("cambiar de enlace mientras hay un pedido pendiente no queda bloqueado por el anterior", async () => {
+    let terminar;
+    respuestas["/auth/activar"] = () => new Promise((r) => { terminar = () => r(Response.json({ success: true, message: "ok" })); });
+    montar(`/activar#token=${TOKEN}`);
+    await elegir();
+    await enviar();
+    expect(screen.getByRole("button", { name: "Activando…" })).toBeDisabled();
+    await act(async () => ubicacion.navegar(`/activar#token=${OTRO}`));
+    expect(await screen.findByRole("button", { name: "Activar cuenta" })).toBeEnabled();
+    respuestas["/auth/activar"] = () => Response.json({ success: true, message: "Cuenta activada." });
+    await elegir("otra-clave");
+    await enviar();
+    expect(await screen.findByText("Tu cuenta quedó activada.")).toBeVisible();
+    expect(cuerpo("/auth/activar", 1).token).toBe(OTRO);
+    terminar();
+  });
+
+  it("un éxito tardío del enlace anterior no modifica el enlace actual", async () => {
+    let terminar;
+    respuestas["/auth/activar"] = () => new Promise((r) => { terminar = () => r(Response.json({ success: true, message: "ok" })); });
+    montar(`/activar#token=${TOKEN}`);
+    await elegir();
+    await enviar();
+    await act(async () => ubicacion.navegar(`/activar#token=${OTRO}`));
+    await screen.findByLabelText("Contraseña nueva");
+    await act(async () => terminar());
+    expect(screen.queryByText("Tu cuenta quedó activada.")).toBeNull();
+    expect(screen.getByLabelText("Contraseña nueva")).toBeVisible();
+  });
+
+  it("un error tardío del enlace anterior no modifica el enlace actual", async () => {
+    let terminar;
+    respuestas["/auth/activar"] = () => new Promise((r) => { terminar = () => r(Response.json({ code: "ENLACE_INVALIDO" }, { status: 400 })); });
+    montar(`/activar#token=${TOKEN}`);
+    await elegir();
+    await enviar();
+    await act(async () => ubicacion.navegar(`/activar#token=${OTRO}`));
+    await screen.findByLabelText("Contraseña nueva");
+    await act(async () => terminar());
+    expect(screen.queryByText("El enlace no es válido o ya no está disponible")).toBeNull();
+    expect(screen.getByLabelText("Contraseña nueva")).toBeVisible();
+  });
+
+  it("cambiar de activación a recuperación abre un ciclo nuevo", async () => {
+    montar(`/activar#token=${TOKEN}`);
+    await elegir();
+    await act(async () => ubicacion.navegar(`/recuperar#token=${TERCERO}`));
+    expect(await screen.findByRole("button", { name: "Guardar contraseña" })).toBeVisible();
+    expect(screen.getByLabelText("Contraseña nueva")).toHaveValue("");
+    respuestas["/auth/recuperar"] = () => Response.json({ success: true, message: "Contraseña actualizada." });
+    await elegir();
+    await enviar("Guardar contraseña");
+    expect(await screen.findByText("Tu contraseña se actualizó.")).toBeVisible();
+    expect(cuerpo("/auth/recuperar").token).toBe(TERCERO);
+  });
+
+  it("un 2xx que no se puede interpretar no se muestra como éxito", async () => {
+    respuestas["/auth/activar"] = () => new Response("<html>spa</html>", { status: 200, headers: { "Content-Type": "text/html" } });
+    montar(`/activar#token=${TOKEN}`);
+    await elegir();
+    await enviar();
+    expect(await screen.findByRole("alert")).toHaveTextContent("El enlace pudo haberse usado");
+    expect(screen.queryByText("Tu cuenta quedó activada.")).toBeNull();
+    expect(screen.getByLabelText("Contraseña nueva")).toBeVisible();
+  });
 });
 
 describe("el formulario", () => {
@@ -136,7 +219,7 @@ describe("el formulario", () => {
   });
 
   it("la recuperación confirma que se cerraron las sesiones", async () => {
-    respuestas["/auth/recuperar"] = () => Response.json({ success: true });
+    respuestas["/auth/recuperar"] = () => Response.json({ success: true, message: "Contraseña actualizada." });
     montar(`/recuperar#token=${TOKEN}`);
     await elegir();
     await enviar("Guardar contraseña");
@@ -156,7 +239,7 @@ describe("el formulario", () => {
 
   it("un doble envío usa el enlace una sola vez", async () => {
     let terminar;
-    respuestas["/auth/activar"] = () => new Promise((r) => { terminar = () => r(Response.json({ success: true })); });
+    respuestas["/auth/activar"] = () => new Promise((r) => { terminar = () => r(Response.json({ success: true, message: "Cuenta activada." })); });
     montar(`/activar#token=${TOKEN}`);
     await elegir();
     await userEvent.dblClick(screen.getByRole("button", { name: "Activar cuenta" }));
@@ -175,7 +258,7 @@ describe("el formulario", () => {
     await elegir();
     await enviar();
     expect(await screen.findByRole("alert")).toHaveTextContent(mensaje);
-    respuestas["/auth/activar"] = () => Response.json({ success: true });
+    respuestas["/auth/activar"] = () => Response.json({ success: true, message: "Cuenta activada." });
     await enviar();
     expect(await screen.findByText("Tu cuenta quedó activada.")).toBeVisible();
     expect(cuerpo("/auth/activar", 1).token).toBe(TOKEN);
@@ -197,7 +280,7 @@ describe("el formulario", () => {
 describe("con otra sesión abierta en el navegador", () => {
   it("no la cierra sola; al terminar, la cierra a pedido y lleva al login", async () => {
     sesion = OTRA;
-    respuestas["/auth/activar"] = () => Response.json({ success: true });
+    respuestas["/auth/activar"] = () => Response.json({ success: true, message: "Cuenta activada." });
     montar(`/activar#token=${TOKEN}`);
     expect(await screen.findByText(/hay una sesión abierta de/)).toHaveTextContent("Beto");
     await elegir();
@@ -215,7 +298,7 @@ describe("con otra sesión abierta en el navegador", () => {
     sesion = { ...OTRA, username: "Ana" };
     respuestas["/auth/recuperar"] = () => {
       sesion = null; // la recuperación revocó las sesiones de la cuenta
-      return Response.json({ success: true });
+      return Response.json({ success: true, message: "Contraseña actualizada." });
     };
     montar(`/recuperar#token=${TOKEN}`);
     await elegir();

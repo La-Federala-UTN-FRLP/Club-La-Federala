@@ -77,6 +77,9 @@ export async function apiLogin({ email, password }) {
 // o se revocó, ni dice de qué cuenta es.
 export const ENLACE_INVALIDO = "El enlace no es válido o ya no está disponible. Pedí uno nuevo a la administración.";
 
+// Un 2xx que no se puede interpretar no afirma éxito ni fracaso: el backend pudo haber usado el enlace.
+export const ENLACE_RESULTADO_INCIERTO = "No se pudo confirmar el resultado. El enlace pudo haberse usado: si no podés iniciar sesión, pedí uno nuevo a la administración.";
+
 async function usarEnlaceError(res) {
   const json = await res.json().catch(() => null);
   switch (res.status) {
@@ -107,11 +110,17 @@ async function usarEnlaceError(res) {
  *
  * Errores: `terminal` (el enlace no sirve: no reintentar con el mismo), `retryAfterSeconds` en el 429.
  */
-export async function apiUsarEnlace(tipo, { token, password }) {
+export async function apiUsarEnlace(tipo, { token, password, signal } = {}) {
   const ruta = tipo === "ACTIVACION" ? "/auth/activar" : tipo === "RECUPERACION" ? "/auth/recuperar" : null;
   if (!ruta) throw new Error(`Tipo de enlace inválido: ${tipo}`);
-  const res = await request(ruta, { method: "POST", body: { token, password } });
+  const res = await request(ruta, { method: "POST", body: { token, password }, signal });
   if (!res.ok) throw await usarEnlaceError(res);
+  const json = await res.json().catch(() => null);
+  // El contrato es 200 con { success: true, message }. Cualquier otro 2xx, HTML o cuerpo incompleto
+  // no se muestra como éxito: el enlace pudo haberse consumido igual.
+  if (res.status !== 200 || json?.success !== true || typeof json?.message !== "string") {
+    throw Object.assign(fail(res.status, ENLACE_RESULTADO_INCIERTO), { resultadoIncierto: true });
+  }
 }
 
 /** Cierra la sesión en el backend. Si no lo confirma, lanza: la sesión puede seguir abierta. */

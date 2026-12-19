@@ -16,6 +16,43 @@ export const usuarioSchema = z
 
 const CAMPOS = ["username", "email", "rol", "inmobiliariaId"];
 
+/** Valores del formulario a partir de la cuenta que devolvió el backend. */
+export function formularioDeUsuario(usuario) {
+  return {
+    username: usuario.username,
+    email: usuario.email,
+    rol: usuario.role,
+    inmobiliariaId: usuario.inmobiliaria ? String(usuario.inmobiliaria.id) : "",
+  };
+}
+
+function normalizarCampo(campo, valor) {
+  if (campo === "email") return String(valor ?? "").trim().toLowerCase();
+  if (campo === "username") return String(valor ?? "").trim();
+  return String(valor ?? "");
+}
+
+/**
+ * Reconcilia el formulario con una versión nueva de la cuenta.
+ * Un campo que el operador no tocó toma el valor del servidor. Si ambos lo cambiaron y no coinciden,
+ * queda en conflicto: no se pisa en silencio lo que se estaba escribiendo.
+ */
+export function reconciliarEdicionUsuario(base, servidor, formulario) {
+  const origen = formularioDeUsuario(base);
+  const actual = formularioDeUsuario(servidor);
+  const siguiente = { ...formulario };
+  const conflictos = [];
+  for (const campo of CAMPOS) {
+    const editado = normalizarCampo(campo, formulario[campo]) !== normalizarCampo(campo, origen[campo]);
+    const externo = normalizarCampo(campo, actual[campo]) !== normalizarCampo(campo, origen[campo]);
+    if (!editado) siguiente[campo] = actual[campo];
+    else if (externo && normalizarCampo(campo, formulario[campo]) !== normalizarCampo(campo, actual[campo])) {
+      conflictos.push(campo);
+    }
+  }
+  return { formulario: siguiente, conflictos };
+}
+
 /**
  * Marca en el formulario los errores por campo que devolvió el backend (400 VALIDATION_ERROR): los campos
  * del contrato se llaman igual que los del formulario. Devuelve si marcó alguno.
