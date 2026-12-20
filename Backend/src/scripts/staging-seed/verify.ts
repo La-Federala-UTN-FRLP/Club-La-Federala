@@ -6,6 +6,7 @@ import {
     calcularSaldoPendiente, determinarEstadoCobro, determinarEstadoCuota, igualesImportes, montoEsperadoCuotas, sumarImportes,
 } from '../../domain/pagoState/pagoState.rules';
 import { montoVentaEsperadoDesdeReserva } from '../../domain/reserva/reservaMontoVenta.utils';
+import { senaImputable } from '../../services/pago.shared';
 import * as reporte from '../../services/reporte.service';
 import type { Ctx } from './seed';
 import { DEMO_LOTE_PREFIX, DEMO_NUMERO_PREFIX, DEMO_PAGO_PREFIX } from './markers';
@@ -104,8 +105,10 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
         const plan = v.planPagos.find((p) => p.esVigente);
         let pagado = 0, saldo = 0;
         if (plan) {
-            const sena = r?.sena ? n(r.sena) : 0;
-            if (!igual(n(plan.montoTotalPlanificado), n(v.monto) - sena)) falla(`${v.numero}: total del plan ≠ venta − seña`);
+            // AI-080: null si la seña está en otra moneda; el plan no se controla contra el monto.
+            const senaDelPlan = senaImputable(v, r, plan.moneda);
+            const sena = senaDelPlan != null ? n(senaDelPlan) : 0;
+            if (senaDelPlan != null && !igual(n(plan.montoTotalPlanificado), n(v.monto) - sena)) falla(`${v.numero}: total del plan ≠ venta − seña`);
             const capitalCuotas = sumarImportes(...plan.cuotas.map((c) => n(c.montoOriginal)));
             if (!igual(capitalCuotas, montoEsperadoCuotas(plan.tipoFinanciacion, n(plan.montoTotalPlanificado), n(plan.montoAnticipo)))) {
                 falla(`${v.numero}: las cuotas no suman el importe del plan`);

@@ -1,6 +1,7 @@
 // Corrección del monto de una venta (AI-063, RN-008, M2): operación explícita, solo INICIADA, sin
 // pagos ni recargos y con el plan en la moneda de la venta (AI-071). Cambia el monto, cierra el plan
 // vigente y crea la versión siguiente sobre el nuevo capital (monto − seña), y registra la corrección.
+// Con la seña en otra moneda (AI-080) no se resta: el capital es el monto y senaConsiderada queda en 0.
 // PUT /ventas sigue sin cambiar el monto con un plan vigente en la moneda de la venta.
 import type { Prisma } from '@prisma/client';
 import { Decimal } from '../generated/prisma/runtime/library';
@@ -107,7 +108,9 @@ export async function corregirMontoVenta(ventaId: number, payload: CorregirMonto
 
     const montoAnterior = new Decimal(venta.monto);
     // Con más de un plan vigente no se elige cuál corregir: M3 (revisión de #434).
-    const planVigente = await planVigenteUnico(tx, ventaId, { select: { id: true, version: true, moneda: true } });
+    const planVigente = await planVigenteUnico(tx, ventaId, {
+      select: { id: true, version: true, moneda: true, montoTotalPlanificado: true },
+    });
     if (planVigente && (planVigente.id !== payload.planVigenteEsperadoId || !montoAnterior.equals(new Decimal(payload.montoEsperado)))) {
       throw conflicto(MENSAJE_CORRECCION_MONTO_DESACTUALIZADA);
     }
@@ -115,6 +118,7 @@ export async function corregirMontoVenta(ventaId: number, payload: CorregirMonto
     if (!planVigente) throw conflicto(MENSAJE_CORRECCION_MONTO_SIN_PLAN);
 
     const base = await assertFinanciacionSinRevision(tx, ventaId, montoAnterior, venta.moneda);
+    // 0 si la venta no tiene seña o si está en otra moneda: no hay tipo de cambio para descontarla (AI-080).
     const sena = new Decimal(base.senaConsiderada);
     const montoNuevo = new Decimal(payload.montoNuevo);
     if (montoNuevo.equals(montoAnterior)) throw errorCon(400, MENSAJE_CORRECCION_MONTO_IGUAL);
@@ -170,7 +174,8 @@ export async function corregirMontoVenta(ventaId: number, payload: CorregirMonto
       montoAnterior: toNum(correccion.montoAnterior),
       montoNuevo: toNum(correccion.montoNuevo),
       senaConsiderada: toNum(correccion.senaConsiderada),
-      capitalAnterior: toNum(new Decimal(correccion.montoAnterior).minus(correccion.senaConsiderada)),
+      // El del plan que se cerró: con la seña en otra moneda, su total no surge de monto − seña (AI-080).
+      capitalAnterior: toNum(planAnterior.montoTotalPlanificado),
       capitalNuevo: toNum(new Decimal(correccion.montoNuevo).minus(correccion.senaConsiderada)),
       moneda: correccion.moneda,
       versionAnterior: correccion.versionAnterior,

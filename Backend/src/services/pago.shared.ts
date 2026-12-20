@@ -8,7 +8,7 @@ export const VENTA_INCLUDE_PAGOS = {
   comprador: { select: { id: true, nombre: true, apellido: true, razonSocial: true } },
   compradores: { select: { id: true, nombre: true, apellido: true, razonSocial: true } },
   inmobiliaria: { select: { id: true, nombre: true } },
-  reservaConsumo: { select: { id: true, sena: true, fechaReserva: true } },
+  reservaConsumo: { select: { id: true, sena: true, monedaSena: true, fechaReserva: true } },
 } as const;
 
 export const PLAN_INCLUDE = {
@@ -21,6 +21,28 @@ export function toNum(val: Decimal | number): number {
 
 export function roundMoney2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+/**
+ * Seña que se descuenta del monto de la venta para un plan en `monedaPlan` (AI-080, #447). Es la única
+ * decisión sobre monedas del circuito de la seña: la usan el alta del plan, el contexto de pagos, la
+ * coherencia de la financiación y, a través de ella, la corrección de monto.
+ *
+ * La seña cuenta solo si su moneda, la de la venta y la del plan son la misma. Devuelve:
+ * - el importe a restar, o 0 si la venta no tiene seña: el plan se controla contra monto − seña;
+ * - null si no aplica: el plan (#430) o la seña están en otra moneda que la venta. No hay tipo de cambio,
+ *   así que la seña no se resta y el plan no se controla contra el monto.
+ * Sin `monedaPlan`, responde para un plan en la moneda de la venta.
+ */
+export function senaImputable(
+  venta: { moneda: Moneda },
+  reserva: { sena: Decimal.Value | null; monedaSena: Moneda } | null | undefined,
+  monedaPlan: Moneda = venta.moneda
+): Decimal | null {
+  if (monedaPlan !== venta.moneda) return null;
+  const sena = new Decimal(reserva?.sena ?? 0);
+  if (!reserva || sena.lte(0)) return new Decimal(0);
+  return reserva.monedaSena === venta.moneda ? sena : null;
 }
 
 export type PagoUserContext = {
@@ -72,6 +94,7 @@ export type BaseFinanciacion = {
   causa: CausaRevisionFinanciacion | null;
   /** Total del plan inicial; null si la venta no tiene planes. */
   montoPlanInicial: number | null;
+  /** Seña que se descuenta del monto (`senaImputable`); 0 si no hay o si está en otra moneda (AI-080). */
   senaConsiderada: number;
 };
 
@@ -128,6 +151,10 @@ const igualMonto = (a: Decimal.Value, b: Decimal.Value) => new Decimal(a).equals
  *   CORRECCION_MONTO) en ese caso no encaja: la corrección solo existe con monedas iguales →
  *   CORRECCION_MONTO_INCONSISTENTE. La conservación del saldo entre versiones y las cuotas frente al
  *   importe de su versión se comprueban siempre: son importes en la moneda del plan.
+ * - Planes en la moneda de la venta con la seña en otra (AI-080): el plan inicial tampoco se compara con
+ *   el monto. La corrección de monto sí existe: rehace el plan por el monto nuevo, sin restar la seña, y
+ *   registra senaConsiderada = 0. De esa cadena se comprueba que los montos encadenen, que termine en el
+ *   monto actual y que cada versión creada por una corrección sea por el monto que esa corrección registró.
  */
 export async function evaluarBaseFinanciacion(
   db: Prisma.TransactionClient,
@@ -151,15 +178,17 @@ export async function evaluarBaseFinanciacion(
         versionAnterior: true, versionNueva: true,
       },
     }),
-    db.reserva.findUnique({ where: { ventaId }, select: { sena: true } }),
+    db.reserva.findUnique({ where: { ventaId }, select: { sena: true, monedaSena: true } }),
     db.cuotaPlanPago.groupBy({
       by: ['planPagoId'], where: { planPago: { ventaId } }, _sum: { montoTotalExigible: true, montoOriginal: true },
     }),
     db.pagoRegistrado.groupBy({ by: ['planPagoId'], where: { ventaId }, _sum: { monto: true } }),
   ]);
-  const sena = reserva?.sena != null && new Decimal(reserva.sena).gt(0) ? new Decimal(reserva.sena) : new Decimal(0);
   const porVersion = new Map(planes.map((p) => [p.version, p]));
   const planInicial = porVersion.get(1);
+  // null: el plan o la seña están en otra moneda y no hay monto − seña contra el cual controlar.
+  const senaDelPlan = senaImputable({ moneda: monedaVenta }, reserva, planInicial?.moneda);
+  const sena = senaDelPlan ?? new Decimal(0);
   const base = { montoPlanInicial: planInicial ? toNum(planInicial.montoTotalPlanificado) : null, senaConsiderada: sena.toNumber() };
   if (planes.length === 0) return { coherente: true, causa: null, ...base };
   if (planes.filter((p) => p.esVigente).length > 1) {
@@ -176,13 +205,12 @@ export async function evaluarBaseFinanciacion(
   if (planes.some((p) => p.moneda !== monedaPlanes)) {
     return { coherente: false, causa: 'MONEDA_PLANES_DISTINTAS', ...base };
   }
-  // `monedaVenta` es obligatoria en el tipo; el control de null solo tolera dobles de prueba sin moneda.
-  const mismaMonedaQueVenta = monedaVenta == null || monedaPlanes === monedaVenta;
+  const mismaMonedaQueVenta = monedaPlanes === monedaVenta;
 
   const registradas = new Set(correcciones.map((c) => c.versionNueva));
   if (mismaMonedaQueVenta) {
     const montoInicial = correcciones.length > 0 ? correcciones[0].montoAnterior : montoVenta;
-    if (!igualMonto(new Decimal(planInicial.montoTotalPlanificado).plus(sena), montoInicial)) {
+    if (senaDelPlan != null && !igualMonto(new Decimal(planInicial.montoTotalPlanificado).plus(sena), montoInicial)) {
       return { coherente: false, causa: 'PLAN_INICIAL_NO_COINCIDE', ...base };
     }
 
@@ -195,7 +223,7 @@ export async function evaluarBaseFinanciacion(
         igualMonto(c.montoAnterior, montoEsperado) &&
         igualMonto(c.senaConsiderada, sena) &&
         c.moneda === anterior.moneda && c.moneda === nuevo.moneda &&
-        igualMonto(anterior.montoTotalPlanificado, new Decimal(c.montoAnterior).minus(sena)) &&
+        (senaDelPlan == null || igualMonto(anterior.montoTotalPlanificado, new Decimal(c.montoAnterior).minus(sena))) &&
         igualMonto(nuevo.montoTotalPlanificado, new Decimal(c.montoNuevo).minus(sena));
       if (!encaja) return { coherente: false, causa: 'CORRECCION_MONTO_INCONSISTENTE', ...base };
       montoEsperado = c.montoNuevo;
