@@ -5950,3 +5950,50 @@ Se aceptan la eliminación de los dos botones, la eliminación de la selección 
 - `frontend/src/pages/Inmobiliarias.jsx`
 - `frontend/src/pages/Personas.jsx`
 - Issue #456
+
+
+### AI-080 — Moneda propia de la seña de la reserva (#447)
+
+**Fecha:** 2026-12-20
+**Área:** Backend / Reservas, Ventas, Pagos, Prisma; Frontend / Reservas y Pagos
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+La seña estaba, por definición, en la moneda de la reserva (AI-067). El Club recibe señas en pesos por ofertas en dólares y no tenía cómo registrarlas. Además, la seña se resta del monto de la venta para calcular el plan inicial y para decidir si una financiación requiere revisión (AI-063), y esa resta solo tiene sentido en la misma moneda.
+
+#### Prompt / intención
+
+Implementar la decisión del Club (C-04/R-07), ya tomada: la seña puede estar en una moneda distinta de la oferta y no se convierte. La seña cuenta solo si la moneda de la seña, la de la venta y la del plan coinciden; si no, no se resta, el plan no se controla contra el monto y la venta no queda en revisión por eso. Fuera de alcance: tipo de cambio, moneda del precio de lista y reporte de ventas por período.
+
+#### Propuesta generada por IA
+
+- **Datos:** `Reserva.monedaSena`, obligatoria. La migración la completa con la moneda de cada reserva, que es la que la seña tenía por definición. No cambia importes. Sin `DEFAULT` en la base: el valor por defecto depende de cada reserva y lo pone el servicio. La venta no guarda una copia, porque ya lee la seña de la reserva que consumió.
+- **Una sola regla:** `senaImputable` (`pago.shared.ts`) devuelve el importe que se descuenta, 0 si no hay seña, o `null` si la seña o el plan están en otra moneda que la venta. La usan el alta del plan inicial, el contexto de pagos, la revisión de la financiación, la corrección de monto y la verificación del seed de staging.
+- **Revisión (M3):** con la seña en otra moneda no se comparan el plan inicial ni el plan previo a una corrección. Se siguen comprobando el encadenamiento de las correcciones, los saldos refinanciados, la suma de las cuotas y las versiones.
+- **Corrección de monto:** con la seña en otra moneda, la versión nueva es por el monto nuevo completo y `senaConsiderada` queda en 0.
+- **Reserva consumida:** `monedaSena` se suma a las condiciones protegidas de AI-063: no cambia desde que una venta consume la reserva, aunque todavía no haya plan ni pagos.
+- **Pantallas:** selector de moneda de la seña en el alta y la edición, que sigue a la moneda de la oferta hasta que se lo elige y no vacía el importe; la seña en su moneda en fichas, tabla, plan y pagos; aviso y total libre en el formulario del plan.
+
+#### Validación humana
+
+La regla de negocio es del Club. La implementación y los puntos de la sección siguiente están pendientes de revisión en el PR.
+
+#### Decisión adoptada
+
+La seña no se convierte ni se suma a importes de otra moneda. A confirmar en la revisión del PR:
+
+- **Despliegue:** entre la migración y la promoción del backend nuevo, y después de un rollback de la aplicación, el backend anterior no puede crear reservas, porque no conoce la columna obligatoria. Las lecturas, las ediciones y las ventas siguen funcionando. Como la migración contiene `SET NOT NULL`, el CD se detiene hasta que el equipo apruebe la estrategia y la agregue a `.github/cd/migraciones-aprobadas.txt`. Este cambio no la agrega.
+- **Monto de la venta:** sigue bloqueado para la edición común mientras haya un plan vigente en su moneda, aunque la seña esté en otra. Se corrige con la corrección de monto.
+- **Moneda de la oferta:** con seña registrada sigue sin poder rectificarse (AI-067), también si la seña está en otra moneda.
+
+Pendiente, sin cambios en esta entrega: el filtro por seña del listado de reservas compara importes sin distinguir la moneda y su etiqueta dice "USD".
+
+#### Evidencia / archivos relacionados
+
+- Migración: `Backend/prisma/migrations/20261220120000_moneda_sena_reserva/`. Se probó sobre los datos del seed en una base descartable: 6 reservas en USD y 3 en ARS conservaron su moneda, y `prisma migrate diff` no encontró diferencias con el schema.
+- Backend: `src/services/pago.shared.ts`, `pago.service.ts`, `pagoCorreccionMonto.service.ts`, `reserva.service.ts`, `venta.service.ts`, `src/validations/reserva.validation.ts`, `documents/documentacionApi.yaml`.
+- Frontend: `src/components/Cards/Reservas/`, `src/components/Cards/Ventas/VentaVerCard.jsx`, `src/components/Pagos/PlanCrearForm.jsx`, `src/pages/VentaPagosPage.jsx`, `src/lib/api/reservas.js` y `ventas.js`, `src/utils/ventaState.js`.
+- Documentación: RN-002 y RN-008 en `docs/domain/reglas-negocio.md`.
+- Tests nuevos: `pago.senaImputable.test.ts`, `reservas.monedaSena.int.test.ts`, `ReservaMonedaSena.test.jsx`, `reservas.monedaSena.test.js`; casos nuevos en los de planes, pagos y ventas.
+- Validación local: typecheck y compilación del backend; unitarias del backend (4.857; 66 de 9 suites HTTP agotaron los 5 s con la máquina cargada y pasaron al repetirlas aisladas); integración completa sobre PostgreSQL 17 descartable, 608/608 (35 suites); frontend con Vitest (633; un caso de `Inmobiliarias.test.jsx` agotó los 5 s y pasó aislado), ESLint sin errores nuevos, `test:preparation` 9/9 y build. Sin recorrido manual en navegador ni pruebas en staging.
