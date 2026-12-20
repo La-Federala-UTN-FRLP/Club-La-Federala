@@ -116,6 +116,28 @@ describe("VentaPagosPage — venta en USD con plan en ARS (#430)", () => {
   });
 });
 
+// AI-080 (#447): la seña puede estar en otra moneda que la venta, aunque el plan esté en la de la venta.
+describe("VentaPagosPage — venta y plan en USD con la seña en ARS", () => {
+  it("cada importe en su moneda, con el indicador y la nota de que la seña no se descuenta", async () => {
+    const base = contexto("USD", "USD");
+    getPagosContextByVentaId.mockResolvedValue({
+      ...base,
+      pagos: base.pagos.map((p) => (p.esPagoPrevioReserva ? { ...p, monto: 1500000, moneda: "ARS" } : p)),
+      planificacion: { ...base.planificacion, montoSenaReserva: 1500000, monedaSenaReserva: "ARS", saldoAPlanificar: null },
+    });
+    renderPagina();
+    await screen.findByText("Pagos — Venta CCLF-2026-20");
+    expect(screen.getByTestId("indicador-monedas").textContent).toBe("Venta en USD · seña en ARS");
+    expect(resumen("Monto pagado")).toBe("US$ 1.000.000,00");
+    expect(texto(screen.getByTestId("nota-sena-otra-moneda").textContent)).toBe(
+      "Los importes del resumen están en USD, la moneda del plan. La seña de la reserva ($ 1.500.000,00) está en otra moneda que la venta: no se suma ni se descuenta."
+    );
+    const filas = within(screen.getAllByRole("table")[1]).getAllByRole("row").map((r) => texto(r.textContent));
+    expect(filas.find((f) => f.includes("Seña"))).toContain("$ 1.500.000,00");
+    expect(filas.find((f) => f.includes("Seña"))).not.toContain("US$");
+  });
+});
+
 describe("VentaPagosPage — misma moneda", () => {
   it("sin indicador ni nota de la seña", async () => {
     getPagosContextByVentaId.mockResolvedValue(contexto("ARS", "ARS"));

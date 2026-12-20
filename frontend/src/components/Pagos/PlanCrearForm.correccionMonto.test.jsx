@@ -48,6 +48,21 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
 });
 
+// AI-080 (#447): la seña en otra moneda no se resta; el plan se rehace por el monto nuevo.
+describe("PlanCrearForm — corrección del monto con la seña en otra moneda", () => {
+  it("muestra la seña en su moneda, el capital del plan vigente y arma el cronograma por el monto nuevo", async () => {
+    const user = userEvent.setup();
+    corregirMontoVenta.mockResolvedValue({ success: true });
+    renderForm({ ...contexto, moneda: "USD", sena: 0, senaSinDescontar: { monto: 1500000, moneda: "ARS" }, capitalActual: 8600 });
+
+    expect(screen.getByTestId("correccion-sena").textContent.replace(/\u00a0/g, " ")).toBe("$ 1.500.000,00 (en otra moneda: no se descuenta)");
+    expect(screen.getByTestId("correccion-capital-anterior")).toHaveTextContent(/8\.600/);
+    await completar(user);
+    expect(screen.getByTestId("correccion-capital-nuevo")).toHaveTextContent(/11\.000/);
+    expect(document.querySelector('input[name="cuotas.0.montoOriginal"]').value).toBe("11000.00");
+  });
+});
+
 describe("PlanCrearForm — corrección del monto de la venta", () => {
   it("muestra el monto anterior, la seña, el capital anterior, el plan vigente y el aviso de historial", () => {
     renderForm();

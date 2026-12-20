@@ -208,6 +208,15 @@ export function monedaDelPlanVigente(venta) {
 }
 
 /**
+ * La seña está en otra moneda que la venta (AI-080, #447): no hay tipo de cambio, así que no se descuenta
+ * del monto y el plan no se controla contra él. El backend decide igual (`senaImputable`). Sin seña, o sin
+ * alguna de las monedas en la respuesta, false.
+ */
+export function senaEnOtraMoneda(sena, monedaSena, monedaVenta) {
+  return Number(sena) > 0 && Boolean(monedaSena) && Boolean(monedaVenta) && monedaSena !== monedaVenta;
+}
+
+/**
  * Bloqueo del monto por el plan (#399, RN-008): solo con un plan vigente en la moneda de la venta, que
  * se armó sobre ese monto. Un plan en otra moneda no lo bloquea (AI-071); el backend decide igual.
  * Sin moneda de la venta en la respuesta, se bloquea con cualquier plan vigente (criterio conservador).
