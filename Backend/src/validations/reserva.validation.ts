@@ -13,7 +13,8 @@ import { idDelBody, numeroDelBody, tieneAlgunCampo, ACTUALIZAR_SIN_CAMPOS } from
 
 const dineroDelBody = numeroDelBody('El monto debe ser un número').pipe(z.number().min(0, 'El monto no puede ser negativo')); // permite 0
 const dineroPositivoDelBody = numeroDelBody('El monto debe ser un número').pipe(z.number().positive('El monto debe ser mayor a 0')); // estricto > 0
-// AI-067: moneda pactada de la reserva (oferta, contraofertas y seña), sin conversiones.
+// AI-067: moneda pactada de la reserva (oferta y contraofertas). La seña tiene la suya, `monedaSena`
+// (AI-080). Sin conversiones.
 const monedaEnum = z.enum(['ARS', 'USD']);
 
 // Acepto que venga tipo Date o string y lo normalizo a ISO que es la forma estandarizada .
@@ -36,6 +37,7 @@ export const createReservaSchema = z.object({
   clienteId: idDelBody('del cliente'),                   // FK obligatoria
   inmobiliariaId: idDelBody('de la inmobiliaria').optional().nullable(), // FK opcional (nullable por si lo vendio el club de campo y ninguna inm en el medio")
   sena: dineroDelBody.optional().nullable(),
+  monedaSena: monedaEnum.optional(), // AI-080: por defecto, la moneda de la reserva
   numero: z.string().min(3, 'El número de reserva es obligatorio').max(30, 'El número de reserva es demasiado largo').trim(),
   ofertaInicial: dineroPositivoDelBody, // Oferta inicial obligatoria
   moneda: monedaEnum.optional(), // USD por defecto
@@ -54,6 +56,8 @@ export const updateReservaSchema = z.object({
   clienteId: idDelBody('del cliente').optional(),                   // FK obligatoria
   inmobiliariaId: idDelBody('de la inmobiliaria').optional().nullable(), // FK opcional (nullable por si lo vendio el club de campo y ninguna inm en el medio")
   sena: dineroDelBody.optional().nullable(), // Permitir null para eliminar la seña
+  // AI-080: independiente de `moneda`. Si una venta ya consumió la reserva, el servicio da 409.
+  monedaSena: monedaEnum.optional(),
   estado: z.enum(['ACTIVA', 'CANCELADA', 'ACEPTADA', 'RECHAZADA', 'CONTRAOFERTA', 'EXPIRADA']).optional(),
   numero: z.string().min(3, 'El número de reserva es obligatorio').max(30, 'El número de reserva es demasiado largo').trim().optional(),
   fechaFinReserva: isoDate.optional(), // Fecha de fin de la reserva

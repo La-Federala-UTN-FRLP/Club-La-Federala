@@ -284,6 +284,7 @@ async function upsertReserva(def: ReservaDef, dato: string, casos: string) {
     clienteId: def.clienteId,
     inmobiliariaId: def.inmobiliaria.id,
     sena: Math.round(def.ofertaInicial * 0.1),
+    monedaSena: def.moneda ?? Moneda.USD,
     // AI-067: se reescribe en cada corrida, así una rectificación hecha durante QA no persiste.
     moneda: def.moneda ?? Moneda.USD,
     ofertaInicial: def.ofertaInicial,

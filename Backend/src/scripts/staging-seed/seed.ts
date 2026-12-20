@@ -227,7 +227,7 @@ export async function applyPlan(ctx: Ctx, plan: Plan, opts: { publicKeyB64?: str
             numero: r.numero, fechaReserva: r.fechaReserva, estado: r.estado, estadoOperativo: 'OPERATIVO', loteId: loteId(r.slot),
             clienteId: ids.personas.get(r.cliente)!, inmobiliariaId: inmo?.id ?? null, sena: r.sena, fechaFinReserva: r.fechaFinReserva,
             loteEstadoAlCrear: r.loteEstadoAlCrear, ofertaInicial: r.ofertas[0].monto, ofertaActual: r.ofertas[r.ofertas.length - 1].monto,
-            moneda: r.moneda ?? 'USD',
+            moneda: r.moneda ?? 'USD', monedaSena: r.moneda ?? 'USD',
             ventaId, createdAt: r.fechaReserva,
             ofertas: { create: r.ofertas.map((o) => ({
                 monto: o.monto, motivo: o.motivo, ownerType: o.owner, createdAt: o.fecha,

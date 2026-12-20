@@ -146,6 +146,16 @@ describe('updateReservaSchema', () => {
         }
     });
 
+    // AI-080 (#447)
+    test('monedaSena: opcional, solo ARS o USD, en el alta y en la edición', () => {
+        const alta = (extra: object) => createReservaSchema.safeParse({ ...buildValidReservaInput({}), ...extra });
+        expect(alta({}).data).not.toHaveProperty('monedaSena');
+        expect(alta({ monedaSena: 'ARS' }).data).toMatchObject({ monedaSena: 'ARS' });
+        expectFailedAt(alta({ monedaSena: 'EUR' }), ['monedaSena']);
+        expect(updateReservaSchema.safeParse({ monedaSena: 'USD' }).data).toEqual({ monedaSena: 'USD' });
+        expectFailedAt(updateReservaSchema.safeParse({ monedaSena: null }), ['monedaSena']);
+    });
+
     test('acepta sena null para eliminar seña', () => {
         const result = updateReservaSchema.safeParse({ sena: null });
         expect(result.success).toBe(true);
