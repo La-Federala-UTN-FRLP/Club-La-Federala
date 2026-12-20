@@ -33,17 +33,22 @@ export default function ReservaVerCard({
     v === undefined ||
     (typeof v === "string" && v.trim().length === 0);
 
-  const fmtMoney = (val) => {
+  const monedaOferta = res?.moneda || "USD";
+  // AI-080: la seña tiene su propia moneda; sin el dato, la de la reserva.
+  const monedaSena = res?.monedaSena || monedaOferta;
+  const monedasDistintas = Number(res?.seña) > 0 && monedaSena !== monedaOferta;
+
+  const fmtMoney = (val, moneda = monedaOferta) => {
     if (isBlank(val)) return NA;
     const n =
       typeof val === "number"
         ? val
         : Number(String(val).replace(/[^\d.-]/g, ""));
     if (!isFinite(n)) return NA;
-    // AI-067: en la moneda pactada de la reserva, con centavos.
+    // AI-067: por defecto en la moneda pactada de la reserva, con centavos.
     return n.toLocaleString("es-AR", {
       style: "currency",
-      currency: res?.moneda || "USD",
+      currency: moneda,
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
@@ -131,7 +136,8 @@ export default function ReservaVerCard({
     // Agregamos el plazo aquí
     ["PLAZO DE RESERVA", plazoReserva], 
     ["OFERTA INICIAL", res?.ofertaInicial != null ? fmtMoney(res.ofertaInicial) : NA],
-    ["SEÑA", res?.seña != null ? fmtMoney(res.seña) : NA],
+    ["SEÑA", res?.seña != null ? fmtMoney(res.seña, monedaSena) : NA],
+    ...(monedasDistintas ? [["MONEDAS", `Oferta en ${monedaOferta} · seña en ${monedaSena}`]] : []),
     // Se quitaron las filas de fechas de actualización/creación
   ];
 
