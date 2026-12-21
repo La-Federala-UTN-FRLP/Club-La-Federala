@@ -257,13 +257,18 @@ export default function ReservaEditarCard({
     // Seña
     const initialSena = detalle?.seña != null ? Number(detalle.seña) : detalle?.sena != null ? Number(detalle.sena) : undefined;
     const currentSena = data.montoSeña; // el form field se llama montoSeña en schema
-    if (currentSena !== initialSena) {
-       patch.seña = currentSena ?? null; // Si es undefined/null enviar null
-       // AI-080: el importe va con la moneda en la que se lo vio, para que no se reinterprete si otra
-       // edición la cambió. Reenviar la misma no es un cambio.
-       if (detalle?.monedaSena) patch.monedaSena = monedaSena;
+    const cambiaImporteSena = currentSena !== initialSena;
+    const cambiaMonedaSena = monedaSena !== monedaSenaActual;
+    if (cambiaImporteSena) patch.seña = currentSena ?? null; // Si es undefined/null enviar null
+    // AI-080: la moneda solo se envía si el usuario la cambió; así, editar solo el importe no reenvía
+    // una moneda vieja que pise la de otra edición.
+    if (cambiaMonedaSena) patch.monedaSena = monedaSena;
+    // La seña (importe y moneda) que se vio al abrir el formulario: si otra operación la cambió, el
+    // servidor responde 409 en lugar de aplicar el importe en otra moneda o pisar ese cambio.
+    if (cambiaImporteSena || cambiaMonedaSena) {
+      patch.senaEsperada = initialSena ?? null;
+      if (detalle?.monedaSena) patch.monedaSenaEsperada = detalle.monedaSena;
     }
-    if (monedaSena !== monedaSenaActual) patch.monedaSena = monedaSena;
 
     // AI-067: rectificación de moneda con la oferta acordada en la nueva moneda (no se convierte).
     if (monedaNueva && detalle?.moneda && monedaNueva !== detalle.moneda) {

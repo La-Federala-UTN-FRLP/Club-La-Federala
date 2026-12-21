@@ -894,6 +894,27 @@ describe('updateReserva', () => {
         expect(txMock.reserva.update.mock.calls[0][0].data).toEqual({ monedaSena: 'ARS' });
     });
 
+    // AI-080 (revisión del PR #459): la seña que vio el formulario se compara, no se escribe. La
+    // concurrencia real se prueba sobre PostgreSQL en reservas.monedaSena.int.test.ts.
+    test.each(['ADMINISTRADOR', 'INMOBILIARIA'])('seña esperada vigente: aplica el cambio sin escribir los esperados (%s)', async (rol) => {
+        prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow());
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow({ sena: new Prisma.Decimal('1000.00'), monedaSena: 'USD', moneda: 'USD' }));
+        txMock.reserva.update.mockResolvedValue(buildReservaRow({ sena: 1200 }));
+        await updateReserva(1, { sena: 1200, senaEsperada: 1000, monedaSenaEsperada: 'USD' }, buildUser(rol as any, 5));
+        expect(txMock.reserva.update.mock.calls[0][0].data).toEqual({ sena: 1200 });
+    });
+
+    test.each([
+        ['otro importe', { senaEsperada: 900, monedaSenaEsperada: 'USD' }],
+        ['otra moneda', { senaEsperada: 1000, monedaSenaEsperada: 'ARS' }],
+        ['sin seña', { senaEsperada: null, monedaSenaEsperada: 'USD' }],
+    ])('seña esperada desactualizada (%s): 409 sin escribir', async (_caso, esperada) => {
+        prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow());
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow({ sena: new Prisma.Decimal('1000.00'), monedaSena: 'USD', moneda: 'USD' }));
+        await expectStatus(() => updateReserva(1, { sena: 1200, ...esperada } as any, buildUser('ADMINISTRADOR')), 409);
+        expect(txMock.reserva.update).not.toHaveBeenCalled();
+    });
+
     // D1: la reserva histórica conserva su inmobiliaria aunque esté ELIMINADO; un update que no la
     // reasigna (reasignar no está permitido) no consulta su estado ni se bloquea.
     test('reserva histórica de una inmobiliaria ELIMINADO: update sin reasignar se aplica', async () => {

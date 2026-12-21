@@ -386,6 +386,13 @@ export const updateReserva = async (id, payload) => {
   if (payload.monedaSena !== undefined && payload.monedaSena !== null) {
     body.monedaSena = payload.monedaSena;
   }
+  // AI-080: la seña que vio el formulario (null = sin seña); el servidor la compara y no la escribe.
+  if (payload.senaEsperada !== undefined) {
+    body.senaEsperada = payload.senaEsperada === null ? null : Number(payload.senaEsperada);
+  }
+  if (payload.monedaSenaEsperada !== undefined && payload.monedaSenaEsperada !== null) {
+    body.monedaSenaEsperada = payload.monedaSenaEsperada;
+  }
   if (payload.ofertaInicial !== undefined && payload.ofertaInicial !== null) {
     body.ofertaInicial = Number(payload.ofertaInicial);
   }

@@ -71,21 +71,49 @@ describe("ReservaEditarCard", () => {
   };
   const guardar = (user) => user.click(screen.getByRole("button", { name: "Guardar cambios" }));
 
-  it("cambiar solo la moneda de la seña envía solo monedaSena", async () => {
+  // Revisión del PR #459: cada cambio de la seña lleva el par (importe, moneda) que se vio al abrir; la
+  // moneda solo viaja como valor nuevo si el usuario la cambió.
+  const VISTA = { senaEsperada: 1500000, monedaSenaEsperada: "ARS" };
+
+  it("cambiar solo la moneda de la seña envía la moneda nueva y la seña que se vio", async () => {
     const user = userEvent.setup();
     await abrir(reserva);
     expect(selSena().value).toBe("ARS");
     await user.selectOptions(selSena(), "USD");
     await guardar(user);
-    expect(updateReserva).toHaveBeenCalledWith(3, { monedaSena: "USD" });
+    expect(updateReserva).toHaveBeenCalledWith(3, { monedaSena: "USD", ...VISTA });
   });
 
-  it("cambiar el importe lo envía con la moneda en la que se ve, sin tocar la de la oferta", async () => {
+  it("cambiar solo el importe no reenvía la moneda: manda la que se vio como esperada", async () => {
     const user = userEvent.setup();
     const sena = await abrir(reserva);
     fireEvent.change(sena, { target: { value: "1600000" } });
     await guardar(user);
-    expect(updateReserva).toHaveBeenCalledWith(3, { seña: 1600000, monedaSena: "ARS" });
+    expect(updateReserva).toHaveBeenCalledWith(3, { seña: 1600000, ...VISTA });
+  });
+
+  it("sin cambios en la seña no envía ni la seña ni los esperados", async () => {
+    const user = userEvent.setup();
+    await abrir(reserva);
+    const numero = screen.getByPlaceholderText("Ej: RES-2025-01");
+    await user.clear(numero);
+    await user.type(numero, "R-002");
+    await guardar(user);
+    expect(updateReserva).toHaveBeenCalledWith(3, { numero: "R-002" });
+  });
+
+  it("409 porque otra edición cambió la seña: muestra el aviso y no cierra", async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn();
+    getReservaById.mockResolvedValue({ success: true, data: reserva });
+    updateReserva.mockRejectedValue(Object.assign(new Error("La seña de la reserva cambió mientras se editaba"), { status: 409 }));
+    render(<ReservaEditarCard open reservaId={3} onCancel={onCancel} onSaved={vi.fn()} />);
+    const sena = await screen.findByRole("spinbutton", { name: "Seña" });
+    await waitFor(() => expect(sena).toHaveValue(1500000));
+    fireEvent.change(sena, { target: { value: "1600000" } });
+    await guardar(user);
+    expect(await screen.findByText(/La seña de la reserva cambió mientras se editaba/)).toBeInTheDocument();
+    expect(onCancel).not.toHaveBeenCalled();
   });
 
   it("sin seña: al rectificar la moneda de la oferta, la de la seña la sigue", async () => {
@@ -95,7 +123,9 @@ describe("ReservaEditarCard", () => {
     expect(selSena().value).toBe("ARS");
     await user.type(screen.getByRole("spinbutton", { name: "Oferta acordada en ARS" }), "9000000");
     await guardar(user);
-    expect(updateReserva).toHaveBeenCalledWith(3, { moneda: "ARS", ofertaInicial: 9000000, monedaSena: "ARS" });
+    expect(updateReserva).toHaveBeenCalledWith(3, {
+      moneda: "ARS", ofertaInicial: 9000000, monedaSena: "ARS", senaEsperada: null, monedaSenaEsperada: "USD",
+    });
   });
 
   it("consumida por una venta: selector deshabilitado, con su moneda y la explicación", async () => {

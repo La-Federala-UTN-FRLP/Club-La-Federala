@@ -716,7 +716,8 @@ paths:
         bloqueado, así que una venta que consume la reserva y una edición concurrente no se pisan (la
         venta también exige que la reserva conserve el cliente validado). Reactivar exige, al
         confirmar, que el lote siga Disponible o En Promoción, sin otra reserva vigente ni prioridad
-        activa (409).
+        activa (409). La seña (importe y moneda) se edita con control optimista: si `senaEsperada` o
+        `monedaSenaEsperada` ya no coinciden con la seña vigente, 409 sin cambios (AI-080).
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ sesion: [] }]
       requestBody:
@@ -1290,7 +1291,10 @@ paths:
         (`CorreccionMontoVenta`). La moneda es la del plan vigente, que tiene que ser la de la venta:
         con el plan en otra moneda, 409 (no hay tipo de cambio para recalcular monto − seña; el monto
         se corrige con `PUT /ventas/{id}` y, si hace falta, se reemplaza el plan; AI-071). Con la seña en otra
-        moneda (AI-080) no se resta: el plan nuevo es por el monto nuevo y `senaConsiderada` es 0. `montoEsperado` y
+        moneda que la venta (AI-080) no se resta (`senaConsiderada` es 0) y el operador indica el importe del
+        plan nuevo en `montoTotalPlanificado`: obligatorio (400 si falta), positivo y no mayor que el monto
+        nuevo (400); no hay tipo de cambio para calcularlo. Sin seña o con la seña en la moneda de la venta,
+        el importe lo calcula el servidor y enviarlo es 400. `montoEsperado` y
         `planVigenteEsperadoId` son los que el operador estaba viendo: si cambiaron, 409 sin escrituras.
         CON_BOLETO, ESCRITURADO, CANCELADA o eliminada → 409. Monto nuevo igual al actual o capital
         no positivo → 400. No modifica la reserva (oferta, seña, cliente). `PUT /ventas/{id}` sigue
@@ -3788,12 +3792,29 @@ components:
           allOf: [{ $ref: '#/components/schemas/IdEntrada' }]
           nullable: true
           description: No se puede cambiar (400)
-        sena: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], nullable: true, description: null quita la seña }
+        sena:
+          allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
+          nullable: true
+          description: >-
+            null quita la seña. Sin `monedaSena` ni `monedaSenaEsperada`, el importe se entiende en la moneda
+            de la reserva (AI-067: `moneda` si viene, o la vigente); si la seña está en otra, 409 sin cambios:
+            el importe no se reinterpreta en otra moneda (AI-080).
         monedaSena:
           allOf: [{ $ref: '#/components/schemas/Moneda' }]
           description: >-
             Moneda de la seña (AI-080), independiente de `moneda`: cambiar una no cambia la otra. Con la
             reserva consumida por una venta no se modifica (409), igual que `sena`.
+        senaEsperada:
+          allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
+          nullable: true
+          description: >-
+            Importe de la seña que se vio al abrir el formulario (null = sin seña). No se escribe. Con
+            `monedaSenaEsperada`, es el control de edición concurrente de la seña (AI-080): si al confirmar,
+            con el lote bloqueado, el importe o la moneda vigentes son otros, 409 sin cambios. Solo se
+            compara si el pedido cambia `sena` o `monedaSena`.
+        monedaSenaEsperada:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: Moneda de la seña que se vio al abrir el formulario (AI-080). Ver `senaEsperada`.
         estado: { $ref: '#/components/schemas/EstadoReserva' }
         numero: { type: string, minLength: 3, maxLength: 30 }
         fechaFinReserva: { $ref: '#/components/schemas/FechaEntrada' }
@@ -4062,8 +4083,9 @@ components:
       type: object
       required: [montoEsperado, montoNuevo, planVigenteEsperadoId, motivo, nombre, tipoFinanciacion, cantidadCuotas, fechaInicio, cuotas]
       description: >-
-        Mismas reglas de cuotas que PlanPagoCrear; el total lo fija el servidor (monto nuevo − seña, o el
-        monto nuevo si la seña está en otra moneda; AI-080).
+        Mismas reglas de cuotas que PlanPagoCrear. El total lo fija el servidor (monto nuevo − seña), salvo
+        con la seña en otra moneda que la venta: ahí lo indica el operador en `montoTotalPlanificado`
+        (AI-080, revisión del PR #459).
       properties:
         montoEsperado:
           allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
@@ -4081,6 +4103,12 @@ components:
         descripcion: { type: string }
         montoAnticipo: { $ref: '#/components/schemas/NumeroEntrada' }
         observaciones: { type: string }
+        montoTotalPlanificado:
+          allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
+          description: >-
+            Importe del plan nuevo, en la moneda de la venta. Solo con la seña en otra moneda que la venta
+            (AI-080): obligatorio, mayor que 0 y no mayor que `montoNuevo`; las cuotas deben sumarlo. Si no,
+            no se envía (400).
     CorreccionMontoVenta:
       type: object
       description: >-
@@ -4112,7 +4140,11 @@ components:
             montoNuevo: { type: number }
             senaConsiderada: { type: number }
             capitalAnterior: { type: number, description: Total del plan que se cerró. }
-            capitalNuevo: { type: number }
+            capitalNuevo:
+              type: number
+              description: >-
+                Total del plan creado: monto nuevo − seña o, con la seña en otra moneda, el importe que indicó
+                el operador (AI-080).
             moneda: { $ref: '#/components/schemas/Moneda' }
             versionAnterior: { type: integer }
             versionNueva: { type: integer }

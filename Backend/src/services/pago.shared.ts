@@ -24,6 +24,16 @@ export function roundMoney2(n: number): number {
 }
 
 /**
+ * Importe admisible para la versión que crea una corrección de monto con la seña en otra moneda (AI-080,
+ * opción C): positivo y sin superar el monto nuevo de la venta, en la misma moneda. Lo usan la corrección
+ * y la coherencia de la cadena, para que decidan igual.
+ */
+export function capitalCorreccionAdmisible(capital: Decimal.Value, montoNuevo: Decimal.Value): boolean {
+  const c = new Decimal(capital);
+  return c.gt(0) && c.lte(montoNuevo);
+}
+
+/**
  * Seña que se descuenta del monto de la venta para un plan en `monedaPlan` (AI-080, #447). Es la única
  * decisión sobre monedas del circuito de la seña: la usan el alta del plan, el contexto de pagos, la
  * coherencia de la financiación y, a través de ella, la corrección de monto.
@@ -96,6 +106,11 @@ export type BaseFinanciacion = {
   montoPlanInicial: number | null;
   /** Seña que se descuenta del monto (`senaImputable`); 0 si no hay o si está en otra moneda (AI-080). */
   senaConsiderada: number;
+  /**
+   * La venta tiene seña y está en otra moneda que la venta (AI-080): no se descuenta y, en una corrección
+   * de monto, el importe del plan nuevo lo determina el operador (revisión del PR #459, opción C).
+   */
+  senaEnOtraMoneda: boolean;
 };
 
 // #401 (AI-064): igualdad exacta. La tolerancia anterior de 0,01 no era una regla aprobada y ocultaba
@@ -152,9 +167,12 @@ const igualMonto = (a: Decimal.Value, b: Decimal.Value) => new Decimal(a).equals
  *   CORRECCION_MONTO_INCONSISTENTE. La conservación del saldo entre versiones y las cuotas frente al
  *   importe de su versión se comprueban siempre: son importes en la moneda del plan.
  * - Planes en la moneda de la venta con la seña en otra (AI-080): el plan inicial tampoco se compara con
- *   el monto. La corrección de monto sí existe: rehace el plan por el monto nuevo, sin restar la seña, y
- *   registra senaConsiderada = 0. De esa cadena se comprueba que los montos encadenen, que termine en el
- *   monto actual y que cada versión creada por una corrección sea por el monto que esa corrección registró.
+ *   el monto. La corrección de monto sí existe, sin restar la seña (senaConsiderada = 0), y el importe de
+ *   la versión nueva lo determina el operador (opción C, revisión del PR #459): no hay tipo de cambio para
+ *   saber cuánto de la seña cubre la venta. De esa cadena se comprueba que los montos encadenen, que
+ *   termine en el monto actual y que cada versión creada por una corrección financie un importe positivo
+ *   que no supere el monto nuevo que esa corrección registró (es la misma moneda: la venta). El importe
+ *   elegido queda en la versión del plan, que no se edita.
  */
 export async function evaluarBaseFinanciacion(
   db: Prisma.TransactionClient,
@@ -189,7 +207,12 @@ export async function evaluarBaseFinanciacion(
   // null: el plan o la seña están en otra moneda y no hay monto − seña contra el cual controlar.
   const senaDelPlan = senaImputable({ moneda: monedaVenta }, reserva, planInicial?.moneda);
   const sena = senaDelPlan ?? new Decimal(0);
-  const base = { montoPlanInicial: planInicial ? toNum(planInicial.montoTotalPlanificado) : null, senaConsiderada: sena.toNumber() };
+  const senaEnOtraMoneda = reserva != null && new Decimal(reserva.sena ?? 0).gt(0) && reserva.monedaSena !== monedaVenta;
+  const base = {
+    montoPlanInicial: planInicial ? toNum(planInicial.montoTotalPlanificado) : null,
+    senaConsiderada: sena.toNumber(),
+    senaEnOtraMoneda,
+  };
   if (planes.length === 0) return { coherente: true, causa: null, ...base };
   if (planes.filter((p) => p.esVigente).length > 1) {
     return { coherente: false, causa: 'MULTIPLES_PLANES_VIGENTES', ...base };
@@ -224,7 +247,9 @@ export async function evaluarBaseFinanciacion(
         igualMonto(c.senaConsiderada, sena) &&
         c.moneda === anterior.moneda && c.moneda === nuevo.moneda &&
         (senaDelPlan == null || igualMonto(anterior.montoTotalPlanificado, new Decimal(c.montoAnterior).minus(sena))) &&
-        igualMonto(nuevo.montoTotalPlanificado, new Decimal(c.montoNuevo).minus(sena));
+        (senaDelPlan == null
+          ? capitalCorreccionAdmisible(nuevo.montoTotalPlanificado, c.montoNuevo)
+          : igualMonto(nuevo.montoTotalPlanificado, new Decimal(c.montoNuevo).minus(sena)));
       if (!encaja) return { coherente: false, causa: 'CORRECCION_MONTO_INCONSISTENTE', ...base };
       montoEsperado = c.montoNuevo;
     }

@@ -58,6 +58,9 @@ export const updateReservaSchema = z.object({
   sena: dineroDelBody.optional().nullable(), // Permitir null para eliminar la seña
   // AI-080: independiente de `moneda`. Si una venta ya consumió la reserva, el servicio da 409.
   monedaSena: monedaEnum.optional(),
+  // AI-080: la seña que vio el formulario (null = sin seña). No se escriben: si cambió, 409.
+  senaEsperada: dineroDelBody.optional().nullable(),
+  monedaSenaEsperada: monedaEnum.optional(),
   estado: z.enum(['ACTIVA', 'CANCELADA', 'ACEPTADA', 'RECHAZADA', 'CONTRAOFERTA', 'EXPIRADA']).optional(),
   numero: z.string().min(3, 'El número de reserva es obligatorio').max(30, 'El número de reserva es demasiado largo').trim().optional(),
   fechaFinReserva: isoDate.optional(), // Fecha de fin de la reserva

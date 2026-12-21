@@ -36,6 +36,16 @@ describe("reservas: monedaSena", () => {
     await updateReserva(3, { monedaSena: "USD" });
     expect(enviado()).toEqual({ monedaSena: "USD" });
   });
+
+  it("la edición envía la seña que se vio, también null (sin seña)", async () => {
+    http.mockResolvedValue(respuesta(fila));
+    await updateReserva(3, { seña: 1600000, senaEsperada: 1500000, monedaSenaEsperada: "ARS" });
+    expect(enviado()).toEqual({ sena: 1600000, senaEsperada: 1500000, monedaSenaEsperada: "ARS" });
+
+    http.mockClear();
+    await updateReserva(3, { seña: 300, senaEsperada: null, monedaSenaEsperada: "USD" });
+    expect(enviado()).toEqual({ sena: 300, senaEsperada: null, monedaSenaEsperada: "USD" });
+  });
 });
 
 describe("ventas: seña de la reserva consumida", () => {

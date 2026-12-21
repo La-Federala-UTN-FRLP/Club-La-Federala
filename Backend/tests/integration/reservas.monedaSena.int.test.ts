@@ -10,12 +10,16 @@ import fs from 'fs';
 import path from 'path';
 import { Prisma } from '../../src/generated/prisma';
 import { createVenta, getVentaById } from '../../src/services/venta.service';
-import { createReserva, getAllReservas, getReservaById, updateReserva } from '../../src/services/reserva.service';
+import {
+    createReserva, getAllReservas, getReservaById, MENSAJE_RESERVA_SENA_CAMBIO, MENSAJE_RESERVA_SENA_SIN_MONEDA, updateReserva,
+} from '../../src/services/reserva.service';
 import { createPlanPagoInicial, getPagosContextByVentaId, registrarPagoEnVenta } from '../../src/services/pago.service';
 import { evaluarBaseFinanciacion } from '../../src/services/pago.shared';
 import { reemplazarPlanPagoVigente } from '../../src/services/pagoPlanReemplazo.service';
 import { corregirMontoVenta } from '../../src/services/pagoCorreccionMonto.service';
-import { crearLote, crearPersona, prisma, resetDb } from './support/db';
+import {
+    bloquearLote, crearLote, crearPersona, esperarBloqueados, prisma, resetDb, resultado, retenerLock,
+} from './support/db';
 
 type M = 'ARS' | 'USD';
 const ADMIN = { role: 'ADMINISTRADOR' } as const;
@@ -35,8 +39,26 @@ async function reservar(datos: { moneda?: M; monedaSena?: M; sena?: number; mont
         loteId: lote.id, compradorId: cliente.id, numero: `SV-${sig()}`, fechaVenta: new Date().toISOString(),
         monto, tipoPago: 'CUOTAS',
     } as any)).id as number;
-    return { id: reserva.id as number, reserva, vender };
+    return { id: reserva.id as number, loteId: lote.id, reserva, vender };
 }
+
+/** Dos ediciones que llegan con el lote bloqueado: se confirman en orden de llegada (ver loteLock.ts). */
+async function enOrden<A, B>(loteId: number, primera: () => Promise<A>, segunda: () => Promise<B>) {
+    const lock = retenerLock(bloquearLote(loteId));
+    await lock.tomado;
+    const p1 = resultado(primera());
+    await esperarBloqueados(1);
+    const p2 = resultado(segunda());
+    await esperarBloqueados(2);
+    lock.liberar();
+    await lock.terminado;
+    return [await p1, await p2] as const;
+}
+
+const senaGuardada = async (id: number) => {
+    const r = await prisma.reserva.findUniqueOrThrow({ where: { id } });
+    return [r.sena?.toFixed(2) ?? null, r.monedaSena, r.moneda];
+};
 
 /** Venta en USD por 10.000 con la seña indicada. */
 const ventaUsd = async (sena: number, monedaSena: M) => (await reservar({ moneda: 'USD', sena, monedaSena })).vender();
@@ -50,9 +72,11 @@ const planPayload = (montos: number[], moneda?: M) => ({
     montoTotalPlanificado: montos.reduce((a, b) => a + b, 0), fechaInicio: new Date().toISOString(),
     ...(moneda ? { moneda } : {}), cuotas: cuotas(montos),
 }) as any;
-const correccion = (planId: number, montoEsperado: number, montoNuevo: number, montos = [montoNuevo]) => ({
+const correccion = (planId: number, montoEsperado: number, montoNuevo: number, montos = [montoNuevo], importe?: number) => ({
     nombre: 'Plan corregido', tipoFinanciacion: 'CUOTAS_FIJAS', cantidadCuotas: montos.length, fechaInicio: new Date().toISOString(),
     cuotas: cuotas(montos), montoEsperado, montoNuevo, planVigenteEsperadoId: planId, motivo: 'Monto mal cargado',
+    // AI-080 (opción C): importe del plan nuevo que indica el operador con la seña en otra moneda.
+    ...(importe !== undefined ? { montoTotalPlanificado: importe } : {}),
 }) as any;
 
 const base = async (ventaId: number) => {
@@ -118,6 +142,94 @@ describe('alta y edición de la reserva', () => {
         });
 });
 
+// Control optimista de la seña (revisión del PR #459): el formulario informa el par importe + moneda que
+// vio al abrirse. Dos operadores abrieron la misma reserva con la seña en USD 1.000.
+describe('edición concurrente de la seña', () => {
+    const VISTA = { senaEsperada: 1000, monedaSenaEsperada: 'USD' as M };
+
+    test('editar solo el importe con la seña que se vio: confirma y conserva la moneda', async () => {
+        const { id } = await reservar({ moneda: 'USD', sena: 1000 });
+        await updateReserva(id, { sena: 1200, ...VISTA }, ADMIN);
+        expect(await senaGuardada(id)).toEqual(['1200.00', 'USD', 'USD']);
+    });
+
+    test('A corrige el importe y B la moneda a la vez: B confirma primero y A recibe 409 sin pisar la moneda', async () => {
+        const { id, loteId } = await reservar({ moneda: 'USD', sena: 1000 });
+        const [b, a] = await enOrden(loteId,
+            () => updateReserva(id, { sena: 1500000, monedaSena: 'ARS', ...VISTA }, ADMIN),
+            () => updateReserva(id, { sena: 1200, ...VISTA }, ADMIN));
+        expect(b.ok).toBe(true);
+        expect(a).toMatchObject({ ok: false, error: { status: 409 } });
+        expect((a as any).error.message).toBe(`${MENSAJE_RESERVA_SENA_CAMBIO} Seña actual: ARS 1500000.00.`);
+        expect(await senaGuardada(id)).toEqual(['1500000.00', 'ARS', 'USD']);
+    });
+
+    test('en el orden inverso, A confirma primero y B recibe 409: ninguna edición se pierde en silencio', async () => {
+        const { id, loteId } = await reservar({ moneda: 'USD', sena: 1000 });
+        const [a, b] = await enOrden(loteId,
+            () => updateReserva(id, { sena: 1200, ...VISTA }, ADMIN),
+            () => updateReserva(id, { sena: 1500000, monedaSena: 'ARS', ...VISTA }, ADMIN));
+        expect(a.ok).toBe(true);
+        expect(b).toMatchObject({ ok: false, error: { status: 409 } });
+        expect(await senaGuardada(id)).toEqual(['1200.00', 'USD', 'USD']);
+    });
+
+    // Sin senaEsperada, cambiar solo la moneda dejaría USD 1.500 como ARS 1.500.
+    test('B cambia el importe y A solo la moneda: A recibe 409 y el importe nunca queda en otra moneda', async () => {
+        const { id, loteId } = await reservar({ moneda: 'USD', sena: 1000 });
+        const [b, a] = await enOrden(loteId,
+            () => updateReserva(id, { sena: 1500, ...VISTA }, ADMIN),
+            () => updateReserva(id, { monedaSena: 'ARS', ...VISTA }, ADMIN));
+        expect(b.ok).toBe(true);
+        expect(a).toMatchObject({ ok: false, error: { status: 409 } });
+        expect(await senaGuardada(id)).toEqual(['1500.00', 'USD', 'USD']);
+    });
+
+    test('quitar la seña también se controla: con la seña cambiada por otro, 409', async () => {
+        const { id } = await reservar({ moneda: 'USD', sena: 1000 });
+        await updateReserva(id, { sena: 900, ...VISTA }, ADMIN);
+        await expect(updateReserva(id, { sena: null, ...VISTA } as any, ADMIN)).rejects.toMatchObject({ status: 409 });
+        // La que no tenía seña la ve como null.
+        const sinSena = await reservar({ moneda: 'USD' });
+        await updateReserva(sinSena.id, { sena: 300, senaEsperada: null, monedaSenaEsperada: 'USD' }, ADMIN);
+        expect(await senaGuardada(sinSena.id)).toEqual(['300.00', 'USD', 'USD']);
+    });
+
+    test('junto con un cambio de estado: la seña desactualizada rechaza todo y el lote no cambia', async () => {
+        const { id, loteId } = await reservar({ moneda: 'USD', sena: 1000 });
+        await updateReserva(id, { monedaSena: 'ARS', ...VISTA }, ADMIN);
+        await expect(updateReserva(id, { estado: 'CANCELADA', sena: 1200, ...VISTA } as any, ADMIN))
+            .rejects.toMatchObject({ status: 409 });
+        expect((await prisma.reserva.findUniqueOrThrow({ where: { id } })).estado).toBe('ACTIVA');
+        expect((await prisma.lote.findUniqueOrThrow({ where: { id: loteId } })).estado).toBe('RESERVADO');
+        expect(await senaGuardada(id)).toEqual(['1000.00', 'ARS', 'USD']);
+    });
+
+    // Contrato anterior (AI-067): la seña en la moneda de la reserva, o la que se reenvía en `moneda`.
+    test('un importe sin moneda de la seña no se reinterpreta: con la seña en otra moneda, 409', async () => {
+        const { id } = await reservar({ moneda: 'USD', sena: 1500000, monedaSena: 'ARS' });
+        for (const pedido of [{ sena: 2000 }, { sena: 2000, moneda: 'USD' as M }]) {
+            await expect(updateReserva(id, pedido, ADMIN)).rejects.toMatchObject({ status: 409, message: MENSAJE_RESERVA_SENA_SIN_MONEDA });
+        }
+        expect(await senaGuardada(id)).toEqual(['1500000.00', 'ARS', 'USD']);
+        // Con la moneda indicada, o la seña en la moneda de la reserva, el importe se interpreta sin ambigüedad.
+        await updateReserva(id, { sena: 1600000, monedaSena: 'ARS' }, ADMIN);
+        expect(await senaGuardada(id)).toEqual(['1600000.00', 'ARS', 'USD']);
+        const misma = await reservar({ moneda: 'USD', sena: 1000 });
+        await updateReserva(misma.id, { sena: 1100 }, ADMIN);
+        expect(await senaGuardada(misma.id)).toEqual(['1100.00', 'USD', 'USD']);
+    });
+
+    test('reserva consumida: la protección de AI-063 rige antes que la seña esperada', async () => {
+        const { id, vender } = await reservar({ moneda: 'USD', sena: 1000 });
+        await vender();
+        await expect(updateReserva(id, { sena: 1200, ...VISTA }, ADMIN)).rejects.toMatchObject({ status: 409, campos: ['sena'] });
+        // Reenviar la misma seña con datos viejos no es un cambio: no la compara ni la escribe.
+        await updateReserva(id, { sena: 1000, monedaSena: 'USD', senaEsperada: 1, monedaSenaEsperada: 'ARS', numero: 'SR-NUM' }, ADMIN);
+        expect(await senaGuardada(id)).toEqual(['1000.00', 'USD', 'USD']);
+    });
+});
+
 describe('venta y plan inicial', () => {
     test('la venta hereda la moneda de la reserva y expone la seña con la suya', async () => {
         const ventaId = await ventaUsd(1500000, 'ARS');
@@ -167,33 +279,24 @@ describe('venta y plan inicial', () => {
 });
 
 describe('versiones del plan con la seña en otra moneda', () => {
-    test('corrección de monto: rehace el plan por el monto nuevo, senaConsiderada 0, y la cadena no marca revisión', async () => {
+    // Opción C (revisión del PR #459): el importe del plan nuevo lo indica el operador. Reemplaza la prueba
+    // que fijaba la versión nueva por el monto completo. El detalle (importes inválidos, pagos, varias
+    // versiones, rollback) está en correccionMonto.senaOtraMoneda.int.test.ts.
+    test('corrección de monto: el operador indica el importe, senaConsiderada 0, y la cadena no marca revisión', async () => {
         const ventaId = await ventaUsd(1500000, 'ARS');
         await createPlanPagoInicial(ventaId, planPayload([8600]));
         expect(((await getPagosContextByVentaId(ventaId)) as any).planificacion.correccionMonto.habilitada).toBe(true);
 
-        // El plan se rehace por el monto, sin restar la seña: un cronograma por otro total no se acepta.
-        await expect(corregirMontoVenta(ventaId, correccion((await vigente(ventaId)).id, 10000, 11000, [8600]))).rejects.toMatchObject({ statusCode: 409 });
-        const r = await corregirMontoVenta(ventaId, correccion((await vigente(ventaId)).id, 10000, 11000));
-        expect(r.correccion).toMatchObject({ senaConsiderada: 0, capitalAnterior: 8600, capitalNuevo: 11000, moneda: 'USD' });
-        await corregirMontoVenta(ventaId, correccion((await vigente(ventaId)).id, 11000, 12000));
+        // Sin importe no se adivina: ni el monto completo ni la diferencia del plan anterior.
+        await expect(corregirMontoVenta(ventaId, correccion((await vigente(ventaId)).id, 10000, 11000))).rejects.toMatchObject({ statusCode: 400 });
+        const r = await corregirMontoVenta(ventaId, correccion((await vigente(ventaId)).id, 10000, 11000, [9600], 9600));
+        expect(r.correccion).toMatchObject({ senaConsiderada: 0, capitalAnterior: 8600, capitalNuevo: 9600, moneda: 'USD' });
+        await corregirMontoVenta(ventaId, correccion((await vigente(ventaId)).id, 11000, 12000, [10600], 10600));
 
         const registros = await prisma.correccionMontoVenta.findMany({ where: { ventaId }, orderBy: { versionNueva: 'asc' } });
         expect(registros.map((c) => [c.montoAnterior.toNumber(), c.montoNuevo.toNumber(), c.senaConsiderada.toNumber()]))
             .toEqual([[10000, 11000, 0], [11000, 12000, 0]]);
         expect(await base(ventaId)).toMatchObject({ coherente: true, causa: null });
-    });
-
-    test('la cadena de correcciones sigue detectando un monto que no encadena o un plan que no es el de la corrección', async () => {
-        const ventaId = await ventaUsd(1500000, 'ARS');
-        await createPlanPagoInicial(ventaId, planPayload([8600]));
-        await corregirMontoVenta(ventaId, correccion((await vigente(ventaId)).id, 10000, 11000));
-
-        await prisma.venta.update({ where: { id: ventaId }, data: { monto: 11500 } });
-        expect((await base(ventaId)).causa).toBe('CORRECCION_MONTO_INCONSISTENTE');
-        await prisma.venta.update({ where: { id: ventaId }, data: { monto: 11000 } });
-        await prisma.planPago.update({ where: { id: (await vigente(ventaId)).id }, data: { montoTotalPlanificado: 10999 } });
-        expect((await base(ventaId)).causa).toBe('CORRECCION_MONTO_INCONSISTENTE');
     });
 
     test('el saldo refinanciado entre versiones se sigue comparando', async () => {

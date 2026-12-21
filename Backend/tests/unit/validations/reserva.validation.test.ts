@@ -156,6 +156,17 @@ describe('updateReservaSchema', () => {
         expectFailedAt(updateReservaSchema.safeParse({ monedaSena: null }), ['monedaSena']);
     });
 
+    // AI-080, revisión del PR #459: la seña que vio el formulario (null = sin seña).
+    test('senaEsperada y monedaSenaEsperada: opcionales; el importe admite null y la moneda solo ARS o USD', () => {
+        const editar = (body: object) => updateReservaSchema.safeParse(body);
+        expect(editar({ sena: 5, senaEsperada: null, monedaSenaEsperada: 'ARS' }).data)
+            .toEqual({ sena: 5, senaEsperada: null, monedaSenaEsperada: 'ARS' });
+        expect(editar({ sena: 5, senaEsperada: '1000.50' }).data).toMatchObject({ senaEsperada: 1000.5 });
+        expectFailedAt(editar({ sena: 5, senaEsperada: -1 }), ['senaEsperada']);
+        expectFailedAt(editar({ sena: 5, monedaSenaEsperada: 'EUR' }), ['monedaSenaEsperada']);
+        expectFailedAt(editar({ sena: 5, monedaSenaEsperada: null }), ['monedaSenaEsperada']);
+    });
+
     test('acepta sena null para eliminar seña', () => {
         const result = updateReservaSchema.safeParse({ sena: null });
         expect(result.success).toBe(true);

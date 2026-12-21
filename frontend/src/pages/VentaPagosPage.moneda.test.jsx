@@ -136,6 +136,47 @@ describe("VentaPagosPage — venta y plan en USD con la seña en ARS", () => {
     expect(filas.find((f) => f.includes("Seña"))).toContain("$ 1.500.000,00");
     expect(filas.find((f) => f.includes("Seña"))).not.toContain("US$");
   });
+
+  // Opción C (revisión del PR #459): corrección de USD 10.000 a 11.000 con un plan elegido de USD 9.600.
+  it("la versión creada por la corrección muestra el importe registrado del plan, no monto − seña ni el monto nuevo", async () => {
+    const base = contexto("USD", "USD");
+    getPagosContextByVentaId.mockResolvedValue({
+      ...base,
+      venta: { ...base.venta, monto: 11000 },
+      planVigente: {
+        ...base.planVigente, id: 8, version: 2, origen: "CORRECCION_MONTO", motivo: "Monto mal cargado", cantidadCuotas: 1,
+        montoTotalPlanificado: 9600, montoFinanciado: 9600,
+      },
+      cuotas: [{
+        id: 81, planPagoId: 8, numeroCuota: 1, tipoCuota: "CUOTA", fechaVencimiento: "2099-01-10T12:00:00.000Z",
+        montoOriginal: 9600, montoRecargoManual: 0, montoTotalExigible: 9600, montoPagado: 0, saldoPendiente: 9600,
+        estadoCuota: "PENDIENTE", estaVencida: false,
+      }],
+      pagos: [{ id: "sena-reserva-3", monto: 1500000, moneda: "ARS", fechaPago: "2029-12-01T00:00:00.000Z", medioPago: "OTRO",
+        referenciaCuotaUi: "Seña — pago previo por reserva", esPagoPrevioReserva: true }],
+      correccionesMonto: [{
+        id: 1, montoAnterior: 10000, montoNuevo: 11000, senaConsiderada: 0, moneda: "USD",
+        versionAnterior: 1, versionNueva: 2, planAnteriorId: 7, planNuevoId: 8,
+      }],
+      resumen: { montoTotalPlanificado: 9600, montoTotalPagado: 0, saldoPendienteTotal: 9600, cantidadCuotas: 1, cuotasPagas: 0, cuotasPendientes: 1, cuotasVencidas: 0 },
+      planificacion: {
+        ...base.planificacion, montoVenta: 11000, montoSenaReserva: 1500000, monedaSenaReserva: "ARS", saldoAPlanificar: null,
+        saldoReemplazo: 9600, pagosPlanVigente: 0, montoPlanInicial: 8600,
+      },
+    });
+    renderPagina();
+    await screen.findByText("Pagos — Venta CCLF-2026-20");
+
+    const importePlan = texto(screen.getByText("Importe del plan").parentElement.querySelector(".vp-plan-field__value").textContent);
+    expect(importePlan).toBe("US$ 9.600,00");
+    expect(resumen("Monto planificado")).toBe("US$ 9.600,00");
+    expect(resumen("Monto pagado")).toBe("US$ 0,00");
+    expect(resumen("Saldo pendiente")).toBe("US$ 9.600,00");
+    const detalle = texto(screen.getByTestId("plan-correccion-monto").textContent);
+    expect(detalle).toContain("US$ 10.000,00 → US$ 11.000,00");
+    expect(detalle).toContain("seña no descontada (otra moneda)");
+    expect(detalle).toContain("v1 → v2");
+  });
 });
 
 describe("VentaPagosPage — misma moneda", () => {

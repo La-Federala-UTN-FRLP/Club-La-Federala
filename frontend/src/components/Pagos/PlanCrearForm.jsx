@@ -86,8 +86,9 @@ export default function PlanCrearForm({
    * cambian mientras está abierto, aunque la vista se actualice.
    * { planId, nombrePlanActual, version, tipoFinanciacion, cantidadCuotas, moneda, montoActual, sena,
    *   capitalActual, senaSinDescontar }
-   * `sena` es la que se descuenta del monto. Con la seña en otra moneda (AI-080) es 0 y
-   * `senaSinDescontar` ({ monto, moneda }) la muestra; `capitalActual` es el total del plan vigente.
+   * `sena` es la que se descuenta del monto. Con la seña en otra moneda (AI-080) es 0,
+   * `senaSinDescontar` ({ monto, moneda }) la muestra y el operador indica el importe del plan nuevo
+   * (opción C); `capitalActual` es el total del plan vigente.
    */
   correccionMontoContext = null,
   montoVentaBloqueado = undefined,
@@ -128,6 +129,11 @@ export default function PlanCrearForm({
   const montoActualCorreccion = Number(correccionMontoContext?.montoActual);
   const montoNuevoNum = montoNuevo === "" ? NaN : Number(montoNuevo);
   const capitalNuevo = Number.isFinite(montoNuevoNum) ? redondear2(montoNuevoNum - senaCorreccion) : NaN;
+  /**
+   * AI-080, opción C (revisión del PR #459): con la seña en otra moneda el importe del plan nuevo no surge
+   * de monto − seña (no hay tipo de cambio). Lo indica el operador; el servidor lo vuelve a validar.
+   */
+  const importeManual = isCorreccionMonto && Boolean(senaSinDescontar);
   const saldoReemplazo = reemplazoContext?.saldoPendienteReal;
   const monedaReemplazo = reemplazoContext?.moneda;
 
@@ -206,6 +212,7 @@ export default function PlanCrearForm({
     setValue,
     clearErrors,
     watch,
+    getValues,
   } = useForm({
     resolver: zodResolver(planPagoCreateSchema),
     defaultValues: initialValues,
@@ -252,12 +259,25 @@ export default function PlanCrearForm({
     const valor = e.target.value;
     setMontoNuevo(valor);
     setTrazaErrors((prev) => ({ ...prev, montoNuevo: undefined }));
+    // Con importe manual (opción C) el monto nuevo no fija el importe del plan: lo carga el operador.
+    if (importeManual) return;
     const n = valor === "" ? NaN : Number(valor);
     const capital = Number.isFinite(n) ? redondear2(n - senaCorreccion) : NaN;
     // El cronograma se arma sobre el capital corregido (monto nuevo − seña); lo confirma el servidor.
     setValue("montoTotalPlanificado", Number.isFinite(capital) && capital > 0 ? capital.toFixed(2) : "", {
       shouldValidate: false,
     });
+  };
+
+  /** Opción C: importe del plan nuevo, en la moneda de la venta, positivo y sin superar el monto nuevo. */
+  const validarImporteManual = () => {
+    const importe = Number(getValues("montoTotalPlanificado"));
+    if (!Number.isFinite(importe) || importe <= 0) return "Indicá el importe del nuevo plan";
+    if (!tieneHastaDosDecimales(importe)) return "El monto admite hasta dos decimales";
+    if (Number.isFinite(montoNuevoNum) && importe > montoNuevoNum) {
+      return "El importe del nuevo plan no puede superar el monto nuevo de la venta";
+    }
+    return null;
   };
 
   /** Validación local de lo que no está en el esquema del cronograma; el servidor vuelve a validar. */
@@ -273,8 +293,10 @@ export default function PlanCrearForm({
       else if (igualesImportes(montoNuevoNum, montoActualCorreccion)) errores.montoNuevo = "El monto nuevo es igual al actual";
       else if (!(capitalNuevo > 0)) errores.montoNuevo = "El monto nuevo debe ser mayor que la seña de la reserva";
     }
+    const errorImporte = importeManual ? validarImporteManual() : null;
+    if (errorImporte) setError("montoTotalPlanificado", { type: "manual", message: errorImporte });
     setTrazaErrors(errores);
-    return Object.keys(errores).length === 0;
+    return Object.keys(errores).length === 0 && !errorImporte;
   };
 
   const formValues = watch();
@@ -289,7 +311,7 @@ export default function PlanCrearForm({
   const planSinControl = planEnOtraMoneda || senaNoDescontable;
   /** Base numérica para generar cronograma y payload (I8 2B: saldo a planificar si aplica). */
   const baseMontoPlanificacion = planSinControl ? null : saldoVentaAPlanificar;
-  const montoPlanReadonly = isVersionNueva || (!isReemplazo && baseMontoPlanificacion != null);
+  const montoPlanReadonly = (isVersionNueva && !importeManual) || (!isReemplazo && baseMontoPlanificacion != null);
   /** Moneda de los importes de la venta: nunca la del plan. La seña usa la suya, si se conoce (AI-080). */
   const monedaImportesVenta = monedaDeLaVenta ?? monedaResumen;
 
@@ -496,6 +518,7 @@ export default function PlanCrearForm({
             planVigenteEsperadoId: correccionMontoContext.planId,
             montoNuevo: montoNuevoNum,
             motivo,
+            ...(importeManual ? { montoTotalPlanificado: Number(data.montoTotalPlanificado) } : {}),
           },
           fromDateInputToISO
         );
@@ -689,6 +712,13 @@ export default function PlanCrearForm({
                     {TEXTO_CORRECCION_MONTO} Solo se puede corregir el monto de una venta iniciada, sin pagos ni recargos.
                     La reserva (oferta, seña y cliente) no se modifica.
                   </p>
+                  {importeManual ? (
+                    <div className="alert alert-warning py-2 px-3 small mb-3" role="note" data-testid="aviso-importe-manual">
+                      La seña está en {senaSinDescontar.moneda} y la venta en {correccionMontoContext.moneda}. No hay tipo de
+                      cambio: el sistema no calcula el nuevo plan. Indicá su importe en {correccionMontoContext.moneda}, como
+                      máximo el monto nuevo. La seña no se descuenta ni se suma a lo pagado.
+                    </div>
+                  ) : null}
                   <div className="venta-grid" style={{ "--sale-label-w": "220px" }}>
                     <div className="venta-col">
                       <div className="fieldRow">
@@ -724,7 +754,7 @@ export default function PlanCrearForm({
                           <div className="field-label">Seña (reserva)</div>
                           <div className="field-value is-readonly" data-testid="correccion-sena">
                             {senaSinDescontar
-                              ? `${fmtMonto(senaSinDescontar.monto, senaSinDescontar.moneda)} (en otra moneda: no se descuenta)`
+                              ? `${fmtMonto(senaSinDescontar.monto, senaSinDescontar.moneda)} (no se descuenta)`
                               : fmtMonto(senaCorreccion, correccionMontoContext.moneda)}
                           </div>
                         </div>
@@ -733,7 +763,7 @@ export default function PlanCrearForm({
                     <div className="venta-col">
                       <div className="fieldRow">
                         <div className="field-row">
-                          <div className="field-label">Capital anterior</div>
+                          <div className="field-label">{importeManual ? "Importe del plan vigente" : "Capital anterior"}</div>
                           <div className="field-value is-readonly" data-testid="correccion-capital-anterior">
                             {fmtMonto(
                               correccionMontoContext.capitalActual ?? redondear2(montoActualCorreccion - senaCorreccion),
@@ -742,16 +772,47 @@ export default function PlanCrearForm({
                           </div>
                         </div>
                       </div>
-                      <div className="fieldRow">
-                        <div className="field-row">
-                          <div className="field-label">
-                            {senaSinDescontar ? "Capital nuevo (monto nuevo, sin descontar la seña)" : "Capital nuevo (monto nuevo − seña)"}
+                      {importeManual ? (
+                        <>
+                          {/* Opción C: el importe base lo carga el operador abajo; la corrección exige que la venta
+                              no tenga pagos, así que el saldo pendiente del plan nuevo es ese mismo importe. */}
+                          <div className="fieldRow">
+                            <div className="field-row">
+                              <div className="field-label">Importe del nuevo plan</div>
+                              <div className="field-value is-readonly" data-testid="correccion-capital-nuevo">
+                                {Number(formValues.montoTotalPlanificado) > 0
+                                  ? fmtMonto(formValues.montoTotalPlanificado, correccionMontoContext.moneda)
+                                  : "Lo indicás en el plan, abajo"}
+                              </div>
+                            </div>
                           </div>
-                          <div className="field-value is-readonly" data-testid="correccion-capital-nuevo">
-                            {capitalNuevo > 0 ? fmtMonto(capitalNuevo, correccionMontoContext.moneda) : "—"}
+                          <div className="fieldRow">
+                            <div className="field-row">
+                              <div className="field-label">Pagos registrados</div>
+                              <div className="field-value is-readonly">Ninguno</div>
+                            </div>
+                          </div>
+                          <div className="fieldRow">
+                            <div className="field-row">
+                              <div className="field-label">Saldo pendiente tras la corrección</div>
+                              <div className="field-value is-readonly" data-testid="correccion-saldo-nuevo">
+                                {Number(formValues.montoTotalPlanificado) > 0
+                                  ? fmtMonto(formValues.montoTotalPlanificado, correccionMontoContext.moneda)
+                                  : "—"}
+                              </div>
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="fieldRow">
+                          <div className="field-row">
+                            <div className="field-label">Capital nuevo (monto nuevo − seña)</div>
+                            <div className="field-value is-readonly" data-testid="correccion-capital-nuevo">
+                              {capitalNuevo > 0 ? fmtMonto(capitalNuevo, correccionMontoContext.moneda) : "—"}
+                            </div>
                           </div>
                         </div>
-                      </div>
+                      )}
                       <div className="fieldRow">
                         <div className="field-row">
                           <div className="field-label">Plan vigente</div>
@@ -1004,8 +1065,8 @@ export default function PlanCrearForm({
                             className="vp-label-monto__icon"
                             title={
                               isCorreccionMonto
-                                ? senaSinDescontar
-                                  ? "Capital corregido: monto nuevo (la seña está en otra moneda)"
+                                ? importeManual
+                                  ? `Importe del nuevo plan en ${correccionMontoContext.moneda}: lo indicás vos (la seña está en otra moneda), como máximo el monto nuevo`
                                   : "Capital corregido: monto nuevo − seña"
                                 : isReemplazo
                                 ? "Saldo pendiente real a redistribuir en el nuevo cronograma"
@@ -1017,7 +1078,9 @@ export default function PlanCrearForm({
                             }
                             aria-label={
                               isCorreccionMonto
-                                ? "Capital corregido a financiar"
+                                ? importeManual
+                                  ? "Importe del nuevo plan"
+                                  : "Capital corregido a financiar"
                                 : isReemplazo
                                 ? "Saldo pendiente real a redistribuir"
                                 : montoPlanReadonly
@@ -1029,7 +1092,9 @@ export default function PlanCrearForm({
                           </span>
                           <span className="vp-label-monto__text">
                             {isCorreccionMonto
-                              ? "Capital a financiar *"
+                              ? importeManual
+                                ? "Importe del nuevo plan *"
+                                : "Capital a financiar *"
                               : isReemplazo
                               ? "Saldo pendiente real a redistribuir *"
                               : "Monto total planificado *"}

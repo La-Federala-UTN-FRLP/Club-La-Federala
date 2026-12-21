@@ -192,6 +192,11 @@ export const corregirMontoVentaSchema = planPagoCuotasBaseSchema.safeExtend({
     .pipe(z.number().max(9_999_999_999.99, 'El monto es demasiado grande')),
   planVigenteEsperadoId: idDelBody('del plan vigente que se corrige'),
   motivo: motivoSchema,
+  // AI-080 (opción C): importe del nuevo plan, solo si la seña está en otra moneda que la venta. Si no,
+  // el servidor lo calcula (monto nuevo − seña) y rechaza que venga (400).
+  montoTotalPlanificado: dineroPositivo
+    .pipe(z.number().max(9_999_999_999.99, 'El monto es demasiado grande'))
+    .optional(),
 });
 
 // Body: registrar pago sobre una cuota
