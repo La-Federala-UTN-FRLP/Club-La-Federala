@@ -186,6 +186,7 @@ git diff --name-only --diff-filter=A <commit-destino> <commit-desplegado> -- 'Ba
 - `20261211130000_trazabilidad_planes_correccion_monto` (AI-063): una imagen anterior funciona sobre el esquema, pero no puede reemplazar planes (el trigger lo impide) ni aplica las reglas de D3.2A. No desactivar el trigger ni los CHECKs ni borrar columnas, tablas o correcciones para habilitarla. Estrategia y restricciones: AI-063, "Comprobaciones de cierre", punto 2; procedimiento: [8.1](#81-despliegue-coordinado-y-rollback-de-la-trazabilidad-financiera-ai-063).
 - `20261215120000_identidad_usuarios` (D4.1): **incompatible**. Elimina `Inmobiliaria.userId`, que el backend anterior lee en el login y en cada request autenticado. No mover el tráfico a una imagen anterior sobre este esquema: corregir hacia adelante o recuperar antes un esquema compatible. Detalle: [identidad-y-acceso.md](../../architecture/identidad-y-acceso.md#despliegue-y-rollback).
 - `20261216120000_sesiones` (D4.2A): el esquema es compatible (tabla nueva y dos valores de enum), pero **las contraseñas no**: una imagen anterior no puede verificar las cuentas que ya tengan un hash Argon2id. Además necesita `JWT_SECRET` y el frontend anterior. Corregir hacia adelante. Detalle: [identidad-y-acceso.md](../../architecture/identidad-y-acceso.md#transición-en-staging).
+- `20261220120000_moneda_sena_reserva` (AI-080): **incompatible**. Agrega `Reserva.monedaSena` obligatoria: el backend anterior no puede crear reservas, y una vez registrada una seña en otra moneda que la reserva la interpretaría en la moneda de la reserva (la descontaría del monto, la sumaría a lo pagado y la mostraría con la moneda equivocada). Corregir hacia adelante. Procedimiento: [8.2](#82-despliegue-y-recuperación-de-la-moneda-de-la-seña-ai-080).
 - Hoy no hay migraciones entre los commits de las imágenes anteriores (`6db0d42`, `b671914`, `a1f458e`) y `0228d6a`.
 
 #### 8.1 Despliegue coordinado y rollback de la trazabilidad financiera (AI-063)
@@ -264,6 +265,78 @@ Recién después de estos pasos se avisa a los operadores que pueden retomar las
   - no desactivar ni borrar el trigger o los CHECKs;
   - no borrar columnas, tablas, correcciones, planes, cuotas ni pagos;
   - no restaurar un backup anterior a la migración sobre datos con correcciones sin conciliarlas antes.
+
+#### 8.2 Despliegue y recuperación de la moneda de la seña (AI-080)
+
+Estrategia aprobada en la revisión del PR #459 (alternativa A): la migración `20261220120000_moneda_sena_reserva` se conserva tal como está (columna, backfill con la moneda de cada reserva y `SET NOT NULL`), sin triggers ni columnas de compatibilidad, y la recuperación es **hacia adelante**. Figura en `.github/cd/migraciones-aprobadas.txt`. La aprobación no ejecuta nada: cada despliegue sigue el CD del entorno con su propia autorización.
+
+**Aclaración sobre el SQL.** El comentario de la migración dice que, después de un rollback de la aplicación, "lecturas, ediciones y ventas" del backend anterior "siguen funcionando". Es incompleto: siguen respondiendo, pero con señas en otra moneda calculan mal (ver abajo). El archivo no se corrige para no cambiar su checksum: al aprobarse no se pudo confirmar, sin acceso a las bases, que no se hubiera aplicado fuera del CD (el CD no la desplegó en ningún entorno). Vale esta aclaración.
+
+**Qué es incompatible.**
+
+| Combinación | Efecto |
+|---|---|
+| Esquema nuevo + API anterior | No crea reservas (`monedaSena` es `NOT NULL` y esa API no la envía): error, sin escrituras. Lecturas, ediciones y ventas responden, pero sin conocer `monedaSena`. **Rectificar la moneda** de una reserva sin seña (AI-067) cambia `moneda` y deja `monedaSena` en la anterior: una seña registrada después por esa API queda guardada en la moneda anterior, y la API nueva la interpreta en esa moneda |
+| Esquema nuevo + API anterior, con señas en otra moneda ya registradas | **Integridad financiera:** descuenta esas señas del monto, las suma a lo pagado y las controla contra el plan como si estuvieran en la moneda de la reserva; las pantallas las muestran con la moneda equivocada |
+| API nueva + frontend anterior (hasta que se publica Hosting) | Las altas toman la moneda de la reserva para la seña. Una edición del importe de una seña en otra moneda se rechaza (409, sin cambios): el importe no se reinterpreta. La ficha anterior muestra la seña con la moneda de la oferta. La rectificación de moneda de la pantalla anterior no envía `monedaSena`: la reserva queda con la seña (sin importe) en la moneda anterior; cargarle una seña desde la pantalla anterior se rechaza (409) y la pantalla nueva muestra esa moneda hasta que se elija otra |
+| Job de vencimientos con imagen anterior o nueva | Compatible: solo cambia el estado de reservas vencidas y no escribe `monedaSena` |
+
+**Antes de desplegar.**
+
+1. Comprobar con el paso [8](#8-validar-el-esquema-antes-de-un-rollback-de-código) y `check-migrations.sh` que las migraciones nuevas son las esperadas.
+2. **Con datos reales:** tomar un backup bajo demanda de Cloud SQL inmediatamente antes (por ejemplo, `gcloud sql backups create --instance=<instancia> --description="antes de AI-080"`) y registrar su id. El backup sirve para investigar, no para volver atrás sobre datos nuevos (ver "Rollback").
+3. Elegir una ventana de baja actividad y avisar a los operadores.
+
+**Durante la ventana** (desde que arranca el Job `migrate` hasta que la API nueva tiene el 100 % y Hosting está publicado; en producción `migrate`, `deploy` y `hosting` son operaciones manuales separadas y la ventana dura lo que tarde la secuencia completa). La aplicación no tiene modo de mantenimiento: la restricción es operativa.
+
+- no crear reservas (fallan con la API anterior);
+- no rectificar la moneda de ninguna reserva (AI-067): ni la API anterior ni la pantalla anterior actualizan la moneda de la seña;
+- no registrar ni editar señas, en ninguna moneda, hasta que Hosting esté actualizado;
+- las consultas siguen disponibles.
+
+Impedirlo técnicamente (por ejemplo, cortar el tráfico de la API durante la ventana) requeriría cambiar el CD o la infraestructura: no se incluyó y, si se quiere, se decide aparte. Lo que se haya hecho igual se detecta con la consulta de los pasos 2 y 4.
+
+**Orden y verificación** (el del CD, sin cambios):
+
+1. `migrate` y verificación del esquema, de solo lectura:
+
+   ```sql
+   SELECT is_nullable, column_default FROM information_schema.columns
+   WHERE table_name = 'Reserva' AND column_name = 'monedaSena';                 -- NO, null
+   SELECT count(*) FROM "Reserva" WHERE "monedaSena" <> "moneda";              -- 0 justo después del backfill
+   ```
+
+2. `deploy`: la revisión nueva se crea **sin tráfico**, pasa el smoke y recién entonces se promueve; después, el smoke del servicio y la actualización del Job de vencimientos. Si algo falla antes de promover, el tráfico sigue en la revisión anterior (ver la tabla de despliegue parcial del CD). Antes de promover, esta consulta de solo lectura debe seguir vacía (hasta ahí solo la API anterior recibió tráfico y no puede crear diferencias legítimas):
+
+   ```sql
+   SELECT "id", "moneda", "monedaSena", "sena", "updatedAt" FROM "Reserva" WHERE "monedaSena" <> "moneda";
+   ```
+
+   Si devuelve filas, se rectificó una moneda durante la ventana: con `sena` vacía o 0, la moneda de la seña se elige al cargar la seña en la pantalla nueva; con importe, la API anterior registró la seña pensando en la moneda de la oferta y quedó guardada en la anterior: revisarla con el operador antes de operar esa reserva.
+3. `hosting`.
+4. Repetir la consulta del paso 2: además de las del paso 2, solo puede haber filas de señas registradas en otra moneda después de promover la API nueva, o rectificaciones hechas desde la pantalla anterior (sin importe). Recién entonces avisar que se pueden crear reservas, rectificar monedas y registrar señas en otra moneda.
+
+**Despliegue parcial.**
+
+| Estado | Integridad | Qué hacer |
+|---|---|---|
+| `migrate` falló | El CD se detiene antes de la API. Revisar el estado de la migración (`prisma migrate status`) antes de reintentar | Corregir y volver a ejecutar `migrate` |
+| `migrate` bien, la API nueva no llegó a promoverse | Se conserva: solo la API nueva registra señas en otra moneda y todavía no recibió tráfico. No se pueden crear reservas | Corregir hacia adelante y volver a ejecutar `deploy` |
+| API nueva promovida, Hosting sin publicar | Se conserva: ver la fila "API nueva + frontend anterior" | Volver a ejecutar `hosting` |
+| Job de vencimientos sin actualizar | Compatible en ambos sentidos | Seguir el procedimiento del CD para ese caso |
+
+**Recuperación: hacia adelante.** Ante un error de la API nueva, publicar por el CD una imagen corregida del mismo esquema. No volver a la API anterior.
+
+**Rollback de la aplicación: no es seguro.** Además de no poder crear reservas, la API anterior calcula mal las ventas cuya seña está en otra moneda. Si igual hubiera que hacerlo, primero medir el impacto con una consulta de solo lectura:
+
+```sql
+SELECT count(*) FROM "Reserva" WHERE "sena" > 0 AND "monedaSena" <> "moneda";
+```
+
+- con 0 filas no hay montos mal interpretables, pero las altas siguen fallando;
+- con filas, cada una de esas reservas y sus ventas quedan con importes mal interpretados mientras la API anterior esté activa.
+
+No revertir la migración, no quitar la restricción `NOT NULL` ni restaurar un backup anterior sobre datos nuevos: se perderían señas registradas después.
 
 ### 9. Recuperar la coherencia entre PostgreSQL, Cloud Storage y las referencias
 

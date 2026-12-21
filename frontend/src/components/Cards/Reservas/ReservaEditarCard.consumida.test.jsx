@@ -80,7 +80,8 @@ describe("ReservaEditarCard — formulario abierto antes de que la venta consuma
     fireEvent.change(sena, { target: { value: "2500" } });
     await user.click(screen.getByRole("button", { name: "Guardar cambios" }));
 
-    expect(updateReserva).toHaveBeenCalledWith(3, { seña: 2500 });
+    // AI-080: la seña que se vio va como esperada (el fixture no trae monedaSena: no se envía la moneda).
+    expect(updateReserva).toHaveBeenCalledWith(3, { seña: 2500, senaEsperada: 1000 });
     expect(await screen.findByText(MENSAJE_409)).toBeInTheDocument();
     expect(onSaved).not.toHaveBeenCalled();
   });

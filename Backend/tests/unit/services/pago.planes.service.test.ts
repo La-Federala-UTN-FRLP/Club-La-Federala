@@ -220,7 +220,7 @@ describe('reemplazarPlanPagoVigente (#399)', () => {
     // pagos se prueba sobre PostgreSQL en finanzas.coherencia.int.test.ts).
     test('base de la financiación incoherente al tomar el lock → 409 "requiere revisión" sin escrituras', async () => {
         // Antes del lock la venta no tenía seña; con el lock tomado, el plan v1 (9000) + seña (1000) ≠ monto (9000).
-        mockTx.reserva.findUnique.mockResolvedValue({ sena: 1000 });
+        mockTx.reserva.findUnique.mockResolvedValue({ sena: 1000, monedaSena: 'ARS' });
 
         await expect(reemplazo()).rejects.toMatchObject({ statusCode: 409, message: MENSAJE_FINANCIACION_REQUIERE_REVISION });
         sinEscrituras();

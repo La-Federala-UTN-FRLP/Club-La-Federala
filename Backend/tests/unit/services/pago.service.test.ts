@@ -80,7 +80,7 @@ function buildCuota(overrides: CuotaRow = {}): CuotaRow {
 }
 
 /** Estado de la venta que devuelve el SELECT … FOR NO KEY UPDATE dentro de la transacción. */
-let ventaBloqueada: { estado: string; estadoOperativo: string; monto?: number };
+let ventaBloqueada: { estado: string; estadoOperativo: string; monto?: number; moneda?: string };
 /** Cuota releída dentro de la transacción (con el lock tomado). */
 let cuotaBloqueada: CuotaRow;
 /** Plan vigente releído dentro de la transacción; null = el de la cuota releída (id 7). */
@@ -104,7 +104,7 @@ function stubCuota(previa: CuotaRow, enTransaccion: CuotaRow = previa) {
 beforeEach(() => {
     jest.clearAllMocks();
     prisma.venta.findUnique.mockResolvedValue({ id: 1, estado: 'INICIADA', estadoOperativo: 'OPERATIVO' });
-    ventaBloqueada = { estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 10000 };
+    ventaBloqueada = { estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 10000, moneda: 'ARS' };
     planEnTransaccion = null;
     stubCuota(buildCuota());
     mockTx.$queryRaw.mockImplementation(async () => [ventaBloqueada]);
@@ -340,7 +340,7 @@ describe('estado de cobro con pagos de planes reemplazados (AI-063)', () => {
 describe('financiación que requiere revisión (M3)', () => {
     beforeEach(() => {
         // Plan inicial cargado sobre el monto bruto con una seña aparte: 10000 + 1000 ≠ 10000.
-        mockTx.reserva.findUnique.mockResolvedValue({ sena: 1000 });
+        mockTx.reserva.findUnique.mockResolvedValue({ sena: 1000, monedaSena: 'ARS' });
         stubCuota(buildCuota({ fechaVencimiento: VENCIDA }));
     });
 
@@ -401,7 +401,7 @@ describe('más de un plan vigente (M3, MULTIPLES_PLANES_VIGENTES)', () => {
 describe('moneda propia del plan (AI-071)', () => {
     test('plan en ARS de una venta en USD: el pago se registra aunque el plan no cierre con monto − seña', async () => {
         ventaBloqueada = { estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 120, moneda: 'USD' } as typeof ventaBloqueada;
-        mockTx.reserva.findUnique.mockResolvedValue({ sena: 20 });
+        mockTx.reserva.findUnique.mockResolvedValue({ sena: 20, monedaSena: 'USD' });
 
         await expect(pagar(1000)).resolves.toBeDefined();
         expect(mockTx.pagoRegistrado.create).toHaveBeenCalledTimes(1);
@@ -409,10 +409,18 @@ describe('moneda propia del plan (AI-071)', () => {
 
     test('la misma diferencia con el plan en la moneda de la venta sigue en revisión (PLAN_INICIAL_NO_COINCIDE)', async () => {
         ventaBloqueada = { estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 120, moneda: 'ARS' } as typeof ventaBloqueada;
-        mockTx.reserva.findUnique.mockResolvedValue({ sena: 20 });
+        mockTx.reserva.findUnique.mockResolvedValue({ sena: 20, monedaSena: 'ARS' });
 
         await expect(pagar(1000)).rejects.toMatchObject({ statusCode: 409, causa: 'PLAN_INICIAL_NO_COINCIDE' });
         expect(mockTx.pagoRegistrado.create).not.toHaveBeenCalled();
+    });
+
+    test('con la seña en otra moneda (AI-080) esa diferencia no deja la venta en revisión: el pago se registra', async () => {
+        ventaBloqueada = { estado: 'INICIADA', estadoOperativo: 'OPERATIVO', monto: 120, moneda: 'ARS' } as typeof ventaBloqueada;
+        mockTx.reserva.findUnique.mockResolvedValue({ sena: 20, monedaSena: 'USD' });
+
+        await expect(pagar(1000)).resolves.toBeDefined();
+        expect(mockTx.pagoRegistrado.create).toHaveBeenCalledTimes(1);
     });
 
     test('versiones del plan en monedas distintas → 409 MONEDA_PLANES_DISTINTAS sin escrituras', async () => {

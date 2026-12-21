@@ -35,10 +35,11 @@ export function construirPayloadReemplazo(data, cuotas, planVigenteEsperadoId, a
 
 /**
  * Corrección de monto (AI-063). `montoEsperado` y `planVigenteEsperadoId` son los que el operador
- * estaba viendo al abrir el formulario (se fijan al abrirlo); el servidor calcula el capital.
+ * estaba viendo al abrir el formulario (se fijan al abrirlo); el servidor calcula el capital, salvo con
+ * la seña en otra moneda (AI-080, opción C): ahí va el importe que indicó el operador.
  * @param {object} data - valores del formulario
  * @param {object[]} cuotas - cronograma ya normalizado para la API
- * @param {{ montoEsperado: number, planVigenteEsperadoId: number, montoNuevo: number|string, motivo: string }} correccion
+ * @param {{ montoEsperado: number, planVigenteEsperadoId: number, montoNuevo: number|string, motivo: string, montoTotalPlanificado?: number }} correccion
  * @param {(fecha: string) => string} aIso
  */
 export function construirPayloadCorreccionMonto(data, cuotas, correccion, aIso) {
@@ -51,5 +52,6 @@ export function construirPayloadCorreccionMonto(data, cuotas, correccion, aIso) 
     montoNuevo: Number(correccion.montoNuevo),
     planVigenteEsperadoId,
     ...cuerpo,
+    ...(correccion.montoTotalPlanificado !== undefined ? { montoTotalPlanificado: Number(correccion.montoTotalPlanificado) } : {}),
   };
 }

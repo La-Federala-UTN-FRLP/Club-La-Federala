@@ -15,6 +15,7 @@ import SuccessAnimation from "../components/Cards/Base/SuccessAnimation.jsx";
 import Can from "../components/Can";
 import { PERMISSIONS } from "../lib/auth/rbac";
 import { fmtMonto, fmtMontoSinMoneda } from "../utils/pagoUtils";
+import { senaEnOtraMoneda } from "../utils/ventaState";
 import NiceSelect from "../components/Base/NiceSelect";
 import "../components/Cards/Base/cards.css";
 import "../styles/venta-pagos.css";
@@ -264,7 +265,8 @@ export default function VentaPagosPage() {
   );
 
   // AI-071 (#430): la venta y el plan tienen cada uno su moneda y no se mezclan.
-  // - monedaVenta: monto de la venta y seña de la reserva.
+  // - monedaVenta: monto de la venta.
+  // - monedaSena: seña de la reserva (AI-080); si el servidor no la informa, la de la venta.
   // - monedaPlan: cuotas, pagos, recargos y saldos del plan vigente.
   // - monedaResumen: la del resumen que arma el servidor (la del plan vigente; sin plan, la de la venta).
   const monedaVenta = data?.venta?.moneda ?? null;
@@ -272,6 +274,9 @@ export default function VentaPagosPage() {
   const monedaResumen = monedaPlan ?? monedaVenta ?? "ARS";
   const monedaVistaPlan = planVista.plan?.moneda ?? monedaResumen;
   const planEnOtraMoneda = monedaPlan != null && monedaVenta != null && monedaPlan !== monedaVenta;
+  const montoSena = Number(data?.planificacion?.montoSenaReserva) || 0;
+  const monedaSena = data?.planificacion?.monedaSenaReserva ?? monedaVenta;
+  const senaNoDescontable = senaEnOtraMoneda(montoSena, monedaSena, monedaVenta);
 
   /** Moneda de una fila del historial: la seña trae la suya; un pago, la del plan al que se imputó. */
   const monedaDePago = useCallback(
@@ -399,7 +404,10 @@ export default function VentaPagosPage() {
       cantidadCuotas: pv.cantidadCuotas,
       moneda: pv.moneda ?? "ARS",
       montoActual: Number(data?.planificacion?.montoVenta ?? data?.venta?.monto),
-      sena: Number(data?.planificacion?.montoSenaReserva) || 0,
+      sena: senaNoDescontable ? 0 : montoSena,
+      // AI-080: la seña en otra moneda no se resta; el plan vigente pudo armarse por cualquier total.
+      senaSinDescontar: senaNoDescontable ? { monto: montoSena, moneda: monedaSena } : null,
+      capitalActual: senaNoDescontable ? Number(pv.montoTotalPlanificado) : undefined,
     });
   };
 
@@ -498,13 +506,15 @@ export default function VentaPagosPage() {
                 {/* Solo la moneda de la venta: el plan puede estar en otra (AI-071, #430). */}
                 {venta?.moneda ? fmtMonto(venta?.monto, venta.moneda) : fmtMontoSinMoneda(venta?.monto)}
               </span>
-              {planEnOtraMoneda ? (
+              {planEnOtraMoneda || senaNoDescontable ? (
                 <span
                   className="vp-context-item vp-badge vp-badge--warn"
                   data-testid="indicador-monedas"
-                  title="El plan de pagos tiene su propia moneda. No hay tipo de cambio: los importes no se suman ni se convierten."
+                  title="El plan de pagos y la seña tienen su propia moneda. No hay tipo de cambio: los importes no se suman ni se convierten."
                 >
-                  Venta en {monedaVenta} · plan en {monedaPlan}
+                  Venta en {monedaVenta}
+                  {planEnOtraMoneda ? ` · plan en ${monedaPlan}` : ""}
+                  {senaNoDescontable ? ` · seña en ${monedaSena}` : ""}
                 </span>
               ) : null}
               <span className="vp-context-item">
@@ -580,10 +590,11 @@ export default function VentaPagosPage() {
         </div>
       </div>
 
-      {planEnOtraMoneda && Number(data?.planificacion?.montoSenaReserva) > 0 ? (
+      {(planEnOtraMoneda && montoSena > 0) || senaNoDescontable ? (
         <p className="text-muted small mb-4" role="note" data-testid="nota-sena-otra-moneda">
-          Los importes del resumen están en {monedaPlan}, la moneda del plan. La seña de la reserva (
-          {fmtMonto(data.planificacion.montoSenaReserva, monedaVenta)}) está en la moneda de la venta y no se suma.
+          Los importes del resumen están en {monedaResumen}, la moneda {monedaPlan ? "del plan" : "de la venta"}. La
+          seña de la reserva ({fmtMonto(montoSena, monedaSena)}) está en{" "}
+          {senaNoDescontable ? "otra moneda que la venta: no se suma ni se descuenta." : "la moneda de la venta y no se suma."}
         </p>
       ) : null}
 
@@ -740,7 +751,10 @@ export default function VentaPagosPage() {
                   <div className="vp-plan-field__value">
                     Monto {fmtMonto(correccionDeLaVersion.montoAnterior, correccionDeLaVersion.moneda)} →{" "}
                     {fmtMonto(correccionDeLaVersion.montoNuevo, correccionDeLaVersion.moneda)} · seña{" "}
-                    {fmtMonto(correccionDeLaVersion.senaConsiderada, correccionDeLaVersion.moneda)} · v
+                    {senaNoDescontable
+                      ? "no descontada (otra moneda)"
+                      : fmtMonto(correccionDeLaVersion.senaConsiderada, correccionDeLaVersion.moneda)}{" "}
+                    · v
                     {correccionDeLaVersion.versionAnterior} → v{correccionDeLaVersion.versionNueva}
                   </div>
                 </div>
@@ -970,6 +984,7 @@ export default function VentaPagosPage() {
           montoVentaBloqueado={data?.planificacion?.montoVenta ?? data?.venta?.monto}
           saldoAPlanificarBloqueado={data?.planificacion?.saldoAPlanificar}
           montoSenaReserva={data?.planificacion?.montoSenaReserva}
+          monedaSenaReserva={monedaSena ?? undefined}
           monedaResumen={monedaVenta ?? "ARS"}
           monedaVenta={data?.venta?.moneda}
           onSuccess={handlePlanCreado}

@@ -80,6 +80,13 @@ export default function ReservaEditarCard({
   const [monedaNueva, setMonedaNueva] = useState(null);
   const [ofertaNueva, setOfertaNueva] = useState("");
   useEffect(() => { setMonedaNueva(null); setOfertaNueva(""); }, [open, detalle?.id, detalle?.moneda]);
+  // AI-080: moneda de la seña. null mientras el usuario no la elige.
+  const [monedaSenaElegida, setMonedaSenaElegida] = useState(null);
+  useEffect(() => { setMonedaSenaElegida(null); }, [open, detalle?.id, detalle?.monedaSena]);
+  const monedaSenaActual = detalle?.monedaSena ?? detalle?.moneda ?? "USD";
+  // Si no la eligió, sigue a la de la oferta cuando esta se rectifica, salvo que ya fueran distintas.
+  const monedaSena = monedaSenaElegida
+    ?? (monedaNueva && monedaSenaActual === detalle?.moneda ? monedaNueva : monedaSenaActual);
   const [generalError, setGeneralError] = useState(null);
   // R-02 / AI-063: una reserva consumida por una venta conserva seña, cliente, fechas y estado como
   // historial de esa venta. El backend rechaza cambiarlos (409); acá se muestran como solo lectura.
@@ -250,10 +257,17 @@ export default function ReservaEditarCard({
     // Seña
     const initialSena = detalle?.seña != null ? Number(detalle.seña) : detalle?.sena != null ? Number(detalle.sena) : undefined;
     const currentSena = data.montoSeña; // el form field se llama montoSeña en schema
-    if (currentSena !== initialSena) {
-       patch.seña = currentSena ?? null; // Si es undefined/null enviar null
-       // AI-067: la seña está en la moneda de la reserva; se envía la moneda vista (409 si cambió).
-       if (detalle?.moneda) patch.moneda = detalle.moneda;
+    const cambiaImporteSena = currentSena !== initialSena;
+    const cambiaMonedaSena = monedaSena !== monedaSenaActual;
+    if (cambiaImporteSena) patch.seña = currentSena ?? null; // Si es undefined/null enviar null
+    // AI-080: la moneda solo se envía si el usuario la cambió; así, editar solo el importe no reenvía
+    // una moneda vieja que pise la de otra edición.
+    if (cambiaMonedaSena) patch.monedaSena = monedaSena;
+    // La seña (importe y moneda) que se vio al abrir el formulario: si otra operación la cambió, el
+    // servidor responde 409 en lugar de aplicar el importe en otra moneda o pisar ese cambio.
+    if (cambiaImporteSena || cambiaMonedaSena) {
+      patch.senaEsperada = initialSena ?? null;
+      if (detalle?.monedaSena) patch.monedaSenaEsperada = detalle.monedaSena;
     }
 
     // AI-067: rectificación de moneda con la oferta acordada en la nueva moneda (no se convierte).
@@ -372,6 +386,7 @@ export default function ReservaEditarCard({
             estado: String(detalle.estado ?? "ACTIVA"),
             userRole: user?.role,
         });
+        setMonedaSenaElegida(null);
         setNumeroBackendError(null);
     }
   };
@@ -658,15 +673,28 @@ export default function ReservaEditarCard({
                         min="0"
                         step="0.01"
                         {...register("montoSeña", { valueAsNumber: true })}
-                        style={{ paddingRight: "50px" }}
+                        style={{ paddingRight: "76px" }}
                         disabled={senaSoloLectura}
                         readOnly={senaSoloLectura}
                       />
-                      <span style={{ position: "absolute", right: "12px", top: "50%", transform: "translateY(-50%)", color: "#6B7280", fontSize: "13px", pointerEvents: "none", fontWeight: 500 }}>
-                         {rectificando ? monedaNueva : monedaReserva}
-                      </span>
+                      {/* AI-080: la moneda de la seña se elige aparte de la de la oferta; no convierte el importe. */}
+                      <select
+                        className="venta-monto-currency-select"
+                        aria-label="Moneda de la seña"
+                        value={monedaSena}
+                        onChange={(e) => setMonedaSenaElegida(e.target.value)}
+                        disabled={senaSoloLectura}
+                      >
+                        <option value="USD">USD</option>
+                        <option value="ARS">ARS</option>
+                      </select>
                     </div>
                 </div>
+                {consumida && (
+                  <div role="note" className="fieldHint">
+                    La seña y su moneda forman parte de la venta que consumió la reserva: no se modifican.
+                  </div>
+                )}
                 {errors.montoSeña && <div className="fieldError">{errors.montoSeña.message}</div>}
               </div>
 

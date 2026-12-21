@@ -108,12 +108,13 @@ async function restoreLoteAfterReservaEnd(
 /** Otra transición confirmó antes sobre la misma reserva (o una venta la consumió). */
 /**
  * R-02 / AI-063: una reserva consumida por una venta conserva las condiciones sobre las que se armó
- * esa venta. Seña, cliente, fechas, estado y vínculos (lote, inmobiliaria, venta) no se modifican;
+ * esa venta. Seña (importe y moneda), cliente, fechas, estado y vínculos (lote, inmobiliaria, venta) no se modifican;
  * el número de reserva sí, porque es un identificador interno que no interviene en importes,
  * cliente ni venta. Las ofertas ya se rechazan en `createOfertaReserva`.
  */
 const CAMPOS_PROTEGIDOS_RESERVA_CONSUMIDA = {
   sena: 'seña',
+  monedaSena: 'moneda de la seña',
   clienteId: 'cliente',
   fechaReserva: 'fecha de reserva',
   fechaFinReserva: 'plazo de la reserva',
@@ -129,6 +130,7 @@ export const MENSAJE_RESERVA_CONSUMIDA_PROTEGIDA =
 
 type ValoresProtegidosReserva = {
   sena: Prisma.Decimal | null;
+  monedaSena: Moneda;
   clienteId: number;
   fechaReserva: Date;
   fechaFinReserva: Date;
@@ -173,6 +175,7 @@ function protegerReservaConsumida(
 const SELECT_PROTECCION_RESERVA = {
   ventaId: true,
   sena: true,
+  monedaSena: true,
   clienteId: true,
   fechaReserva: true,
   fechaFinReserva: true,
@@ -192,23 +195,74 @@ export const MENSAJE_RESERVA_OFERTA_NO_EDITABLE =
 export const MENSAJE_RESERVA_MONEDA_CONSUMIDA =
   'La reserva ya fue consumida por una venta: su moneda forma parte de esa venta y no se modifica. No se hicieron cambios.';
 export const MENSAJE_RESERVA_MONEDA_CON_SENA =
-  'La reserva tiene una seña registrada en su moneda: la moneda ya no se modifica. No se hicieron cambios.';
+  'La reserva tiene una seña registrada: la moneda de la oferta ya no se modifica. No se hicieron cambios.';
 export const MENSAJE_RESERVA_MONEDA_CON_NEGOCIACION =
   'La reserva ya tiene contraofertas, aceptación o rechazo registrados en su moneda: cambiarla reinterpretaría esos importes. No se hicieron cambios.';
 export const MENSAJE_RESERVA_MONEDA_CAMBIO =
   'La moneda de la reserva cambió mientras se preparaba la operación. Actualizá la página y revisá los importes. No se hicieron cambios.';
+export const MENSAJE_RESERVA_SENA_CAMBIO =
+  'La seña de la reserva cambió mientras se editaba: otra operación modificó su importe o su moneda. Actualizá la página y revisá la seña. No se hicieron cambios.';
+export const MENSAJE_RESERVA_SENA_SIN_MONEDA =
+  'La seña de la reserva está en otra moneda que la reserva y el pedido no indica en cuál está el importe: indicá la moneda de la seña. No se hicieron cambios.';
+
+const describirSena = (sena: Prisma.Decimal | null, moneda: Moneda) =>
+  sena == null ? 'sin seña' : `${moneda} ${new Prisma.Decimal(sena).toFixed(2)}`;
+
+/**
+ * Control optimista de la seña (AI-080), mismo patrón que precioEsperado/estadoEsperado de lotes (#396):
+ * la seña es el par importe + moneda, y el formulario informa el par que vio al abrirse
+ * (`senaEsperada`, `monedaSenaEsperada`). Se compara con la reserva vigente, leída con el lote bloqueado:
+ * si otra operación cambió el importe o la moneda, 409 sin escribir. Así editar solo el importe no
+ * reenvía una moneda vieja que pise la de otra edición, y un importe nunca queda en una moneda distinta
+ * de la que el usuario estaba viendo.
+ * Sin `monedaSena` ni `monedaSenaEsperada`, un cambio del importe sigue el contrato anterior (AI-067): la
+ * seña está en la moneda de la reserva, la reenviada en `moneda` o la vigente. Si está en otra, 409: el
+ * importe no se reinterpreta en silencio (por ejemplo, desde una pantalla anterior a AI-080).
+ * Solo actúa si el pedido todavía cambia la seña o su moneda (en una reserva consumida, reenviar el mismo
+ * valor ya se descartó en `protegerReservaConsumida`).
+ */
+async function assertSenaSinCambios(
+  tx: Prisma.TransactionClient,
+  id: number,
+  body: { sena?: number | null; monedaSena?: Moneda; moneda?: Moneda; senaEsperada?: number | null; monedaSenaEsperada?: Moneda },
+  dataToUpdate: Record<string, unknown>,
+): Promise<void> {
+  if (dataToUpdate.sena === undefined && dataToUpdate.monedaSena === undefined) return;
+  const vigente = await tx.reserva.findUniqueOrThrow({ where: { id }, select: { sena: true, monedaSena: true, moneda: true } });
+  const conflicto = (mensaje: string) => {
+    const err: any = new Error(mensaje);
+    err.status = 409;
+    return err;
+  };
+  if (body.senaEsperada !== undefined) {
+    const igual = body.senaEsperada === null
+      ? vigente.sena === null
+      : vigente.sena !== null && new Prisma.Decimal(vigente.sena).eq(body.senaEsperada);
+    if (!igual) throw conflicto(`${MENSAJE_RESERVA_SENA_CAMBIO} Seña actual: ${describirSena(vigente.sena, vigente.monedaSena)}.`);
+  }
+  if (body.monedaSenaEsperada !== undefined && body.monedaSenaEsperada !== vigente.monedaSena) {
+    throw conflicto(`${MENSAJE_RESERVA_SENA_CAMBIO} Seña actual: ${describirSena(vigente.sena, vigente.monedaSena)}.`);
+  }
+  const sinMonedaIndicada = body.monedaSena === undefined && body.monedaSenaEsperada === undefined;
+  const importeNuevo = dataToUpdate.sena == null ? null : new Prisma.Decimal(dataToUpdate.sena as number);
+  if (importeNuevo?.gt(0) && sinMonedaIndicada && vigente.monedaSena !== (body.moneda ?? vigente.moneda)) {
+    throw conflicto(MENSAJE_RESERVA_SENA_SIN_MONEDA);
+  }
+}
 
 /**
  * Rectificación de la moneda de una reserva (AI-067, B2). Se llama dentro de la transacción, con el lote
  * bloqueado: es el lock que toman las ofertas, las transiciones, la edición de la seña y la venta que
  * consume la reserva, así que se serializa con todas ellas y decide sobre la reserva vigente.
- * Solo se rectifica una reserva no consumida, operativa, sin seña (la seña se recibió en su moneda) y sin
+ * Solo se rectifica una reserva no consumida, operativa, sin seña (ya hay un compromiso registrado) y sin
  * negociación: con la oferta inicial como único registro de ofertas. Con contraofertas, aceptación o
  * rechazo, esos importes quedaron en la moneda anterior (OfertaReserva no guarda moneda) y cambiarla los
  * reinterpretaría en silencio. Cambiar la moneda exige la oferta acordada en la nueva moneda, que
  * reemplaza la oferta inicial, la actual y el registro "Oferta Inicial" en la misma transacción.
- * Reenviar la moneda vigente no rectifica nada: funciona como la moneda esperada de la edición (por
- * ejemplo, de la seña). Si otra operación la rectificó antes, 409 sin escribir.
+ * Reenviar la moneda vigente no rectifica nada: funciona como la moneda esperada de la edición. Si otra
+ * operación la rectificó antes, 409 sin escribir.
+ * No toca la moneda de la seña (AI-080): es independiente y solo cambia si `monedaSena` viene en el body.
+ * La seña tiene su propio control (`assertSenaSinCambios`).
  */
 async function aplicarRectificacionMoneda(
   tx: Prisma.TransactionClient,
@@ -396,6 +450,7 @@ export async function createReserva(
     fechaFinReserva: string;     // Fecha de fin de la reserva
     ofertaInicial: number;       // Oferta inicial (obligatoria)
     moneda?: Moneda;             // AI-067: moneda pactada (USD por defecto)
+    monedaSena?: Moneda;         // AI-080: moneda de la seña (por defecto, la de la reserva)
   },
   user?: { role: string; inmobiliariaId?: number | null }
 ): Promise<any> {
@@ -513,6 +568,8 @@ export async function createReserva(
     // desde este valor sino según la promoción vigente en ese momento (liberarLoteDeOperacion, #393).
     const estadoOriginalLote = lote.estado;
 
+    const moneda = body.moneda ?? Moneda.USD;
+
     const result = await prisma.$transaction(async (tx) => {
         // 1. Marcar el lote RESERVADO solo si sigue en el estado validado (bug QA 18).
         // Es la barrera contra dos altas concurrentes sobre el mismo lote: el segundo UPDATE espera
@@ -538,9 +595,10 @@ export async function createReserva(
             ...(body.sena !== undefined ? { sena: body.sena } : {}),
             ofertaInicial: body.ofertaInicial,
             ofertaActual: body.ofertaInicial, // Inicialmente igual a la inicial
-            // AI-067: oferta, contraofertas y seña quedan en esta moneda. No se compara con el precio
-            // del lote (USD) ni se convierte.
-            moneda: body.moneda ?? Moneda.USD,
+            // AI-067: oferta y contraofertas quedan en esta moneda. No se compara con el precio del
+            // lote (USD) ni se convierte. La seña tiene la suya (AI-080).
+            moneda,
+            monedaSena: body.monedaSena ?? moneda,
             estado: EstadoReserva.ACTIVA, // Siempre nace activa salvo logica especial, pero simplifiquemos
             numero: body.numero,
             fechaFinReserva: new Date(body.fechaFinReserva),
@@ -606,6 +664,10 @@ export async function updateReserva(
     numero: string;
     fechaFinReserva: string;
     moneda: Moneda;
+    monedaSena: Moneda;
+    // AI-080: la seña que vio el formulario al abrirse; no se escriben (ver `assertSenaSinCambios`).
+    senaEsperada: number | null;
+    monedaSenaEsperada: Moneda;
     ofertaInicial: number;
   }>,
   user?: { role: string; inmobiliariaId?: number | null }
@@ -752,7 +814,9 @@ export async function updateReserva(
       }
 
       // Filtrar campos permitidos para INMOBILIARIA (similar a TECNICO en updatedLote)
-      const allowedFields = ['fechaReserva', 'clienteId', 'sena', 'estado', 'fechaFinReserva', 'moneda', 'ofertaInicial'];
+      const allowedFields = [
+        'fechaReserva', 'clienteId', 'sena', 'monedaSena', 'senaEsperada', 'monedaSenaEsperada', 'estado', 'fechaFinReserva', 'moneda', 'ofertaInicial',
+      ];
       const filtered: Record<string, any> = {};
       Object.keys(body || {}).forEach((field) => {
         if (allowedFields.includes(field)) {
@@ -804,6 +868,9 @@ export async function updateReserva(
     if (body.sena !== undefined) {
       dataToUpdate.sena = body.sena;
     }
+    if (body.monedaSena !== undefined) {
+      dataToUpdate.monedaSena = body.monedaSena;
+    }
     if (body.estado !== undefined) {
       dataToUpdate.estado = body.estado;
     }
@@ -853,6 +920,7 @@ export async function updateReserva(
       //   reserva vigente ni prioridad activa, y lo marca RESERVADO con una escritura condicionada.
       row = await prisma.$transaction(async (tx) => {
         await bloquearLote(tx, reservaActual.loteId);
+        await assertSenaSinCambios(tx, id, body, dataToUpdate);
         await aplicarRectificacionMoneda(tx, id, reservaActual.moneda, body, dataToUpdate);
 
         const { count } = await tx.reserva.updateMany({
@@ -886,6 +954,7 @@ export async function updateReserva(
           select: SELECT_PROTECCION_RESERVA,
         });
         protegerReservaConsumida(vigente, dataToUpdate);
+        await assertSenaSinCambios(tx, id, body, dataToUpdate);
         await aplicarRectificacionMoneda(tx, id, reservaActual.moneda, body, dataToUpdate);
         if (Object.keys(dataToUpdate).length === 0) {
           return tx.reserva.findUniqueOrThrow({ where: { id }, include: reservaInclude });

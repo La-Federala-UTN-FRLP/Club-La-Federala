@@ -41,7 +41,7 @@ async function reservaDirecta(loteId: number, data: Partial<Prisma.ReservaUnchec
     return tx.reserva.create({
         data: {
             numero: `RD-${siguiente()}`, fechaReserva: new Date(), loteId, clienteId: cliente.id,
-            ofertaInicial: 800, ofertaActual: 800, estado: 'ACTIVA', ...data,
+            ofertaInicial: 800, ofertaActual: 800, estado: 'ACTIVA', monedaSena: 'USD', ...data,
         },
     });
 }

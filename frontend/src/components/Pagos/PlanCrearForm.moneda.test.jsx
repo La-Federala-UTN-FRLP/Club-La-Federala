@@ -126,6 +126,52 @@ describe("PlanCrearForm — moneda del plan inicial (#430)", () => {
     expect(screen.getByTitle("Moneda del plan vigente")).toHaveTextContent("ARS");
   });
 
+  // AI-080 (#447): la seña tiene moneda propia. Si no es la de la venta, no se descuenta.
+  describe("seña en otra moneda que la venta", () => {
+    const AVISO =
+      "La seña está en ARS y la venta en USD. No hay tipo de cambio: la seña no se descuenta y el total del plan no se controla contra el monto de la venta.";
+    const senaEnArs = { montoSenaReserva: 1500000, monedaSenaReserva: "ARS", saldoAPlanificarBloqueado: null };
+
+    it("plan en la moneda de la venta: aviso, total editable y vacío, saldo 'No aplica' y la seña en su moneda", () => {
+      renderAlta(senaEnArs);
+      expect(selectorMoneda()).toHaveTextContent("USD");
+      expect(screen.getByTestId("aviso-moneda-plan").textContent).toBe(AVISO);
+      expect([totalPlan().value, totalPlan().readOnly]).toEqual(["", false]);
+      expect(screen.getByTestId("plan-saldo-a-planificar")).toHaveTextContent("No aplica (seña en otra moneda)");
+      expect(texto(screen.getByTestId("plan-monto-venta").textContent)).toBe("US$ 100.000,00");
+      expect(texto(screen.getByTestId("plan-sena-venta").textContent)).toBe("$ 1.500.000,00");
+    });
+
+    it("crea el plan con el total cargado, sin compararlo con la venta", async () => {
+      const user = userEvent.setup();
+      createPlanPagoInicial.mockResolvedValue({ success: true });
+      renderAlta(senaEnArs);
+      await user.type(screen.getByPlaceholderText("Ej: Plan estándar"), "Plan");
+      await user.type(totalPlan(), "98500");
+      await elegirTipo(user, "Contado");
+      await user.click(screen.getByRole("button", { name: "Generar cronograma" }));
+      await user.click(screen.getByRole("button", { name: "Crear plan" }));
+      const payload = createPlanPagoInicial.mock.calls[0][1];
+      expect([payload.moneda, payload.montoTotalPlanificado, payload.cuotas.map((c) => c.montoOriginal)]).toEqual(["USD", 98500, [98500]]);
+    });
+
+    it("cambiar la moneda del plan no restablece el control; con el plan en otra moneda se muestran los dos motivos", async () => {
+      const user = userEvent.setup();
+      renderAlta(senaEnArs);
+      await elegirMoneda(user, "ARS");
+      expect(screen.getByTestId("aviso-moneda-plan")).toHaveTextContent(/El plan está en ARS y la venta en USD.*La seña está en ARS y la venta en USD/);
+      await elegirMoneda(user, "USD");
+      expect([totalPlan().value, totalPlan().readOnly]).toEqual(["", false]);
+      expect(screen.getByTestId("aviso-moneda-plan").textContent).toBe(AVISO);
+    });
+
+    it("sin seña la moneda no importa: el total sigue bloqueado en el monto", () => {
+      renderAlta({ montoSenaReserva: 0, monedaSenaReserva: "ARS", saldoAPlanificarBloqueado: 100000 });
+      expect([totalPlan().value, totalPlan().readOnly]).toEqual(["100000.00", true]);
+      expect(screen.queryByTestId("aviso-moneda-plan")).toBeNull();
+    });
+  });
+
   it("los rótulos del modal no se recortan: el modal usa la clase que permite dos líneas", () => {
     renderAlta();
     expect(document.querySelector(".cclf-card.vp-plan-form-card")).not.toBeNull();

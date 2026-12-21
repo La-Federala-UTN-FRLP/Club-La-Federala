@@ -265,7 +265,9 @@ export default function TablaReservas({
         cliente: reserva.cliente ? `${reserva.cliente.nombre} ${reserva.cliente.apellido}` : '—',
         inmobiliaria: reserva.inmobiliaria?.nombre || 'La Federala',
         fechaCreacion: reserva.createdAt,
-        montoSeña: reserva.montoSeña,
+        // AI-080: la fila trae la seña como `seña`/`sena` y su propia moneda; el mapa la muestra en ella.
+        montoSeña: reserva.seña ?? reserva.sena ?? null,
+        monedaSena: reserva.monedaSena ?? null,
       };
     },
     lotesIndex: lotesByIdIndex,

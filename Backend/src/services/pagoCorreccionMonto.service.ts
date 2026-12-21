@@ -1,6 +1,9 @@
 // Corrección del monto de una venta (AI-063, RN-008, M2): operación explícita, solo INICIADA, sin
 // pagos ni recargos y con el plan en la moneda de la venta (AI-071). Cambia el monto, cierra el plan
 // vigente y crea la versión siguiente sobre el nuevo capital (monto − seña), y registra la corrección.
+// Con la seña en otra moneda (AI-080) no se resta (senaConsiderada = 0) y el importe del plan nuevo lo
+// determina el operador (`montoTotalPlanificado`, opción C de la revisión del PR #459): positivo y sin
+// superar el monto nuevo. Sin tipo de cambio, el sistema no puede saber cuánto de la seña cubre la venta.
 // PUT /ventas sigue sin cambiar el monto con un plan vigente en la moneda de la venta.
 import type { Prisma } from '@prisma/client';
 import { Decimal } from '../generated/prisma/runtime/library';
@@ -11,6 +14,7 @@ import {
   PLAN_INCLUDE,
   type PagoUserContext,
   assertFinanciacionSinRevision,
+  capitalCorreccionAdmisible,
   planVigenteUnico,
   calcularEstadoCobroVenta,
   conConflictoDeUnicidad,
@@ -37,6 +41,12 @@ export const MENSAJE_CORRECCION_MONTO_IGUAL =
   'El monto nuevo es igual al actual: no hay nada que corregir.';
 export const MENSAJE_CORRECCION_MONTO_CAPITAL =
   'El monto nuevo debe ser mayor que la seña de la reserva: el capital a financiar tiene que ser positivo.';
+export const MENSAJE_CORRECCION_MONTO_IMPORTE_REQUERIDO =
+  'La seña está en otra moneda que la venta y no se descuenta: indicá el importe del nuevo plan (montoTotalPlanificado). No se hicieron cambios.';
+export const MENSAJE_CORRECCION_MONTO_IMPORTE_MAYOR =
+  'El importe del nuevo plan no puede superar el monto nuevo de la venta. No se hicieron cambios.';
+export const MENSAJE_CORRECCION_MONTO_IMPORTE_CALCULADO =
+  'El importe del nuevo plan lo calcula el servidor (monto nuevo − seña): no se indica en la corrección. No se hicieron cambios.';
 
 function errorCon(statusCode: number, mensaje: string): Error & { statusCode?: number } {
   const error = new Error(mensaje) as Error & { statusCode?: number };
@@ -107,7 +117,9 @@ export async function corregirMontoVenta(ventaId: number, payload: CorregirMonto
 
     const montoAnterior = new Decimal(venta.monto);
     // Con más de un plan vigente no se elige cuál corregir: M3 (revisión de #434).
-    const planVigente = await planVigenteUnico(tx, ventaId, { select: { id: true, version: true, moneda: true } });
+    const planVigente = await planVigenteUnico(tx, ventaId, {
+      select: { id: true, version: true, moneda: true, montoTotalPlanificado: true },
+    });
     if (planVigente && (planVigente.id !== payload.planVigenteEsperadoId || !montoAnterior.equals(new Decimal(payload.montoEsperado)))) {
       throw conflicto(MENSAJE_CORRECCION_MONTO_DESACTUALIZADA);
     }
@@ -115,11 +127,23 @@ export async function corregirMontoVenta(ventaId: number, payload: CorregirMonto
     if (!planVigente) throw conflicto(MENSAJE_CORRECCION_MONTO_SIN_PLAN);
 
     const base = await assertFinanciacionSinRevision(tx, ventaId, montoAnterior, venta.moneda);
+    // 0 si la venta no tiene seña o si está en otra moneda: no hay tipo de cambio para descontarla (AI-080).
     const sena = new Decimal(base.senaConsiderada);
     const montoNuevo = new Decimal(payload.montoNuevo);
     if (montoNuevo.equals(montoAnterior)) throw errorCon(400, MENSAJE_CORRECCION_MONTO_IGUAL);
-    const capital = montoNuevo.minus(sena);
-    if (capital.lte(0)) throw errorCon(400, MENSAJE_CORRECCION_MONTO_CAPITAL);
+    let capital: Decimal;
+    if (base.senaEnOtraMoneda) {
+      // Opción C (AI-080): lo determina el operador. Es un importe en la moneda de la venta y del plan:
+      // se compara con el monto nuevo sin conversión. La seña no se resta ni se registra como considerada.
+      if (payload.montoTotalPlanificado === undefined) throw errorCon(400, MENSAJE_CORRECCION_MONTO_IMPORTE_REQUERIDO);
+      capital = new Decimal(payload.montoTotalPlanificado);
+      if (!capitalCorreccionAdmisible(capital, montoNuevo)) throw errorCon(400, MENSAJE_CORRECCION_MONTO_IMPORTE_MAYOR);
+    } else {
+      // Sin seña o con la seña en la moneda de la venta: como hasta ahora, monto nuevo − seña.
+      if (payload.montoTotalPlanificado !== undefined) throw errorCon(400, MENSAJE_CORRECCION_MONTO_IMPORTE_CALCULADO);
+      capital = montoNuevo.minus(sena);
+      if (capital.lte(0)) throw errorCon(400, MENSAJE_CORRECCION_MONTO_CAPITAL);
+    }
 
     const cronograma = createPlanPagoSchema.safeParse({
       ...payload,
@@ -170,8 +194,10 @@ export async function corregirMontoVenta(ventaId: number, payload: CorregirMonto
       montoAnterior: toNum(correccion.montoAnterior),
       montoNuevo: toNum(correccion.montoNuevo),
       senaConsiderada: toNum(correccion.senaConsiderada),
-      capitalAnterior: toNum(new Decimal(correccion.montoAnterior).minus(correccion.senaConsiderada)),
-      capitalNuevo: toNum(new Decimal(correccion.montoNuevo).minus(correccion.senaConsiderada)),
+      // Los de los planes que se cerraron y se crearon: con la seña en otra moneda no surgen de
+      // monto − seña (AI-080).
+      capitalAnterior: toNum(planAnterior.montoTotalPlanificado),
+      capitalNuevo: toNum(planNuevo.montoTotalPlanificado),
       moneda: correccion.moneda,
       versionAnterior: correccion.versionAnterior,
       versionNueva: correccion.versionNueva,

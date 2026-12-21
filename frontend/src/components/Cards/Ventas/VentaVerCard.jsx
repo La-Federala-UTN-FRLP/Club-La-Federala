@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getVentaById } from "../../../lib/api/ventas";
 import { canEditByEstadoOperativo } from "../../../utils/estadoOperativo";
-import { isVentaFinalizada, ESTADO_COBRO_LABELS, monedaDeVenta, monedaDelPlanVigente, tienePlanVigente } from "../../../utils/ventaState";
+import { isVentaFinalizada, ESTADO_COBRO_LABELS, monedaDeVenta, monedaDelPlanVigente, senaEnOtraMoneda, tienePlanVigente } from "../../../utils/ventaState";
 import { fmtMonto, fmtMontoSinMoneda } from "../../../utils/pagoUtils";
 
 /**
@@ -126,6 +126,16 @@ export default function VentaVerCard({
     return moneda ? fmtMonto(v.monto, moneda) : fmtMontoSinMoneda(v.monto);
   };
 
+  // AI-080: la seña de la reserva consumida va en su propia moneda; no se suma al monto ni se convierte.
+  const fmtSenaVenta = (v) => {
+    const { sena, monedaSena } = v?.reservaConsumo ?? {};
+    if (!(Number(sena) > 0)) return "Sin seña";
+    const importe = monedaSena ? fmtMonto(sena, monedaSena) : fmtMontoSinMoneda(sena);
+    return senaEnOtraMoneda(sena, monedaSena, monedaDeVenta(v))
+      ? `${importe} (en ${monedaSena}; la venta está en ${monedaDeVenta(v)})`
+      : importe;
+  };
+
   // AI-071: el plan tiene su propia moneda; cuotas, pagos y saldo están en ella (pantalla de pagos).
   // Se informa aparte del monto, sin sumarlos ni convertir.
   const fmtPlanPagos = (v) => {
@@ -225,6 +235,8 @@ export default function VentaVerCard({
   const leftPairs = [
     ["LOTE N°", safe(sale?.lote?.mapId ?? sale?.lotMapId ?? sale?.loteId)],
     ["MONTO", fmtMontoVenta(sale)],
+    // Solo una venta con reserva puede tener seña.
+    ...(sale?.reservaConsumo ? [["SEÑA", fmtSenaVenta(sale)]] : []),
     ["ESTADO DE VENTA", titleCaseEstado(sale?.estado)],
     ["ESTADO DE COBRO", estadoCobroLabel],
     ["PLAN DE PAGOS", fmtPlanPagos(sale)],

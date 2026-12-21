@@ -36,6 +36,15 @@ describe("construirPayloadReemplazo", () => {
 });
 
 describe("construirPayloadCorreccionMonto (AI-063)", () => {
+  // AI-080, opción C: con la seña en otra moneda va el importe del plan nuevo que indicó el operador.
+  it("con importe manual lo envía como montoTotalPlanificado", () => {
+    const payload = construirPayloadCorreccionMonto(
+      base, cuotas, { montoEsperado: 10000, planVigenteEsperadoId: 7, montoNuevo: 11000, motivo: "Error", montoTotalPlanificado: "9600" }, aIso
+    );
+    expect(payload).toMatchObject({ montoNuevo: 11000, montoTotalPlanificado: 9600 });
+  });
+
+
   it("envía el monto y el plan que el operador veía, el monto nuevo y el motivo, sin origen ni capital", () => {
     const payload = construirPayloadCorreccionMonto(
       base,
