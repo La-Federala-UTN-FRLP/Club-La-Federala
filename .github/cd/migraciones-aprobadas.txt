@@ -3,3 +3,4 @@
 # Agregar una línea requiere revisión en el PR: el CD solo las aplica si figuran acá.
 # Ver docs/cloud/g5/despliegue-continuo.md (sección Migraciones).
 20261215120000_identidad_usuarios  # D4.1 (AI-070): ver docs/architecture/identidad-y-acceso.md, "Despliegue y rollback"
+20261220120000_moneda_sena_reserva  # AI-080: roll-forward, sin rollback de la aplicación; ver docs/cloud/g5/recuperacion.md, paso 8.2
