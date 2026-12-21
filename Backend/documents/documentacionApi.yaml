@@ -69,6 +69,10 @@ tags:
   - name: Inmobiliarias
   - name: Usuarios
     description: Administración de cuentas.
+  - name: Cuenta
+    description: >-
+      La cuenta propia, para cualquier rol: siempre la de la sesión, nunca otra. Email, rol, inmobiliaria y
+      estado se cambian solo desde la administración (`/usuarios`).
   - name: Files
     description: Documentos de lotes y ventas (BOLETO, ESCRITURA, PLANO, IMAGEN, OTRO).
   - name: Fracciones
@@ -261,6 +265,97 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/SesionResponse' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
+
+  # ============================================================ CUENTA
+  /cuenta/perfil:
+    patch:
+      tags: [Cuenta]
+      operationId: actualizarPerfilPropio
+      summary: Cambiar el nombre visible de la cuenta propia
+      description: >-
+        Solo admite `username`, con las mismas reglas que la administración de usuarios. Cualquier otro
+        campo (email, rol, inmobiliaria, estado) responde 400 sin aplicar nada. No cierra sesiones, no
+        revoca enlaces y no se audita. Devuelve el mismo usuario que `GET /auth/me`.
+      x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA, TECNICO]
+      security: [{ sesion: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PerfilRequest' }
+            example: { username: María Pérez }
+      responses:
+        '200':
+          description: Nombre actualizado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SesionResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /cuenta/password:
+    post:
+      tags: [Cuenta]
+      operationId: cambiarPasswordPropia
+      summary: Cambiar la contraseña de la cuenta propia
+      description: >-
+        Verifica la contraseña actual y fija la nueva, que tiene que cumplir la política y ser distinta de
+        la actual. Al confirmarse cierra **todas** las sesiones de la cuenta, también la de este pedido,
+        revoca sus enlaces de activación y recuperación pendientes, registra `CAMBIO_PASSWORD` y borra la
+        cookie: hay que volver a iniciar sesión con la contraseña nueva.
+
+
+        Una contraseña actual incorrecta responde 400 `PASSWORD_ACTUAL_INCORRECTA` y no cierra la sesión.
+        Un 401 significa que la sesión ya no vale: por ejemplo, porque otro cambio de contraseña, una
+        recuperación o una desactivación la cerró mientras se procesaba el pedido. En ese caso no se
+        cambió nada.
+
+
+        Si no llega la respuesta, el resultado se puede averiguar con `GET /auth/me`: un cambio confirmado
+        siempre cierra esta sesión, así que un 200 indica que no se aplicó.
+
+
+        Límite de intentos (429 con `Retry-After`): 10 contraseñas actuales incorrectas cada 15 minutos por
+        cuenta y 60 por minuto en total, independientes de los del login. También responde 429 si no hay
+        capacidad para procesar la contraseña.
+      x-roles: [ADMINISTRADOR, GESTOR, INMOBILIARIA, TECNICO]
+      security: [{ sesion: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CambioPasswordRequest' }
+      responses:
+        '200':
+          description: Contraseña cambiada y sesiones cerradas
+          headers:
+            Set-Cookie:
+              description: Borra la cookie de sesión.
+              schema: { type: string, example: __session=; Path=/api; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, message]
+                properties:
+                  success: { type: boolean, enum: [true] }
+                  message: { type: string }
+        '400': { $ref: '#/components/responses/CambioPasswordRechazado' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: >-
+            La contraseña guardada cambió entre la verificación y la escritura, sin que se cerrara esta
+            sesión. No se aplicó nada.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConflictResponse' }
+              example: { success: false, code: CONFLICT, message: La contraseña de la cuenta cambió mientras se procesaba el pedido. Volvé a intentarlo con la contraseña vigente. }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '429': { $ref: '#/components/responses/CambioPasswordTooManyRequests' }
         '500': { $ref: '#/components/responses/InternalError' }
 
   # ============================================================ LOTES
@@ -3196,7 +3291,39 @@ components:
                 success: false
                 code: VALIDATION_ERROR
                 message: Datos inválidos
-                errors: [{ field: password, message: La contraseña debe tener al menos 6 caracteres }]
+                errors: [{ field: password, message: La contraseña debe tener al menos 12 caracteres }]
+    CambioPasswordRechazado:
+      description: >-
+        `PASSWORD_ACTUAL_INCORRECTA`: la contraseña actual no coincide; la sesión sigue abierta.
+        `VALIDATION_ERROR`: el body tiene campos de más, o la contraseña nueva no cumple la política o es
+        igual a la actual.
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/ValidationErrorResponse'
+              - $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            actual:
+              value: { success: false, code: PASSWORD_ACTUAL_INCORRECTA, message: La contraseña actual no es correcta. }
+            validacion:
+              value:
+                success: false
+                code: VALIDATION_ERROR
+                message: Datos inválidos
+                errors: [{ field: passwordNueva, message: La contraseña nueva tiene que ser distinta de la actual }]
+    CambioPasswordTooManyRequests:
+      description: >-
+        Demasiadas contraseñas actuales incorrectas para la cuenta, o en total, o sin capacidad para
+        procesar la contraseña. No afecta al login.
+      headers:
+        Retry-After:
+          description: Segundos hasta poder reintentar.
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example: { success: false, code: TOO_MANY_REQUESTS, message: Demasiados intentos. Esperá unos minutos y volvé a intentar. }
     EnlaceTooManyRequests:
       description: >-
         Demasiadas solicitudes con enlaces rechazados (60 por minuto en total, y 50 cada 15 minutos por
@@ -3378,7 +3505,8 @@ components:
         (CCLF-37), siempre con status 502. Los reportes y sus exportaciones no dependen de la IA y
         nunca lo devuelven. Ejemplo de body en `#/components/examples/AiUnavailable`.
         `ENLACE_INVALIDO`: solo en `POST /auth/activar` y `POST /auth/recuperar`.
-      enum: [BAD_REQUEST, VALIDATION_ERROR, UNAUTHORIZED, FORBIDDEN, CSRF_REJECTED, NOT_FOUND, CONFLICT, CONFLICT_UNIQUE, CONFLICT_FK, PAYLOAD_TOO_LARGE, TOO_MANY_REQUESTS, ENLACE_INVALIDO, AI_UNAVAILABLE, INTERNAL_ERROR]
+        `PASSWORD_ACTUAL_INCORRECTA`: solo en `POST /cuenta/password`.
+      enum: [BAD_REQUEST, VALIDATION_ERROR, UNAUTHORIZED, FORBIDDEN, CSRF_REJECTED, NOT_FOUND, CONFLICT, CONFLICT_UNIQUE, CONFLICT_FK, PAYLOAD_TOO_LARGE, TOO_MANY_REQUESTS, ENLACE_INVALIDO, PASSWORD_ACTUAL_INCORRECTA, AI_UNAVAILABLE, INTERNAL_ERROR]
     ErrorResponse:
       type: object
       required: [success, code, message]
@@ -3496,13 +3624,40 @@ components:
       required: [email, password]
       properties:
         email: { type: string, format: email, description: Se normaliza (trim y minúsculas) }
-        password: { type: string, minLength: 1, maxLength: 128, description: Se usa exacta }
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Se usa exacta. No se le aplica la política de contraseñas nuevas, así que las anteriores siguen sirviendo.
+    PasswordNueva:
+      type: string
+      minLength: 12
+      maxLength: 128
+      description: >-
+        Política de contraseñas: de 12 a 128 caracteres Unicode, sin reglas de composición. Se usa exacta,
+        sin recortar ni normalizar, y no puede ser una de la lista de contraseñas débiles del servidor.
     UsarEnlaceRequest:
       type: object
       required: [token, password]
       properties:
         token: { type: string, description: El que entregó el operador. Nunca va en la URL de un request. }
-        password: { type: string, minLength: 6, maxLength: 128, description: Contraseña nueva. Se usa exacta. }
+        password: { $ref: '#/components/schemas/PasswordNueva' }
+    PerfilRequest:
+      type: object
+      additionalProperties: false
+      required: [username]
+      properties:
+        username: { type: string, minLength: 1, maxLength: 30, description: Se recorta. Puede repetirse entre cuentas. }
+    CambioPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [passwordActual, passwordNueva]
+      properties:
+        passwordActual: { type: string, minLength: 1, maxLength: 128, description: Se compara con la guardada; no se le aplica la política. }
+        passwordNueva:
+          allOf:
+            - $ref: '#/components/schemas/PasswordNueva'
+          description: Distinta de la actual. La confirmación la controla el cliente y no se envía.
     SesionResponse:
       type: object
       required: [success, data]

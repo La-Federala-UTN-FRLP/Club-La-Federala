@@ -69,6 +69,20 @@ export async function validarSesion(
     return aIdentidad(sesion.user);
 }
 
+/**
+ * Si la sesión de esa credencial sigue vigente y es de esa cuenta. Para volver a comprobarla dentro de la
+ * transacción de un cambio, con la cuenta ya bloqueada: entre `authenticate` y el bloqueo pudo cerrarse.
+ */
+export async function esSesionVigente(
+    tx: Prisma.TransactionClient,
+    credencial: string,
+    userId: number,
+    ahora = new Date(),
+): Promise<boolean> {
+    if (!esCredencial(credencial)) return false;
+    return (await tx.sesion.count({ where: { tokenHash: hashCredencial(credencial), userId, ...vigente(ahora) } })) > 0;
+}
+
 // ─── Revocación ──────────────────────────────────────────────────────────────
 // Revocar es definitivo: nada vuelve revokedAt a null, así que reactivar una cuenta o una inmobiliaria
 // no recupera sus sesiones anteriores.
