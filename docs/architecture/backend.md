@@ -112,6 +112,7 @@ La matriz completa por módulo (endpoint, roles que acepta el backend, qué mues
 |---|---|
 | `GET /usuarios` y `/usuarios/:id` | `ADMINISTRADOR` y `GESTOR`, sin contraseña ni datos internos. |
 | `POST /usuarios`, `PUT /usuarios/:id`, `PATCH /usuarios/:id/desactivar` y `/reactivar` | `ADMINISTRADOR`, cualquier cuenta. `GESTOR`, solo cuentas `TECNICO` e `INMOBILIARIA` y sin asignar otro rol → `403` sin escrituras. No se puede perder el último administrador operativo (`409`). Editar un usuario inexistente → `404`. Ver [identidad-y-acceso.md](identidad-y-acceso.md). |
+| `PATCH /cuenta/perfil` y `POST /cuenta/password` | Los cuatro roles, siempre sobre la cuenta de la sesión: no reciben un id. El perfil solo admite `username`; email, rol, inmobiliaria y estado siguen siendo de `/usuarios`. Ver [identidad-y-acceso.md](identidad-y-acceso.md#implementado-en-d43c-backend-la-cuenta-propia). |
 | `PATCH /ventas/:id/eliminar` y `/reactivar` | Solo `ADMINISTRADOR` y `GESTOR`. `INMOBILIARIA` (incluso sobre ventas propias) y `TECNICO` → `403`. |
 | `PATCH /reservas/:id/eliminar` y `/reactivar` | El backend acepta a `INMOBILIARIA` sobre las reservas de su inmobiliaria; las de otra → `403` sin escrituras. Por decisión del equipo, el frontend no le ofrece estas acciones (ver [matriz-rbac.md](matriz-rbac.md), D2). |
 | `GET /lotes?deudor=…` | `TECNICO` no puede usar el filtro `deudor` (`400`, sin consultar la DB): el campo `deuda` se le oculta y el filtro permitiría inferirlo. La regla vive en `lote.service`, donde se arma el `where`. |
@@ -298,7 +299,7 @@ Toda respuesta de error usa:
 
 ## Inventario de API y OpenAPI
 
-El contrato son **89 operaciones `/api` + `GET /health` = 90 operaciones**, descriptas en `Backend/documents/documentacionApi.yaml` (OpenAPI 3.0.3, seguridad por cookie de sesión en cada operación y roles en `x-roles`). `tests/unit/openapi/openapi.contract.test.ts` compara la OpenAPI con las rutas montadas en runtime: cada ruta real debe estar documentada y viceversa, con la misma seguridad y los mismos roles que `authenticate`/`authorize`. Agregar, quitar o cambiar los roles de una ruta sin actualizar la OpenAPI rompe la suite.
+El contrato son **96 operaciones `/api` + `GET /health` = 97 operaciones**, descriptas en `Backend/documents/documentacionApi.yaml` (OpenAPI 3.0.3, seguridad por cookie de sesión en cada operación y roles en `x-roles`). `tests/unit/openapi/openapi.contract.test.ts` compara la OpenAPI con las rutas montadas en runtime: cada ruta real debe estar documentada y viceversa, con la misma seguridad y los mismos roles que `authenticate`/`authorize`. Agregar, quitar o cambiar los roles de una ruta sin actualizar la OpenAPI rompe la suite.
 
 ## Variables relevantes
 

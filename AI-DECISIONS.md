@@ -5950,3 +5950,57 @@ Se aceptan la eliminación de los dos botones, la eliminación de la selección 
 - `frontend/src/pages/Inmobiliarias.jsx`
 - `frontend/src/pages/Personas.jsx`
 - Issue #456
+
+### AI-081 — D4.3C: cambio del propio nombre y de la propia contraseña, y política definitiva de contraseñas (#404, #405)
+
+**Fecha:** 2026-12-21
+**Área:** Backend / Identidad y acceso, Seguridad; OpenAPI; Frontend / validación compartida de contraseñas
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+Ningún usuario podía cambiar su nombre ni su contraseña: un GESTOR ni siquiera podía editar su propia cuenta desde `/usuarios`, y un administrador cambiaba la suya emitiéndose un enlace de recuperación. La política de contraseñas (6 a 128) era provisoria y contaba unidades UTF-16.
+
+#### Prompt / intención
+
+Implementar el backend de D4.3C.2 con el diseño aprobado en D4.3C.1: `PATCH /api/cuenta/perfil`, `POST /api/cuenta/password` y la política definitiva aprobada por el Club. Sin pantalla de Mi Cuenta, gestión de sesiones, bootstrap del administrador, cambios de Prisma ni de infraestructura, para no interferir con #459.
+
+#### Propuesta generada por IA
+
+- **Router propio `/api/cuenta`**, para los cuatro roles y sin `:id`: la cuenta sale de la sesión.
+- **Cambio de contraseña con el patrón del login y de los enlaces:** Argon2id fuera de la transacción; después `bloquearCuentaParaCambio`, relectura de la cuenta, de la sesión del pedido y del hash verificado, y recién entonces escritura, auditoría y revocación de enlaces y sesiones en la misma transacción.
+- **`400 PASSWORD_ACTUAL_INCORRECTA`** en lugar de `401`, que el frontend interpreta como sesión cerrada.
+- **Segunda instancia de `createLoginLimits()`** con la clave `user:<id>` para la contraseña actual incorrecta.
+- **Política centralizada en `passwordSchema`**, con conteo por puntos de código y una lista local de contraseñas débiles en el backend.
+
+#### Validación humana
+
+El responsable aprobó el diseño de D4.3C.1 y definió los ajustes: mínimo de 12 caracteres (en lugar de 15), lista local solo en el backend, sin coincidencias parciales, conteo Unicode coherente con el frontend, sin normalizaciones, sin migraciones y con `CAMBIO_PASSWORD` con el titular como actor y origen `TITULAR`. Los puntos que la IA resolvió por su cuenta (abajo) quedan para su revisión en el PR.
+
+#### Decisión adoptada
+
+Definido por el responsable: los endpoints, el contrato de errores, la revocación de todas las sesiones (también la actual) y de los enlaces, la auditoría y la política (12 a 128, sin composición ni vencimiento, lista local).
+
+Resuelto en la implementación:
+
+- **La nueva idéntica a la actual se rechaza en el esquema**, comparando los dos textos recibidos: no calcula Argon2id ni revela nada de la contraseña guardada.
+- **`409 CONFLICT`** si la sesión sigue vigente pero el hash ya no es el verificado. Por la API no ocurre, porque todo cambio de contraseña cierra las sesiones; cubre una escritura directa en la base.
+- **Los contadores del cambio son independientes de los del login,** con los mismos topes: equivocarse acá no bloquea el login de la cuenta.
+- **El login y la contraseña actual usan `passwordIngresadaSchema`:** solo el máximo, contado igual que la política, para que una contraseña nueva con caracteres fuera del plano básico siga pudiendo usarse para entrar.
+- **El máximo se controla primero por unidades UTF-16 (2 × 128)** para descartar textos enormes sin recorrerlos.
+- **La lista de débiles compara en minúsculas** solo para buscar; la contraseña se guarda tal cual.
+- **El perfil se escribe sin lock** (el nombre no participa de ninguna regla), con un `updateMany` que responde `401` si la cuenta ya no existe.
+
+Alternativas descartadas: `401` para la contraseña actual incorrecta (cerraría la sesión en el frontend); compartir los contadores del login (un error de la persona en Mi Cuenta le bloquearía el login); tomar el lock de administración (el cambio no afecta al último administrador); recibir la confirmación en el body (la controla el cliente, como en `/activar`).
+
+Riesgos aceptados: los contadores viven en la memoria del proceso, como los del login; la lista de débiles es corta y la mantiene el equipo; el comentario del enum `CAMBIO_PASSWORD` en `schema.prisma` quedó desactualizado y no se tocó para no modificar Prisma.
+
+Pendiente: pantalla de Mi Cuenta, gestión de las propias sesiones, bootstrap del primer administrador y `createdById` de `EnlaceAcceso` (resto de D4.3C); validaciones de D4.4.
+
+#### Evidencia / archivos relacionados
+
+- Backend: `src/routes/cuenta.routes.ts`, `src/controllers/cuenta.controller.ts`, `src/services/cuenta.service.ts`, `src/validations/cuenta.validation.ts`, `password.validation.ts`, `passwordsDebiles.ts` y `auth.validation.ts`, `src/services/sesion.service.ts` (`esSesionVigente`), `src/utils/loginLimits.ts` (`cambioPasswordLimits`), `src/app.ts`, `documents/documentacionApi.yaml`.
+- Frontend: `src/lib/validations/password.js`.
+- Documentación: `docs/architecture/identidad-y-acceso.md` (sección D4.3C y política de contraseñas), `matriz-rbac.md` y `backend.md`.
+- Tests nuevos: `tests/unit/security/cuenta.http.test.ts`, `tests/unit/validations/cuenta.validation.test.ts` y `password.validation.test.ts`, `tests/integration/cuenta.int.test.ts` y `cuenta.concurrencia.int.test.ts`; `frontend/src/lib/validations/password.test.js`.
+- Validación local: backend con typecheck, 138 suites unitarias y 4.889 tests (incluye el contrato OpenAPI y el inventario de rutas) y build; integración sobre PostgreSQL 17 descartable (`db-test`): 36 suites y 618 tests, incluidas `cuenta.int` y `cuenta.concurrencia.int` (26); frontend con Vitest 615/615 (58 archivos), `lint:baseline` sin errores nuevos, `test:preparation` 9/9 y build; `git diff --check` limpio. Sin pruebas en staging.

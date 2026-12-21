@@ -154,6 +154,13 @@ Pantalla `/usuarios` desde D4.3B (2026-12-17). Qué cuenta puede administrar cad
 
 `POST /auth/activar` y `POST /auth/recuperar` son públicos: los usan las pantallas `/activar` y `/recuperar`, fuera del Layout y sin sesión.
 
+**Cuenta propia (D4.3C).** Cualquier rol, y siempre sobre la cuenta de la sesión: ningún endpoint recibe el id de otra. Todavía no hay pantalla: Mi Cuenta sigue siendo de solo lectura.
+
+| Acción | Endpoint | ADMIN | GESTOR | INMOBILIARIA | TECNICO | Referencias |
+|---|---|---|---|---|---|---|
+| Cambiar el propio nombre visible | `PATCH /cuenta/perfil` | Sí | Sí | Sí | Sí | `cuenta.routes.ts`, `cuenta.service.ts` |
+| Cambiar la propia contraseña | `POST /cuenta/password` | Sí | Sí | Sí | Sí | `cuenta.routes.ts`, `cuenta.service.ts` |
+
 ## Archivos
 
 La política por tipo es `canUserAccessArchivo` (`file.auth.utils.ts:89`): TECNICO solo `PLANO` e `IMAGEN`; INMOBILIARIA `PLANO`, `IMAGEN` y los documentos de venta (`BOLETO`, `ESCRITURA`, `OTRO`) de sus ventas. Ver también `backend.md` (Files: acceso por tipo y errores).
