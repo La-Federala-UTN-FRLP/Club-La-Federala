@@ -21,6 +21,8 @@ export const reservasFilterPreset = {
       "Nicolas Spinosa Operaciones Inmobiliarias",
       "Martin Azcarate Negocios Inmobiliarios",
     ],
+    // AI-080: moneda de la seña.
+    MONEDAS_SENA: ["USD", "ARS"],
   },
 
   ranges: {
@@ -38,12 +40,19 @@ export const reservasFilterPreset = {
       step: 86400000,
       unit: "",
     },
-    // Ajuste: rango chico y USD (antes ARS enorme)
+    // AI-080: el rango de seña se aplica sobre una sola moneda (la elegida o USD), con su propia
+    // escala; no se convierte.
     seña: {
       minLimit: 0,
-      maxLimit: 20000, // "mucho menor" para tu uso; ajustalo si necesitás
-      step: 100,       // paso razonable
+      maxLimit: 20000,
+      step: 100,
       unit: "USD",
+    },
+    señaARS: {
+      minLimit: 0,
+      maxLimit: 50000000,
+      step: 10000,
+      unit: "ARS",
     },
   },
 
@@ -54,6 +63,7 @@ export const reservasFilterPreset = {
     inmobiliarias: [],
     fechaReserva: { min: null, max: null },
     fechaFinReserva: { min: null, max: null },
+    monedaSena: null,
     seña: { min: null, max: null },
   },
 };

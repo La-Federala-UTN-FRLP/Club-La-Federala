@@ -14,13 +14,18 @@ const DEBOUNCE_MS = 250;
 
 export default function FilterBarBase({
   // Configuración de campos dinámicos
-  fields = [], // [{ id, type, label, options?, rangeConfig?, defaultValue }]
+  // [{ id, type, label, options?, rangeConfig?, defaultValue, resetsOnChange?, effectiveValue? }]
+  // resetsOnChange: ids de campos que vuelven a su valor por defecto cuando cambia el valor efectivo de
+  // este (effectiveValue(valor), o el valor tal cual). Por ejemplo, un rango cuya escala depende de una
+  // moneda: sus límites no se reinterpretan en otra (AI-080).
+  fields = [],
 
   // Configuración de catálogos
   catalogs = {}, // { [fieldId]: [options] }
 
-  // Configuración de rangos
-  ranges = {}, // { [fieldId]: { minLimit, maxLimit, step, unit } }
+  // Configuración de rangos: { [fieldId]: { minLimit, maxLimit, step, unit } }, o una función del estado
+  // del formulario que la devuelve (la escala puede depender de otro campo).
+  ranges = {},
 
   // Valores por defecto
   defaults = {}, // { [fieldId]: defaultValue }
@@ -164,12 +169,29 @@ export default function FilterBarBase({
       const newValue = currentArray.includes(value)
         ? currentArray.filter(v => v !== value)
         : [...currentArray, value];
-      setFilterState(prev => ({ ...prev, [fieldId]: newValue }));
+      setFilterState(prev => conDependientes(prev, { ...prev, [fieldId]: newValue }, fieldId));
     } else if (field?.type === 'singleSelect') {
       // Para singleSelect, siempre establecer el valor (no resetear a null al hacer click en el mismo)
       // Esto permite que el usuario pueda cambiar entre opciones sin perder la selección
-      setFilterState(prev => ({ ...prev, [fieldId]: value }));
+      setFilterState(prev => conDependientes(prev, { ...prev, [fieldId]: value }, fieldId));
     }
+  };
+
+  /**
+   * Aplica `resetsOnChange` del campo modificado: si su valor efectivo cambió entre `anterior` y
+   * `siguiente`, los campos dependientes vuelven a su valor por defecto en el mismo cambio.
+   */
+  const conDependientes = (anterior, siguiente, fieldId) => {
+    const field = fields.find(f => f.id === fieldId);
+    if (!field?.resetsOnChange?.length) return siguiente;
+    const efectivo = field.effectiveValue ?? ((v) => v);
+    if (JSON.stringify(efectivo(anterior[fieldId])) === JSON.stringify(efectivo(siguiente[fieldId]))) return siguiente;
+    const resultado = { ...siguiente };
+    field.resetsOnChange.forEach((dep) => {
+      const depField = fields.find(f => f.id === dep);
+      resultado[dep] = defaults[dep] ?? depField?.defaultValue ?? getDefaultValueForType(depField?.type);
+    });
+    return resultado;
   };
 
   const updateRange = useCallback((fieldId, range) => {
@@ -181,8 +203,8 @@ export default function FilterBarBase({
     const defaultValue = defaults[fieldId] ?? field?.defaultValue ?? getDefaultValueForType(field?.type);
 
     // Actualizar tanto filterState como appliedFilters
-    const newFilterState = { ...filterState, [fieldId]: defaultValue };
-    const newAppliedFilters = { ...appliedFilters, [fieldId]: defaultValue };
+    const newFilterState = conDependientes(filterState, { ...filterState, [fieldId]: defaultValue }, fieldId);
+    const newAppliedFilters = conDependientes(appliedFilters, { ...appliedFilters, [fieldId]: defaultValue }, fieldId);
 
     setFilterState(newFilterState);
     setAppliedFilters(newAppliedFilters);
@@ -209,7 +231,7 @@ export default function FilterBarBase({
     const field = fields.find(f => f.id === key);
     if (!field) return;
 
-    const newAppliedFilters = { ...appliedFilters };
+    let newAppliedFilters = { ...appliedFilters };
 
     if (field.type === 'multiSelect' && Array.isArray(newAppliedFilters[key])) {
       // Para multiSelect, remover el valor específico
@@ -238,6 +260,7 @@ export default function FilterBarBase({
       // Para otros tipos, resetear al valor por defecto
       newAppliedFilters[key] = defaults[key] ?? field.defaultValue ?? getDefaultValueForType(field.type);
     }
+    newAppliedFilters = conDependientes(appliedFilters, newAppliedFilters, key);
 
     setAppliedFilters(newAppliedFilters);
     setFilterState(newAppliedFilters);
@@ -306,6 +329,9 @@ export default function FilterBarBase({
       .filter(Boolean);
     return result;
   }, [appliedFilters, fields, chipsFormatter, catalogs]);
+
+  // Escala de los rangos para el formulario abierto (puede depender de lo que se está eligiendo).
+  const rangesForm = typeof ranges === 'function' ? ranges(filterState) : ranges;
 
   // Modal
   const bodyRef = useRef(null);
@@ -428,19 +454,22 @@ export default function FilterBarBase({
                     <DateRangeControl
                       value={filterState[field.id] || { min: null, max: null }}
                       onChange={(range) => updateRange(field.id, range)}
-                      minLimit={ranges[field.id]?.minLimit}
-                      maxLimit={ranges[field.id]?.maxLimit}
-                      step={ranges[field.id]?.step}
-                      unit={ranges[field.id]?.unit}
+                      minLimit={rangesForm[field.id]?.minLimit}
+                      maxLimit={rangesForm[field.id]?.maxLimit}
+                      step={rangesForm[field.id]?.step}
+                      unit={rangesForm[field.id]?.unit}
                     />
                   ) : (
+                    // La key remonta el control si cambia la escala con el formulario abierto (rangos que
+                    // dependen de otro campo): el slider se crea con sus límites y no los actualiza solo.
                     <RangeControl
+                      key={`${field.id}-${rangesForm[field.id]?.minLimit}-${rangesForm[field.id]?.maxLimit}`}
                       value={filterState[field.id] || { min: null, max: null }}
                       onChange={(range) => updateRange(field.id, range)}
-                      minLimit={ranges[field.id]?.minLimit}
-                      maxLimit={ranges[field.id]?.maxLimit}
-                      step={ranges[field.id]?.step}
-                      unit={ranges[field.id]?.unit}
+                      minLimit={rangesForm[field.id]?.minLimit}
+                      maxLimit={rangesForm[field.id]?.maxLimit}
+                      step={rangesForm[field.id]?.step}
+                      unit={rangesForm[field.id]?.unit}
                     />
                   )}
                 </div>

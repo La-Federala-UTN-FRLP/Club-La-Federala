@@ -151,18 +151,30 @@ export const applyReservaFilters = (reservas, params = {}) => {
     }
   }
 
-  // 6) Seña (rango) — lee "sena" (sin ñ) y, si no existe, "seña".
-  if (params.seña) {
-    const min = params.seña.min != null ? Number(params.seña.min) : null;
-    const max = params.seña.max != null ? Number(params.seña.max) : null;
-    if (min != null || max != null) {
-      filtered = filtered.filter((r) => {
-        const s = getSenaNumber(r); // robusto a distintas llaves
-        if (min != null && s < min) return false;
-        if (max != null && s > max) return false;
-        return true;
-      });
-    }
+  // 6) Seña: moneda y rango (AI-080). La seña tiene moneda propia y no se convierte:
+  //    - la moneda filtra las reservas con seña en esa moneda;
+  //    - el rango se aplica sobre una sola moneda, la elegida o USD (lo indican el chip y la escala), y
+  //      las señas en otra moneda no entran;
+  //    - una reserva sin seña no tiene importe ni moneda que comparar: no entra en ninguno de los dos;
+  //    - si la fila no trae la moneda de la seña, no se le supone la de la reserva.
+  const monedaSena = params.monedaSena === "ARS" || params.monedaSena === "USD" ? params.monedaSena : null;
+  const sMin = params.seña?.min != null ? Number(params.seña.min) : null;
+  const sMax = params.seña?.max != null ? Number(params.seña.max) : null;
+  const hayRangoSena = sMin != null || sMax != null;
+  if (monedaSena || hayRangoSena) {
+    const monedaRango = monedaSena ?? "USD";
+    filtered = filtered.filter((r) => {
+      const s = getSenaNumber(r); // robusto a distintas llaves
+      if (!(s > 0)) return false;
+      const monedaFila = r?.monedaSena ?? null;
+      if (monedaSena && monedaFila !== monedaSena) return false;
+      if (hayRangoSena) {
+        if (monedaFila !== monedaRango) return false;
+        if (sMin != null && s < sMin) return false;
+        if (sMax != null && s > sMax) return false;
+      }
+      return true;
+    });
   }
 
   // 7) Días restantes (solo para reservas ACTIVAS)
