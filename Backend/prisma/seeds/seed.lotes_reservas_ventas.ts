@@ -150,7 +150,7 @@ async function main() {
       loteId: lote2.id,
       clienteId: clienteMaria.id,
       inmobiliariaId: idAndinolfi,
-      sena: 1000.00,
+      sena: 1000.00, monedaSena: 'USD',
       ofertaInicial: 1000.00,
       ofertaActual: 1000.00,
       fechaFinReserva: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // +7 días
@@ -197,7 +197,7 @@ async function main() {
       loteId: lote3.id,
       clienteId: clienteRoberto.id,
       inmobiliariaId: idGianfelice,
-      sena: 2000.00,
+      sena: 2000.00, monedaSena: 'USD',
       ofertaInicial: 2000.00,
       ofertaActual: 2000.00,
       loteEstadoAlCrear: EstadoLote.DISPONIBLE,
@@ -321,7 +321,7 @@ async function main() {
     data: {
       numero: `RES-${lote7.id}-CANC`, fechaReserva: fechaReservaL7,
       estado: EstadoReserva.CANCELADA, loteId: lote7.id, clienteId: clienteMaria.id, inmobiliariaId: idAndinolfi,
-      sena: 500.00, ofertaInicial: 500.00, ofertaActual: 500.00,
+      sena: 500.00, monedaSena: 'USD', ofertaInicial: 500.00, ofertaActual: 500.00,
       loteEstadoAlCrear: EstadoLote.DISPONIBLE, fechaFinReserva: new Date(Date.now() - 53 * 24 * 60 * 60 * 1000)
     }
   });
@@ -348,7 +348,7 @@ async function main() {
     data: {
       numero: `RES-${lote8.id}-EXP`, fechaReserva: fechaReservaL8,
       estado: EstadoReserva.EXPIRADA, loteId: lote8.id, clienteId: clienteRoberto.id, inmobiliariaId: idGianfelice,
-      sena: 500.00, ofertaInicial: 500.00, ofertaActual: 500.00,
+      sena: 500.00, monedaSena: 'USD', ofertaInicial: 500.00, ofertaActual: 500.00,
       loteEstadoAlCrear: EstadoLote.DISPONIBLE, fechaFinReserva: new Date(Date.now() - 23 * 24 * 60 * 60 * 1000)
     }
   });
@@ -375,7 +375,7 @@ async function main() {
     data: {
       numero: `RES-${lote9.id}-CONT`, fechaReserva: fechaReservaL9,
       estado: EstadoReserva.CONTRAOFERTA, loteId: lote9.id, clienteId: clienteMaria.id, inmobiliariaId: idAndinolfi,
-      sena: 1200.00, ofertaInicial: 1200.00, ofertaActual: 1200.00,
+      sena: 1200.00, monedaSena: 'USD', ofertaInicial: 1200.00, ofertaActual: 1200.00,
       loteEstadoAlCrear: EstadoLote.DISPONIBLE, fechaFinReserva: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000)
     }
   });
@@ -507,7 +507,7 @@ async function main() {
     data: {
       numero: `RES-${lote15.id}-PRI`, fechaReserva: fechaReservaL15, estado: EstadoReserva.ACTIVA,
       loteId: lote15.id, clienteId: clienteMaria.id, inmobiliariaId: idSpinosa,
-      sena: 2100.00, ofertaInicial: 2100.00, ofertaActual: 2100.00,
+      sena: 2100.00, monedaSena: 'USD', ofertaInicial: 2100.00, ofertaActual: 2100.00,
       loteEstadoAlCrear: EstadoLote.DISPONIBLE,
       fechaFinReserva: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
     }
@@ -543,7 +543,7 @@ async function main() {
       loteId: lote16.id, 
       clienteId: clienteRoberto.id, 
       inmobiliariaId: idAndinolfi,
-      sena: 2000.00,
+      sena: 2000.00, monedaSena: 'USD',
       ofertaInicial: 20000.00,
       ofertaActual: 21500.00, // Última oferta
       loteEstadoAlCrear: EstadoLote.DISPONIBLE,
@@ -598,7 +598,7 @@ async function main() {
       loteId: lote17.id,
       clienteId: clienteMaria.id,
       inmobiliariaId: idSpinosa,
-      sena: 2300.00,
+      sena: 2300.00, monedaSena: 'USD',
       ofertaInicial: 22000.00,
       ofertaActual: 22500.00, // Precio acordado
       loteEstadoAlCrear: EstadoLote.DISPONIBLE,
@@ -682,7 +682,7 @@ async function main() {
       loteId: lote18.id,
       clienteId: clienteRoberto.id,
       inmobiliariaId: idGianfelice,
-      sena: 1000.00,
+      sena: 1000.00, monedaSena: 'USD',
       ofertaInicial: 15000.00,
       ofertaActual: 15000.00, // Oferta ridícula
       loteEstadoAlCrear: EstadoLote.DISPONIBLE,

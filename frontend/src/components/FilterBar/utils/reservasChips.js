@@ -1,5 +1,13 @@
 // src/components/FilterBar/utils/reservasChips.js
 // Contrato compatible con FilterBarBase y Ventas
+import { fmtMonto } from "../../../utils/pagoUtils";
+import { monedaDelRango } from "./ventasChips";
+
+/**
+ * AI-080: moneda sobre la que se aplica el rango de seña: la elegida o, sin elegir, USD (mismo criterio
+ * que el monto de Ventas, AI-067). El chip y la escala del rango la muestran: nunca se compara entre monedas.
+ */
+export const monedaDelRangoSena = (monedaSena) => monedaDelRango(monedaSena ? [monedaSena] : []);
 
 const getLabel = (x) => {
   if (x == null) return "";
@@ -68,12 +76,20 @@ export function reservasChipsFrom(applied, catalogs) {
     chips.push({ k: "diasRestantes", v: applied.diasRestantes, label: `Días Restantes: ≤ ${applied.diasRestantes}` });
   }
 
-  // Seña (USD)
-  if (applied.seña && (applied.seña.min !== null || applied.seña.max !== null)) {
+  // Moneda de la seña (AI-080)
+  if (applied.monedaSena) {
+    chips.push({ k: "monedaSena", v: applied.monedaSena, label: `Moneda de la seña: ${getLabel(applied.monedaSena)}` });
+  }
+
+  // Seña: el rango en la moneda sobre la que se aplica (AI-080)
+  if (applied.seña && (applied.seña.min != null || applied.seña.max != null)) {
     const { min, max } = applied.seña;
-    const minStr = min !== null ? `$${Number(min).toLocaleString("es-AR")}` : "∞";
-    const maxStr = max !== null ? `$${Number(max).toLocaleString("es-AR")}` : "∞";
-    chips.push({ k: "seña", v: { min, max }, label: `Seña: ${minStr} - ${maxStr} USD` });
+    const moneda = monedaDelRangoSena(applied.monedaSena);
+    let rango;
+    if (min != null && max != null) rango = `${fmtMonto(min, moneda)} - ${fmtMonto(max, moneda)}`;
+    else if (min != null) rango = `≥ ${fmtMonto(min, moneda)}`;
+    else rango = `≤ ${fmtMonto(max, moneda)}`;
+    chips.push({ k: "seña", v: { min, max }, label: `Seña: ${rango} (${moneda})` });
   }
 
   return chips;

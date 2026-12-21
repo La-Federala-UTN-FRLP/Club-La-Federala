@@ -709,13 +709,15 @@ paths:
         respetan las transiciones del lifecycle (400/409) y se confirman contra el estado vigente: si
         otra operación cambió la reserva mientras tanto (expiración, aceptación, una venta), responde
         409 sin tocar el lote. Una reserva consumida por una venta no cambia de estado (400) y no
-        cuenta como vigente. Tampoco cambia su seña, cliente, fecha de reserva ni plazo (AI-063): un
+        cuenta como vigente. Tampoco cambia su seña, la moneda de la seña (AI-080), cliente, fecha de
+        reserva ni plazo (AI-063): un
         cambio efectivo de cualquiera responde 409 sin aplicar ningún campo del request; reenviar el
         mismo valor no es un cambio y el número de reserva sigue siendo editable. Se decide con el lote
         bloqueado, así que una venta que consume la reserva y una edición concurrente no se pisan (la
         venta también exige que la reserva conserve el cliente validado). Reactivar exige, al
         confirmar, que el lote siga Disponible o En Promoción, sin otra reserva vigente ni prioridad
-        activa (409).
+        activa (409). La seña (importe y moneda) se edita con control optimista: si `senaEsperada` o
+        `monedaSenaEsperada` ya no coinciden con la seña vigente, 409 sin cambios (AI-080).
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ sesion: [] }]
       requestBody:
@@ -1186,7 +1188,8 @@ paths:
       description: >-
         La suma de las cuotas debe ser exactamente el monto esperado según el tipo de financiación, y el
         total planificado, exactamente monto de la venta − seña de la reserva consumida; un centavo de
-        diferencia responde 400 (#401, sin tolerancia). Venta eliminada, cancelada o con plan vigente → 409. Si la venta no tiene plan vigente pero sí
+        diferencia responde 400 (#401, sin tolerancia). El total no se controla contra el monto si el plan
+        (AI-071) o la seña (AI-080) están en otra moneda que la venta. Venta eliminada, cancelada o con plan vigente → 409. Si la venta no tiene plan vigente pero sí
         versiones anteriores que no forman una cadena completa (por ejemplo, sin la versión 1), la
         financiación requiere revisión: 409 sin crear la versión faltante. Dos altas simultáneas se serializan en la
         venta: la segunda responde 409 (también si la restricción de un único plan vigente por venta,
@@ -1287,7 +1290,11 @@ paths:
         capital nuevo (monto nuevo − seña de la reserva consumida), y registra la corrección
         (`CorreccionMontoVenta`). La moneda es la del plan vigente, que tiene que ser la de la venta:
         con el plan en otra moneda, 409 (no hay tipo de cambio para recalcular monto − seña; el monto
-        se corrige con `PUT /ventas/{id}` y, si hace falta, se reemplaza el plan; AI-071). `montoEsperado` y
+        se corrige con `PUT /ventas/{id}` y, si hace falta, se reemplaza el plan; AI-071). Con la seña en otra
+        moneda que la venta (AI-080) no se resta (`senaConsiderada` es 0) y el operador indica el importe del
+        plan nuevo en `montoTotalPlanificado`: obligatorio (400 si falta), positivo y no mayor que el monto
+        nuevo (400); no hay tipo de cambio para calcularlo. Sin seña o con la seña en la moneda de la venta,
+        el importe lo calcula el servidor y enviarlo es 400. `montoEsperado` y
         `planVigenteEsperadoId` son los que el operador estaba viendo: si cambiaron, 409 sin escrituras.
         CON_BOLETO, ESCRITURADO, CANCELADA o eliminada → 409. Monto nuevo igual al actual o capital
         no positivo → 400. No modifica la reserva (oferta, seña, cliente). `PUT /ventas/{id}` sigue
@@ -3761,13 +3768,18 @@ components:
           nullable: true
           description: null o ausente = La Federala. Ignorado para INMOBILIARIA.
         sena: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], nullable: true }
+        monedaSena:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: >-
+            Moneda de la seña (AI-080). Si no viene, la de la reserva. Puede ser otra: no se convierte y la
+            venta hereda `moneda`, no esta.
         numero: { type: string, minLength: 3, maxLength: 30 }
         ofertaInicial: { $ref: '#/components/schemas/NumeroEntrada' }
         moneda:
           allOf: [{ $ref: '#/components/schemas/Moneda' }]
           description: >-
-            Moneda pactada (AI-067), USD si no viene. Oferta, contraofertas y seña están en esta moneda. No
-            se compara con el precio del lote (USD) ni se convierte.
+            Moneda pactada (AI-067), USD si no viene. Oferta y contraofertas están en esta moneda; la seña,
+            en `monedaSena`. No se compara con el precio del lote (USD) ni se convierte.
         fechaFinReserva: { $ref: '#/components/schemas/FechaEntrada' }
     ReservaActualizar:
       type: object
@@ -3780,7 +3792,29 @@ components:
           allOf: [{ $ref: '#/components/schemas/IdEntrada' }]
           nullable: true
           description: No se puede cambiar (400)
-        sena: { allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }], nullable: true, description: null quita la seña }
+        sena:
+          allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
+          nullable: true
+          description: >-
+            null quita la seña. Sin `monedaSena` ni `monedaSenaEsperada`, el importe se entiende en la moneda
+            de la reserva (AI-067: `moneda` si viene, o la vigente); si la seña está en otra, 409 sin cambios:
+            el importe no se reinterpreta en otra moneda (AI-080).
+        monedaSena:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: >-
+            Moneda de la seña (AI-080), independiente de `moneda`: cambiar una no cambia la otra. Con la
+            reserva consumida por una venta no se modifica (409), igual que `sena`.
+        senaEsperada:
+          allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
+          nullable: true
+          description: >-
+            Importe de la seña que se vio al abrir el formulario (null = sin seña). No se escribe. Con
+            `monedaSenaEsperada`, es el control de edición concurrente de la seña (AI-080): si al confirmar,
+            con el lote bloqueado, el importe o la moneda vigentes son otros, 409 sin cambios. Solo se
+            compara si el pedido cambia `sena` o `monedaSena`.
+        monedaSenaEsperada:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: Moneda de la seña que se vio al abrir el formulario (AI-080). Ver `senaEsperada`.
         estado: { $ref: '#/components/schemas/EstadoReserva' }
         numero: { type: string, minLength: 3, maxLength: 30 }
         fechaFinReserva: { $ref: '#/components/schemas/FechaEntrada' }
@@ -3798,7 +3832,7 @@ components:
     Reserva:
       type: object
       description: Reserva con sus relaciones de presentación (cliente, inmobiliaria, lote).
-      required: [id, numero, fechaReserva, estado, estadoOperativo, loteId, clienteId, moneda, ofertaInicial, ofertaActual, fechaFinReserva, createdAt]
+      required: [id, numero, fechaReserva, estado, estadoOperativo, loteId, clienteId, moneda, monedaSena, ofertaInicial, ofertaActual, fechaFinReserva, createdAt]
       properties:
         id: { type: integer }
         numero: { type: string }
@@ -3813,7 +3847,10 @@ components:
         sena: { allOf: [{ $ref: '#/components/schemas/Decimal' }], nullable: true }
         moneda:
           allOf: [{ $ref: '#/components/schemas/Moneda' }]
-          description: Moneda pactada de la reserva (AI-067), la de `sena`, las ofertas y su historial.
+          description: Moneda pactada de la reserva (AI-067), la de las ofertas y su historial.
+        monedaSena:
+          allOf: [{ $ref: '#/components/schemas/Moneda' }]
+          description: Moneda de `sena` (AI-080); puede diferir de `moneda`. Viene aunque no haya seña.
         ofertaInicial: { $ref: '#/components/schemas/Decimal' }
         ofertaActual: { $ref: '#/components/schemas/Decimal' }
         fechaFinReserva: { type: string, format: date-time }
@@ -3924,8 +3961,8 @@ components:
         moneda:
           allOf: [{ $ref: '#/components/schemas/Moneda' }]
           description: >-
-            Moneda pactada de la venta y de `monto` (AI-067), fuente autoritativa de la venta y de su
-            seña. El plan de pagos tiene moneda propia (AI-071), que puede ser otra: sus cuotas, pagos y
+            Moneda pactada de la venta y de `monto` (AI-067), fuente autoritativa de la venta. La seña
+            tiene la suya (`reservaConsumo.monedaSena`, AI-080). El plan de pagos tiene moneda propia (AI-071), que puede ser otra: sus cuotas, pagos y
             recargos están en la moneda del plan. Sin conversiones.
         estado: { $ref: '#/components/schemas/EstadoVenta' }
         estadoPrevio: { allOf: [{ $ref: '#/components/schemas/EstadoVenta' }], nullable: true }
@@ -3956,9 +3993,13 @@ components:
         reservaConsumo:
           type: object
           nullable: true
-          description: Reserva que consumió la venta (AI-067, la venta hereda su moneda). null en una venta directa.
+          description: >-
+            Reserva que consumió la venta (AI-067, la venta hereda su moneda), con su seña y la moneda de
+            la seña (AI-080). null en una venta directa.
           properties:
             id: { type: integer }
+            sena: { allOf: [{ $ref: '#/components/schemas/Decimal' }], nullable: true }
+            monedaSena: { $ref: '#/components/schemas/Moneda' }
     VentaListaResponse:
       type: object
       required: [success, data]
@@ -3991,9 +4032,9 @@ components:
         `cantidadCuotas` debe coincidir con `cuotas.length`, sin números repetidos ni vencimientos
         anteriores a `fechaInicio`. CONTADO no admite anticipo; ANTICIPO_CUOTAS lo exige (> 0 y menor al total).
         Total, anticipo y cuotas admiten hasta 2 decimales (si no, 400; #401). `moneda` (AI-071) es la
-        moneda propia del plan, elegible: si no viene, la de la venta. Si coincide con la de la venta,
-        `montoTotalPlanificado` debe ser exactamente monto − seña (400); si es otra, no se compara con la
-        venta (no hay tipo de cambio) y solo se validan las reglas propias del plan. Cuotas, pagos y
+        moneda propia del plan, elegible: si no viene, la de la venta. Si el plan y la seña (AI-080) están
+        en la moneda de la venta, `montoTotalPlanificado` debe ser exactamente monto − seña (400); si alguno
+        está en otra, no se compara con la venta (no hay tipo de cambio) y solo se validan las reglas propias del plan. Cuotas, pagos y
         recargos van en la moneda del plan. Si la moneda de la venta cambió mientras se armaba el
         cronograma, 409 sin crear el plan.
       properties:
@@ -4042,7 +4083,9 @@ components:
       type: object
       required: [montoEsperado, montoNuevo, planVigenteEsperadoId, motivo, nombre, tipoFinanciacion, cantidadCuotas, fechaInicio, cuotas]
       description: >-
-        Mismas reglas de cuotas que PlanPagoCrear; el total lo fija el servidor (monto nuevo − seña).
+        Mismas reglas de cuotas que PlanPagoCrear. El total lo fija el servidor (monto nuevo − seña), salvo
+        con la seña en otra moneda que la venta: ahí lo indica el operador en `montoTotalPlanificado`
+        (AI-080, revisión del PR #459).
       properties:
         montoEsperado:
           allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
@@ -4060,6 +4103,12 @@ components:
         descripcion: { type: string }
         montoAnticipo: { $ref: '#/components/schemas/NumeroEntrada' }
         observaciones: { type: string }
+        montoTotalPlanificado:
+          allOf: [{ $ref: '#/components/schemas/NumeroEntrada' }]
+          description: >-
+            Importe del plan nuevo, en la moneda de la venta. Solo con la seña en otra moneda que la venta
+            (AI-080): obligatorio, mayor que 0 y no mayor que `montoNuevo`; las cuotas deben sumarlo. Si no,
+            no se envía (400).
     CorreccionMontoVenta:
       type: object
       description: >-
@@ -4068,7 +4117,9 @@ components:
         id: { type: integer }
         montoAnterior: { type: number }
         montoNuevo: { type: number }
-        senaConsiderada: { type: number }
+        senaConsiderada:
+          type: number
+          description: Seña descontada, en `moneda`. 0 si la venta no tiene seña o está en otra moneda (AI-080).
         moneda: { $ref: '#/components/schemas/Moneda' }
         versionAnterior: { type: integer }
         versionNueva: { type: integer }
@@ -4088,8 +4139,12 @@ components:
             montoAnterior: { type: number }
             montoNuevo: { type: number }
             senaConsiderada: { type: number }
-            capitalAnterior: { type: number }
-            capitalNuevo: { type: number }
+            capitalAnterior: { type: number, description: Total del plan que se cerró. }
+            capitalNuevo:
+              type: number
+              description: >-
+                Total del plan creado: monto nuevo − seña o, con la seña en otra moneda, el importe que indicó
+                el operador (AI-080).
             moneda: { $ref: '#/components/schemas/Moneda' }
             versionAnterior: { type: integer }
             versionNueva: { type: integer }
@@ -4205,7 +4260,7 @@ components:
               moneda:
                 allOf: [{ $ref: '#/components/schemas/Moneda' }]
                 description: >-
-                  Solo en la seña (`esPagoPrevioReserva`): la moneda de la venta (AI-071). Los pagos
+                  Solo en la seña (`esPagoPrevioReserva`): su moneda (AI-080). Los pagos
                   registrados están en la moneda del plan al que se imputaron.
         planesHistoricos:
           type: array
@@ -4229,7 +4284,8 @@ components:
               type: number
               description: >-
                 Pagos registrados más la seña. El resumen está en la moneda del plan vigente (o de la
-                venta, sin plan): si el plan está en otra moneda que la venta, la seña no se suma (AI-071).
+                venta, sin plan): si el plan (AI-071) o la seña (AI-080) están en otra moneda que la venta,
+                la seña no se suma.
             saldoPendienteTotal:
               type: number
               nullable: true
@@ -4244,8 +4300,17 @@ components:
           type: object
           properties:
             montoVenta: { type: number }
-            montoSenaReserva: { type: number }
-            saldoAPlanificar: { type: number }
+            montoSenaReserva: { type: number, description: Seña de la reserva en `monedaSenaReserva`; 0 si no hay. }
+            monedaSenaReserva:
+              allOf: [{ $ref: '#/components/schemas/Moneda' }]
+              nullable: true
+              description: Moneda de la seña (AI-080). null si la venta no tiene seña.
+            saldoAPlanificar:
+              type: number
+              nullable: true
+              description: >-
+                Monto de la venta − seña: total de un plan en la moneda de la venta. null si la seña está en
+                otra moneda (AI-080): no se descuenta y el total del plan no se controla contra el monto.
             saldoReemplazo:
               type: number
               nullable: true
@@ -4275,7 +4340,8 @@ components:
                 recargos no cuentan) (#401, AI-064), o si las versiones del plan no están todas en la
                 misma moneda (AI-071). Con los planes en otra moneda que la venta no se comparan el plan
                 inicial ni las correcciones contra el monto o la seña (no hay tipo de cambio); el saldo
-                entre versiones y las cuotas sí. Todas las comparaciones son exactas al centavo. Pago, recargo, reemplazo, corrección de monto y alta sobre
+                entre versiones y las cuotas sí. Con la seña en otra moneda que la venta (AI-080) tampoco se
+                compara el plan inicial contra monto − seña. Todas las comparaciones son exactas al centavo. Pago, recargo, reemplazo, corrección de monto y alta sobre
                 una cadena incompleta responden 409 sin escrituras; la consulta no se restringe. Una
                 venta sin planes no requiere revisión; una versión histórica sin origen ni motivo
                 tampoco, por sí sola.

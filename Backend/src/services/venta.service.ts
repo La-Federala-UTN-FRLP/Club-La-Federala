@@ -34,7 +34,8 @@ const VENTA_INCLUDE = {
         },
     },
     // AI-067: una venta desde reserva hereda su moneda (el frontend no ofrece rectificarla).
-    reservaConsumo: { select: { id: true } },
+    // AI-080: la seña va con su propia moneda, que puede no ser la de la venta.
+    reservaConsumo: { select: { id: true, sena: true, monedaSena: true } },
 } as const;
 
 type VentaActor = {
@@ -292,7 +293,8 @@ export async function createVenta(data: PostVentaRequest): Promise<Venta> {
             throw error;
         }
 
-        // AI-067: la venta desde una reserva hereda su moneda; no se pacta en otra.
+        // AI-067: la venta desde una reserva hereda su moneda; no se pacta en otra. La moneda de la seña
+        // (`monedaSena`, AI-080) no interviene.
         if (data.moneda !== undefined && data.moneda !== reserva.moneda) {
             const error = new Error(mensajeMonedaReservaDistinta(reserva.moneda));
             (error as any).statusCode = 400;

@@ -25,6 +25,7 @@ import LoteVerCard from "../Cards/Lotes/LoteVerCard";
 import { getReservaActivaByLoteId } from "../../lib/api/reservas";
 import { getVentaAsociadaByLoteId } from "../../lib/api/ventas";
 import { isLoteReservable } from "../../utils/loteStates";
+import { fmtMonto, fmtMontoSinMoneda } from "../../utils/pagoUtils";
 import "../Cards/Base/cards.css";
 
 const EMPTY_TOAST = { error: () => {}, info: () => {} };
@@ -894,10 +895,13 @@ function LoteSidePanelContent({
                                   <span>{item.inmobiliaria}</span>
                                 </>
                               )}
-                              {item.montoSeña && (
+                              {/* AI-080: la seña en su propia moneda; sin el dato, sin símbolo (no se supone USD). */}
+                              {Number(item.montoSeña) > 0 && (
                                 <>
                                   <strong>Seña:</strong>
-                                  <span>{fmtMoney(item.montoSeña)}</span>
+                                  <span data-testid="reserva-sena">
+                                    {item.monedaSena ? fmtMonto(item.montoSeña, item.monedaSena) : fmtMontoSinMoneda(item.montoSeña)}
+                                  </span>
                                 </>
                               )}
                             </>

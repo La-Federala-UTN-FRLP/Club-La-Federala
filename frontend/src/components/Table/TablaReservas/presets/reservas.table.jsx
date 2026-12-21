@@ -1,5 +1,6 @@
 // src/components/Table/TablaReservas/presets/reservas.table.jsx
 import { fmtFecha } from '../utils/formatters';
+import { fmtMonto, fmtMontoSinMoneda } from '../../../../utils/pagoUtils';
 
 const getClienteNombre = (row) => {
   if (row?.cliente?.razonSocial) {
@@ -71,7 +72,9 @@ export const reservasTablePreset = {
       accessor: (r) => {
         const v = r?.senia ?? r?.sena ?? r?.seña ?? null;
         if (v == null || v === '') return '—';
-        return new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 }).format(Number(v));
+        // AI-080: en la moneda de la seña (antes se mostraba siempre en ARS).
+        const moneda = r?.monedaSena ?? r?.moneda;
+        return moneda ? fmtMonto(v, moneda) : fmtMontoSinMoneda(v);
       },
       width: '120px',
       align: 'right'

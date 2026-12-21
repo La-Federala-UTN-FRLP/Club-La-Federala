@@ -102,7 +102,9 @@ test('datos coherentes: conserva ids, asociaciones y datos comerciales, y el esq
     expect(aplicar(COHERENTE)).toMatchObject({ codigo: 0 });
 
     await conBase(COHERENTE, async (c) => {
-        expect(await comercial(c)).toEqual(antes);
+        // Las migraciones posteriores también se aplican: AI-080 agrega Reserva.monedaSena = moneda.
+        const [personas, lotes, reservas] = antes as Array<Array<Record<string, unknown>>>;
+        expect(await comercial(c)).toEqual([personas, lotes, reservas.map((r) => ({ ...r, monedaSena: r.moneda }))]);
         const usuarios = await c.user.findMany({ orderBy: { id: 'asc' } });
         expect(usuarios.map((u) => [u.id, u.role, u.inmobiliariaId, u.password])).toEqual([
             [1, 'ADMINISTRADOR', null, 'h1'], [2, 'TECNICO', null, 'h2'], [11, 'INMOBILIARIA', 101, 'h3'], [12, 'INMOBILIARIA', 102, 'h4'],

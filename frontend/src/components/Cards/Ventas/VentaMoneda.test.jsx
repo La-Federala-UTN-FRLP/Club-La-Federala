@@ -179,3 +179,20 @@ describe("moneda pactada de la venta (AI-067)", () => {
     expect(screen.queryByLabelText("Moneda")).toBeNull();
   });
 });
+
+// AI-080 (#447): la seña de la reserva consumida puede estar en otra moneda que la venta.
+describe("seña de la reserva consumida en el detalle (VentaVerCard)", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("se muestra en su propia moneda y no altera el monto de la venta", async () => {
+    const v = venta({ moneda: "USD", reservaConsumo: { id: 3, sena: 1500000, monedaSena: "ARS" } });
+    expect(await montoEnDetalle(v)).toBe("US$ 18.000,00");
+    expect(texto(screen.getByText("SEÑA").parentElement.textContent)).toContain("$ 1.500.000,00");
+    expect(texto(screen.getByText("SEÑA").parentElement.textContent)).not.toContain("US$");
+  });
+
+  it("una venta sin reserva no muestra la fila", async () => {
+    await montoEnDetalle(venta({ moneda: "USD" }));
+    expect(screen.queryByText("SEÑA")).toBeNull();
+  });
+});

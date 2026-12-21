@@ -79,8 +79,11 @@ export const fromApi = (row = {}) => {
     // solo si existen para que el listado sirva de fallback completo (p. ej. VentaVerCard).
     ...(row.comprador ? { comprador: row.comprador } : {}),
     ...(row.inmobiliaria && typeof row.inmobiliaria === "object" ? { inmobiliaria: row.inmobiliaria } : {}),
-    // Reserva que consumió la venta (AI-067): fija su moneda; la edición no ofrece rectificarla.
-    ...(row.reservaConsumo && typeof row.reservaConsumo === "object" ? { reservaConsumo: row.reservaConsumo } : {}),
+    // Reserva que consumió la venta (AI-067): fija su moneda; la edición no ofrece rectificarla. Trae la
+    // seña con su propia moneda (AI-080), que puede no ser la de la venta.
+    ...(row.reservaConsumo && typeof row.reservaConsumo === "object"
+      ? { reservaConsumo: { ...row.reservaConsumo, monedaSena: monedaFromApi(row.reservaConsumo.monedaSena) } }
+      : {}),
   };
 };
 

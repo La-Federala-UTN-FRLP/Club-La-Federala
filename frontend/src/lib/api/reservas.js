@@ -54,8 +54,10 @@ const fromApi = (row = {}) => {
       `Cliente ID: ${row.clienteId || "N/A"}`,
     fechaReserva: row.fechaReserva ?? row.fecha ?? row.createdAt,
     seña: row.seña ?? row.sena ?? row.signal ?? row.amount,
-    // AI-067: moneda pactada de la reserva (oferta, contraofertas y seña).
+    // AI-067: moneda pactada de la reserva (oferta y contraofertas).
     moneda: row.moneda ?? null,
+    // AI-080: la seña tiene su propia moneda, que puede ser otra. Sin dato, null: no se supone la de la oferta.
+    monedaSena: row.monedaSena ?? null,
     estado: row.estado ?? null, // Preservar estado para el badge
     // R-02: vínculo con la venta que consumió la reserva (historial; deja de ocupar el lote).
     ventaId: row.ventaId ?? row.venta?.id ?? null,
@@ -98,6 +100,8 @@ const toApi = (data = {}) => ({
   fechaFinReserva: data.fechaFinReserva,
   ofertaInicial: data.ofertaInicial,
   ...(data.moneda ? { moneda: data.moneda } : {}),
+  // AI-080: sin monedaSena, el backend pone la moneda de la reserva.
+  ...(data.monedaSena ? { monedaSena: data.monedaSena } : {}),
 });
 
 // ===== FUNCIONES DE API =====
@@ -377,6 +381,17 @@ export const updateReserva = async (id, payload) => {
   // de una edición de la seña).
   if (payload.moneda !== undefined && payload.moneda !== null) {
     body.moneda = payload.moneda;
+  }
+  // AI-080: moneda de la seña, independiente de la de la oferta.
+  if (payload.monedaSena !== undefined && payload.monedaSena !== null) {
+    body.monedaSena = payload.monedaSena;
+  }
+  // AI-080: la seña que vio el formulario (null = sin seña); el servidor la compara y no la escribe.
+  if (payload.senaEsperada !== undefined) {
+    body.senaEsperada = payload.senaEsperada === null ? null : Number(payload.senaEsperada);
+  }
+  if (payload.monedaSenaEsperada !== undefined && payload.monedaSenaEsperada !== null) {
+    body.monedaSenaEsperada = payload.monedaSenaEsperada;
   }
   if (payload.ofertaInicial !== undefined && payload.ofertaInicial !== null) {
     body.ofertaInicial = Number(payload.ofertaInicial);

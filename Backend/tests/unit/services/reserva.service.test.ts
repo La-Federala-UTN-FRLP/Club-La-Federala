@@ -626,6 +626,18 @@ describe('createReserva — transaction, oferta y side effects', () => {
         expect(oferta.createdAt).toEqual(expect.any(Date));
     });
 
+    // AI-080 (#447): la seña tiene moneda propia; por defecto, la de la reserva.
+    test.each([
+        ['sin monedas: USD y USD', {}, ['USD', 'USD']],
+        ['reserva en ARS sin monedaSena: ARS', { moneda: 'ARS' }, ['ARS', 'ARS']],
+        ['oferta en USD y seña en ARS', { moneda: 'USD', monedaSena: 'ARS' }, ['USD', 'ARS']],
+    ])('moneda de la seña — %s', async (_caso, monedas, esperado) => {
+        stubCreateHappyPath();
+        await createReserva({ ...buildCreateBody(), ...monedas } as any, buildUser('ADMINISTRADOR'));
+        const { moneda, monedaSena } = txMock.reserva.create.mock.calls[0][0].data;
+        expect([moneda, monedaSena]).toEqual(esperado);
+    });
+
     test('sin inmobiliaria la oferta inicial es La Federala / CCLF y no persiste sena ausente', async () => {
         prismaMock.lote.findUnique.mockResolvedValue(buildLote());
         prismaMock.persona.findUnique.mockResolvedValue(buildCliente());
@@ -802,6 +814,7 @@ describe('updateReserva', () => {
     test.each([
         ['seña', { sena: 1 }],
         ['seña eliminada', { sena: null }],
+        ['moneda de la seña', { monedaSena: 'ARS' }],
         ['cliente', { clienteId: 16 }],
         ['fecha de reserva', { fechaReserva: '2026-03-02T18:00:00.000Z' }],
         ['plazo', { fechaFinReserva: '2026-03-20T18:00:00.000Z' }],
@@ -827,6 +840,7 @@ describe('updateReserva', () => {
             ventaId: 44,
             estado: 'ACEPTADA',
             sena: new Prisma.Decimal('10000.00'),
+            monedaSena: 'ARS',
             fechaReserva: new Date(FECHA),
             fechaFinReserva: new Date(FECHA_FIN),
         });
@@ -839,6 +853,7 @@ describe('updateReserva', () => {
             {
                 numero: 'RES-NUEVO',
                 sena: 10000,
+                monedaSena: 'ARS',
                 clienteId: 15,
                 estado: 'ACEPTADA' as any,
                 fechaReserva: FECHA,
@@ -869,6 +884,35 @@ describe('updateReserva', () => {
         txMock.reserva.update.mockResolvedValue(buildReservaRow({ sena: 1 }));
         await updateReserva(1, { sena: 1 }, buildUser('ADMINISTRADOR'));
         expect(txMock.reserva.update.mock.calls[0][0].data).toEqual({ sena: 1 });
+    });
+
+    test.each(['ADMINISTRADOR', 'INMOBILIARIA'])('reserva no consumida: la moneda de la seña se modifica sola (%s)', async (rol) => {
+        prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow());
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow());
+        txMock.reserva.update.mockResolvedValue(buildReservaRow({ monedaSena: 'ARS' }));
+        await updateReserva(1, { monedaSena: 'ARS' }, buildUser(rol as any, 5));
+        expect(txMock.reserva.update.mock.calls[0][0].data).toEqual({ monedaSena: 'ARS' });
+    });
+
+    // AI-080 (revisión del PR #459): la seña que vio el formulario se compara, no se escribe. La
+    // concurrencia real se prueba sobre PostgreSQL en reservas.monedaSena.int.test.ts.
+    test.each(['ADMINISTRADOR', 'INMOBILIARIA'])('seña esperada vigente: aplica el cambio sin escribir los esperados (%s)', async (rol) => {
+        prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow());
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow({ sena: new Prisma.Decimal('1000.00'), monedaSena: 'USD', moneda: 'USD' }));
+        txMock.reserva.update.mockResolvedValue(buildReservaRow({ sena: 1200 }));
+        await updateReserva(1, { sena: 1200, senaEsperada: 1000, monedaSenaEsperada: 'USD' }, buildUser(rol as any, 5));
+        expect(txMock.reserva.update.mock.calls[0][0].data).toEqual({ sena: 1200 });
+    });
+
+    test.each([
+        ['otro importe', { senaEsperada: 900, monedaSenaEsperada: 'USD' }],
+        ['otra moneda', { senaEsperada: 1000, monedaSenaEsperada: 'ARS' }],
+        ['sin seña', { senaEsperada: null, monedaSenaEsperada: 'USD' }],
+    ])('seña esperada desactualizada (%s): 409 sin escribir', async (_caso, esperada) => {
+        prismaMock.reserva.findUnique.mockResolvedValue(buildReservaRow());
+        txMock.reserva.findUniqueOrThrow.mockResolvedValue(buildReservaRow({ sena: new Prisma.Decimal('1000.00'), monedaSena: 'USD', moneda: 'USD' }));
+        await expectStatus(() => updateReserva(1, { sena: 1200, ...esperada } as any, buildUser('ADMINISTRADOR')), 409);
+        expect(txMock.reserva.update).not.toHaveBeenCalled();
     });
 
     // D1: la reserva histórica conserva su inmobiliaria aunque esté ELIMINADO; un update que no la

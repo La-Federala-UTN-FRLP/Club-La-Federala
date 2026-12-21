@@ -88,8 +88,11 @@ function ReservaCrearForm({
   const [showSuccess, setShowSuccess] = useState(false);
   const [busquedaLote, setBusquedaLote] = useState("");
   const [numeroError, setNumeroError] = useState(null); // Error específico de duplicado backend
-  // AI-067: moneda pactada de la reserva (oferta y seña). USD por defecto; sin conversiones.
+  // AI-067: moneda pactada de la reserva (oferta). USD por defecto; sin conversiones.
   const [moneda, setMoneda] = useState("USD");
+  // AI-080: moneda de la seña. null mientras el usuario no la elige: sigue a la de la oferta.
+  const [monedaSenaElegida, setMonedaSenaElegida] = useState(null);
+  const monedaSena = monedaSenaElegida ?? moneda;
 
   // React Hook Form
   const {
@@ -208,6 +211,7 @@ function ReservaCrearForm({
         userRole: user?.role,
       });
       setMoneda("USD");
+      setMonedaSenaElegida(null);
       setGeneralError(null);
       setNumeroError(null);
       setBusquedaLote("");
@@ -365,6 +369,7 @@ function ReservaCrearForm({
         numero: numeroTrim,
         fechaFinReserva: fechaFinReservaISO,
         moneda,
+        monedaSena,
       };
 
       console.log("📤 Payload Reserva:", payload);
@@ -651,7 +656,8 @@ function ReservaCrearForm({
                                 style={{ flex: 1, paddingRight: "76px" }}
                                 {...register("ofertaInicial")}
                              />
-                             {/* AI-067: al cambiar la moneda se vacían oferta y seña para pedir los importes acordados. */}
+                             {/* AI-067: al cambiar la moneda se vacía la oferta para pedir el importe acordado; la
+                                 seña también, si su moneda sigue a la de la oferta (AI-080). */}
                              <select
                                 className="venta-monto-currency-select"
                                 aria-label="Moneda de la reserva"
@@ -659,7 +665,7 @@ function ReservaCrearForm({
                                 onChange={(e) => {
                                   setMoneda(e.target.value);
                                   setValue("ofertaInicial", undefined);
-                                  setValue("montoSeña", undefined);
+                                  if (monedaSenaElegida == null) setValue("montoSeña", undefined);
                                 }}
                              >
                                 <option value="USD">USD</option>
@@ -681,10 +687,20 @@ function ReservaCrearForm({
                                 inputMode="decimal"
                                 placeholder="0"
                                 step="0.01"
-                                style={{ flex: 1, paddingRight: "50px" }}
+                                style={{ flex: 1, paddingRight: "76px" }}
+                                aria-label="Monto de la seña"
                                 {...register("montoSeña")}
                              />
-                             <span style={{ position: "absolute", right: "12px", color: "#6B7280", fontSize: "13.5px", fontWeight: 500 }}>{moneda}</span>
+                             {/* AI-080: elegir la moneda no vacía el importe: es el que se recibió, sin convertir. */}
+                             <select
+                                className="venta-monto-currency-select"
+                                aria-label="Moneda de la seña"
+                                value={monedaSena}
+                                onChange={(e) => setMonedaSenaElegida(e.target.value)}
+                             >
+                                <option value="USD">USD</option>
+                                <option value="ARS">ARS</option>
+                             </select>
                         </div>
                     </div>
                     {errors.montoSeña && <div className="fieldError">{errors.montoSeña.message}</div>}

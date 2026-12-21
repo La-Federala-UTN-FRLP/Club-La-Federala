@@ -24,6 +24,7 @@ import {
   assertFinanciacionSinRevision,
   MENSAJE_FINANCIACION_REQUIERE_REVISION,
   planVigenteUnico,
+  senaImputable,
 } from './pago.shared';
 import { motivoNoCorregibleMonto } from './pagoCorreccionMonto.service';
 import { bloquearVenta } from './ventaLock';
@@ -209,42 +210,43 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
   }
 
   // AI-071: el resumen (pagado, planificado, saldo) está en la moneda del plan vigente, o en la de la
-  // venta si no hay plan. La seña está en la moneda de la venta (la de su reserva): solo se suma si
-  // coincide. Con el plan en otra moneda figura aparte en el historial, con su propia moneda.
+  // venta si no hay plan. La seña tiene su propia moneda (AI-080) y solo interviene si es imputable
+  // (`senaImputable`); si no, figura aparte en el historial, con su moneda.
   const monedaResumen = planVigente?.moneda ?? venta.moneda;
-  const senaEnMonedaResumen = monedaResumen === venta.moneda;
-  const montoTotalPagado = roundMoney2(sumPagosRegistrados + (senaEnMonedaResumen ? montoSena : 0));
+  const senaDelPlan = senaImputable(venta, reservaOrigen, monedaResumen);
+  const montoSenaImputable = senaDelPlan != null ? toNum(senaDelPlan) : 0;
+  const montoTotalPagado = roundMoney2(sumPagosRegistrados + montoSenaImputable);
   const montoVentaNum = toNum(venta.monto);
 
   if (vigenteAmbiguo) {
     // Sin un plan vigente único no hay saldo confirmado: no se elige uno ni se suman.
     saldoPendienteTotal = null;
-  } else if (planVigente && planVigente.moneda !== venta.moneda) {
-    // Plan en otra moneda: el saldo es el de sus cuotas; no se compara con el monto ni con la seña.
+  } else if (planVigente && senaDelPlan == null) {
+    // Plan o seña en otra moneda: el saldo es el de las cuotas; no se compara con el monto ni con la seña.
     saldoPendienteTotal = roundMoney2(sumSaldoCuotasPlanVigente);
   } else if (planVigente) {
     const planTotal = toNum(planVigente.montoTotalPlanificado);
-    const cierraNetoConSeña = igualesImportes(sumarImportes(planTotal, montoSena), montoVentaNum);
+    const cierraNetoConSeña = igualesImportes(sumarImportes(planTotal, montoSenaImputable), montoVentaNum);
     // Solo un plan inicial (versión 1) pudo armarse sobre el monto bruto: un reemplazo refinancia el
     // saldo real del plan anterior y nunca incluye la seña, aunque su total coincida con el monto de la
     // venta (por ejemplo, por recargos). Ver AI-063.
     const planLegacyBrutoConSeña =
       planVigente.version === 1 &&
-      montoSena > 0 &&
+      montoSenaImputable > 0 &&
       igualesImportes(planTotal, montoVentaNum);
     if (cierraNetoConSeña) {
       // Plan armado sobre venta − seña (I8 2B) o sin seña: el cronograma ya no incluye la seña.
       saldoPendienteTotal = roundMoney2(sumSaldoCuotasPlanVigente);
     } else if (planLegacyBrutoConSeña) {
       // Plan histórico: total del plan = monto bruto de venta con seña aparte (I8 2A).
-      saldoPendienteTotal = roundMoney2(Math.max(0, sumSaldoCuotasPlanVigente - montoSena));
+      saldoPendienteTotal = roundMoney2(Math.max(0, sumSaldoCuotasPlanVigente - montoSenaImputable));
     } else {
       // Reemplazo u otros: base distinta al monto de venta; no restar la seña otra vez.
       saldoPendienteTotal = roundMoney2(sumSaldoCuotasPlanVigente);
     }
   } else {
     saldoPendienteTotal = roundMoney2(
-      Math.max(0, montoVentaNum - sumPagosRegistrados - montoSena)
+      Math.max(0, montoVentaNum - sumPagosRegistrados - montoSenaImputable)
     );
   }
 
@@ -300,8 +302,8 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
             ventaId: venta.id,
             fechaPago: reservaOrigen.fechaReserva,
             monto: montoSena,
-            // AI-071: la seña está en la moneda de la venta, que puede no ser la del plan.
-            moneda: venta.moneda,
+            // AI-080: la seña tiene su propia moneda; puede no ser la de la venta ni la del plan.
+            moneda: reservaOrigen.monedaSena,
             medioPago: 'OTRO' as const,
             referencia: null as string | null,
             observacion: null as string | null,
@@ -317,6 +319,9 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
   const pagosHistorialOrdenados = [...pagosNormalizados, ...pagosConSenia].sort(
     (a, b) => new Date(b.fechaPago).getTime() - new Date(a.fechaPago).getTime()
   );
+
+  // Base de un plan en la moneda de la venta (la que propone el alta); null si la seña está en otra.
+  const senaParaPlanificar = senaImputable(venta, reservaOrigen);
 
   // Visión global de la venta: planificado = pagado (incl. seña) + saldo pendiente coherente.
   const montoTotalPlanificadoResumen = saldoPendienteTotal == null ? null : roundMoney2(montoTotalPagado + saldoPendienteTotal);
@@ -369,7 +374,7 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
       numero: venta.numero,
       fechaVenta: venta.fechaVenta,
       monto: toNum(venta.monto),
-      // Moneda pactada de la venta (AI-067): la de su monto y su seña. El plan tiene la suya (AI-071).
+      // Moneda pactada de la venta (AI-067): la de su monto. El plan (AI-071) y la seña (AI-080) tienen la suya.
       moneda: venta.moneda,
       estado: venta.estado,
       estadoCobro: venta.estadoCobro,
@@ -412,7 +417,11 @@ async function armarContextoPagos(db: Prisma.TransactionClient, ventaId: number)
     planificacion: {
       montoVenta: montoVentaNum,
       montoSenaReserva: montoSena,
-      saldoAPlanificar: roundMoney2(Math.max(0, montoVentaNum - montoSena)),
+      // Moneda de la seña (AI-080); null si la venta no tiene seña.
+      monedaSenaReserva: montoSena > 0 && reservaOrigen ? reservaOrigen.monedaSena : null,
+      // null: la seña está en otra moneda que la venta, no se descuenta y el plan no se controla.
+      saldoAPlanificar:
+        senaParaPlanificar != null ? roundMoney2(Math.max(0, montoVentaNum - toNum(senaParaPlanificar))) : null,
       saldoReemplazo,
       pagosPlanVigente,
       recargosPlanVigente,
@@ -456,8 +465,8 @@ export const MENSAJE_MONEDA_VENTA_CAMBIO =
 /**
  * Alta del plan inicial. Moneda (AI-071, reemplaza la herencia obligatoria de AI-067): el plan tiene
  * moneda propia, elegida al crearlo (por defecto, la de la venta). Cuotas, pagos y recargos van en la
- * moneda del plan. Si coincide con la de la venta, el total es exactamente monto − seña (#401); si no,
- * no hay tipo de cambio para comparar y el total no se controla contra la venta (sí el cronograma
+ * moneda del plan. Si la venta, el plan y la seña (AI-080) comparten moneda, el total es exactamente
+ * monto − seña (#401); si no (`senaImputable` null), no hay tipo de cambio para comparar y el total no se controla contra la venta (sí el cronograma
  * contra el total, en el esquema). Nunca se convierte entre monedas.
  */
 export async function createPlanPagoInicial(
@@ -473,7 +482,7 @@ export async function createPlanPagoInicial(
       estadoOperativo: true,
       monto: true,
       moneda: true,
-      reservaConsumo: { select: { sena: true } },
+      reservaConsumo: { select: { sena: true, monedaSena: true } },
     },
   });
 
@@ -492,14 +501,12 @@ export async function createPlanPagoInicial(
 
   // El contrato HTTP la valida como ARS o USD (Zod, `createPlanPagoSchema`).
   const monedaPlan = (payload.moneda ?? venta.moneda) as Moneda;
-  const mismaMonedaQueVenta = monedaPlan === venta.moneda;
 
   const montoVenta = toNum(venta.monto);
-  const rc = venta.reservaConsumo;
-  const montoSena =
-    rc?.sena != null && toNum(rc.sena) > 0 ? roundMoney2(toNum(rc.sena)) : 0;
+  const sena = senaImputable(venta, venta.reservaConsumo, monedaPlan);
+  const montoSena = sena != null ? toNum(sena) : 0;
 
-  if (mismaMonedaQueVenta && montoSena > montoVenta) {
+  if (montoSena > montoVenta) {
     const error = new Error(
       'La seña de la reserva no puede superar el monto de la venta'
     ) as Error & { statusCode?: number };
@@ -508,9 +515,9 @@ export async function createPlanPagoInicial(
   }
 
   // #401 (AI-064): el capital del plan inicial es exactamente venta − seña, sin tolerancia. Solo con el
-  // plan en la moneda de la venta (AI-071): en otra moneda no hay base comparable.
-  const saldoAPlanificar = sumarImportes(montoVenta, -montoSena);
-  if (mismaMonedaQueVenta && !igualesImportes(payload.montoTotalPlanificado, saldoAPlanificar)) {
+  // plan y la seña en la moneda de la venta (AI-071, AI-080): si no, no hay base comparable (null).
+  const saldoAPlanificar = sena != null ? sumarImportes(montoVenta, -montoSena) : null;
+  if (saldoAPlanificar != null && !igualesImportes(payload.montoTotalPlanificado, saldoAPlanificar)) {
     const error = new Error(
       montoSena > 0
         ? `El monto total del plan debe coincidir con el saldo a planificar (${saldoAPlanificar.toFixed(2)} = venta − seña)`
@@ -577,11 +584,16 @@ export async function createPlanPagoInicial(
       throw error;
     }
 
-    if (mismaMonedaQueVenta) {
-      const reservaVigente = await tx.reserva.findUnique({ where: { ventaId }, select: { sena: true } });
-      const senaVigente =
-        reservaVigente?.sena != null && toNum(reservaVigente.sena) > 0 ? roundMoney2(toNum(reservaVigente.sena)) : 0;
-      if (!igualesImportes(sumarImportes(toNum(ventaBloqueada.monto), -senaVigente), saldoAPlanificar)) {
+    // Con el plan en otra moneda no hay base que releer: la seña no interviene, cualquiera sea.
+    if (monedaPlan === venta.moneda) {
+      const reservaVigente = await tx.reserva.findUnique({ where: { ventaId }, select: { sena: true, monedaSena: true } });
+      const senaVigente = senaImputable(venta, reservaVigente, monedaPlan);
+      const baseVigente = senaVigente != null ? sumarImportes(toNum(ventaBloqueada.monto), -toNum(senaVigente)) : null;
+      const sinCambios =
+        baseVigente == null || saldoAPlanificar == null
+          ? baseVigente === saldoAPlanificar
+          : igualesImportes(baseVigente, saldoAPlanificar);
+      if (!sinCambios) {
         const error = new Error(MENSAJE_MONTO_VENTA_CAMBIO) as any;
         error.statusCode = 409;
         throw error;

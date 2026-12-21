@@ -8,7 +8,7 @@ import EliminarBase from "../Base/EliminarBase.jsx";
 import { esReservaConsumida } from "./reservaEstados.js";
 
 export default function OfertasReservaCard({ open, onClose, reserva, onSuccess }) {
-    // AI-067: ofertas, contraofertas y seña en la moneda pactada de la reserva.
+    // AI-067: ofertas y contraofertas en la moneda pactada de la reserva (la seña tiene la suya, AI-080).
     const monedaReserva = reserva?.moneda || "USD";
     const { user } = useAuth();
     const [ofertas, setOfertas] = useState([]);
@@ -287,7 +287,7 @@ export default function OfertasReservaCard({ open, onClose, reserva, onSuccess }
                          <div style={{ marginTop: 20, textAlign: 'right' }}>
                              <button 
                                 className="btn btn-primary" 
-                                onClick={() => handleActionClick('CONTRAOFERTAR', { monto: reserva.seña || 0 })}
+                                onClick={() => handleActionClick('CONTRAOFERTAR', { monto: (reserva.monedaSena ?? reserva.moneda) === reserva.moneda ? reserva.seña || 0 : 0 })}
                                 style={{ borderRadius: '8px', padding: '10px 20px', backgroundColor: '#0D3730', borderColor: '#0D3730', fontWeight: 500 }}
                                 disabled={submitting}
                              >

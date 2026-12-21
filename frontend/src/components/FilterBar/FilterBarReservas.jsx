@@ -1,8 +1,8 @@
 // src/components/FilterBar/FilterBarReservas.jsx
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import FilterBarBase from "./FilterBarBase";
 import { reservasFilterPreset } from "./presets/reservas.preset";
-import { reservasChipsFrom, nice } from "./utils/reservasChips";
+import { reservasChipsFrom, nice, monedaDelRangoSena } from "./utils/reservasChips";
 
 export default function FilterBarReservas({
   value,
@@ -41,6 +41,13 @@ export default function FilterBarReservas({
         { id: "fechaReserva", type: "dateRange", label: "Fecha de Reserva", defaultValue: { min: null, max: null } },
         { id: "fechaFinReserva", type: "dateRange", label: "Plazo Reserva (Histórico)", defaultValue: { min: null, max: null } },
         { id: "diasRestantes", type: "number", label: "Días Restantes (≤)", placeholder: "Ej: 7", defaultValue: null },
+        // AI-080: la seña tiene moneda propia; el rango se aplica sobre una sola (ver monedaDelRangoSena).
+        // Si cambia la moneda efectiva (elegirla, cambiarla o quitarla cuando era ARS), el rango se reinicia:
+        // sus límites no se reinterpretan en la otra moneda ni se convierten.
+        {
+          id: "monedaSena", type: "singleSelect", label: "Moneda de la seña", defaultValue: null,
+          resetsOnChange: ["seña"], effectiveValue: monedaDelRangoSena,
+        },
         { id: "seña", type: "range", label: "Seña", defaultValue: { min: null, max: null } },
       ];
       // Filtrar el campo de inmobiliaria si el usuario es INMOBILIARIA
@@ -69,9 +76,12 @@ export default function FilterBarReservas({
       { value: "ELIMINADO", label: "Eliminadas" },
     ];
 
+    // AI-080: moneda de la seña.
+    const MONEDAS_SENA = (reservasFilterPreset?.catalogs?.MONEDAS_SENA ?? []).map((m) => ({ value: m, label: m }));
+
     // Para INMOBILIARIA: no incluir catálogo de inmobiliarias (no pueden filtrar por inmobiliaria)
     if (userRole === 'INMOBILIARIA') {
-      return { estado: ESTADOS, visibilidad: VISIBILIDAD_OPTIONS };
+      return { estado: ESTADOS, visibilidad: VISIBILIDAD_OPTIONS, monedaSena: MONEDAS_SENA };
     }
 
     // INM: priorizamos lo que venga del container (de Ventas),
@@ -84,15 +94,17 @@ export default function FilterBarReservas({
     const hasLF = INM.some((o) => (o.label ?? "").toLowerCase().includes("la federala"));
     const INMOBILIARIAS = hasLF ? INM : [{ value: "La Federala", label: "La Federala" }, ...INM];
 
-    return { estado: ESTADOS, visibilidad: VISIBILIDAD_OPTIONS, inmobiliarias: INMOBILIARIAS };
+    return { estado: ESTADOS, visibilidad: VISIBILIDAD_OPTIONS, inmobiliarias: INMOBILIARIAS, monedaSena: MONEDAS_SENA };
   }, [estadosOpts, inmobiliariasOpts, userRole]);
 
   // ===== Rangos / Defaults =====
-  const ranges = useMemo(
-    () => ({
+  // AI-080: el rango de seña usa la escala y la unidad de la moneda sobre la que se aplica, la que se está
+  // eligiendo en el formulario (FilterBarBase acepta los rangos como función de ese estado).
+  const ranges = useCallback(
+    (estado) => ({
       fechaReserva: reservasFilterPreset?.ranges?.fechaReserva,
       fechaFinReserva: reservasFilterPreset?.ranges?.fechaFinReserva,
-      seña: reservasFilterPreset?.ranges?.seña,
+      seña: monedaDelRangoSena(estado?.monedaSena) === "ARS" ? reservasFilterPreset?.ranges?.señaARS : reservasFilterPreset?.ranges?.seña,
     }),
     []
   );
@@ -106,6 +118,7 @@ export default function FilterBarReservas({
         fechaReserva: { min: null, max: null },
         fechaFinReserva: { min: null, max: null },
         diasRestantes: null,
+        monedaSena: null,
         seña: { min: null, max: null },
       };
       // Para INMOBILIARIA: no incluir inmobiliarias en defaults
@@ -171,6 +184,7 @@ export default function FilterBarReservas({
       fechaReserva: { min: frMin, max: frMax },
       fechaFinReserva: { min: ffrMin, max: ffrMax },
       diasRestantes: p?.diasRestantes ?? null,
+      monedaSena: p?.monedaSena ?? null,
       seña: { min: sMin, max: sMax },
 
       // ===== LEGACY / BACKEND (alias) =====
@@ -212,6 +226,7 @@ export default function FilterBarReservas({
         min: pick(v?.fechaFinReserva?.min, v?.fechaFinReservaDesde) ?? null,
         max: pick(v?.fechaFinReserva?.max, v?.fechaFinReservaHasta) ?? null,
       },
+      monedaSena: v.monedaSena ?? null,
       seña: {
         min: pick(v?.seña?.min, v?.seniaMin) ?? null,
         max: pick(v?.seña?.max, v?.seniaMax) ?? null,
