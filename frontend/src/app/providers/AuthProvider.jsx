@@ -2,12 +2,14 @@
 // Contexto de autenticación. La identidad sale siempre del backend (GET /auth/me al cargar, o el login);
 // en el navegador no se guarda nada.
 //
-// Expone { user, loading, checkFailed, endReason, login, logout, retry, refresh }:
+// Expone { user, loading, checkFailed, endReason, login, logout, retry, refresh, profileChanged, passwordChanged }:
 //  - loading: se está comprobando la sesión. No mostrar ni el login ni una pantalla privada.
 //  - checkFailed: no se pudo comprobar (red o servidor). No es lo mismo que no tener sesión.
-//  - endReason: por qué terminó la última sesión ("expired" | "logout" | null).
+//  - endReason: por qué terminó la última sesión: "expired", "logout", "password" (la persona cambió su
+//    contraseña), "password-uncertain" (se cerró después de un cambio de contraseña sin confirmar) o null.
 //  - refresh: vuelve a leer la identidad después de cambiar la propia cuenta (ver más abajo).
 //    Con `exigirIdentidad`, si no se puede comprobar, no se conservan los permisos anteriores.
+//  - profileChanged / passwordChanged: después de cambiar el propio nombre o la propia contraseña (Mi cuenta).
 
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { apiLogin, apiLogout, apiMe } from "../../lib/auth/api";
@@ -23,6 +25,10 @@ const CHECK_TIMEOUT_MS = 30_000;
 const CHANNEL = "lf-session";
 const LOGGED_OUT = "logout";
 const CHANGED = "changed";
+// Cambió el nombre propio: las demás releen la identidad sin desmontar nada (no se pierden formularios).
+const PROFILE = "perfil";
+// La contraseña cambió: el backend ya cerró todas las sesiones de la cuenta.
+const PASSWORD = "password";
 
 // Claves de la autenticación anterior (token y usuario en localStorage).
 const LEGACY_KEYS = ["lf_token", "lf_user"];
@@ -39,6 +45,8 @@ export function AuthProvider({ children }) {
   const currentCheck = useRef(null);
   const ultimoRefresh = useRef(0);
   const channel = useRef(null);
+  // El canal usa siempre el refresh vigente, sin volver a abrirse cada vez que cambia el usuario.
+  const refreshRef = useRef(null);
 
   const cancelCheck = useCallback(() => {
     currentCheck.current?.abort();
@@ -93,7 +101,9 @@ export function AuthProvider({ children }) {
     channel.current = bc;
     bc.onmessage = ({ data }) => {
       if (data === LOGGED_OUT) close("logout");
+      else if (data === PASSWORD) close("password");
       else if (data === CHANGED) check();
+      else if (data === PROFILE) refreshRef.current?.().catch(() => {}); // si falla, se ve en la próxima carga
     };
     return () => {
       channel.current = null;
@@ -115,7 +125,8 @@ export function AuthProvider({ children }) {
   // desmontar la pantalla si la identidad sigue siendo la misma (por ejemplo, solo cambió el nombre). Si el
   // backend revocó la sesión (cambio de rol, email o inmobiliaria, desactivación), /auth/me responde 401 y
   // la sesión local se cierra: no se conservan permisos que el servidor ya no reconoce.
-  const refresh = useCallback(async ({ exigirIdentidad = false } = {}) => {
+  // `motivoSiCerrada`: el endReason si el backend ya no reconoce la sesión.
+  const refresh = useCallback(async ({ exigirIdentidad = false, motivoSiCerrada = "expired" } = {}) => {
     const session = getSession();
     if (!session.active) return;
     // Dos refrescos seguidos en la misma sesión pueden responder en otro orden: vale solo el último.
@@ -135,11 +146,26 @@ export function AuthProvider({ children }) {
     }
     // Cualquier cambio de sesión crea otro objeto: si sigue siendo el mismo, `user` es el vigente.
     if (getSession() !== session || pedido !== ultimoRefresh.current) return;
-    if (!me) return close("expired");
+    if (!me) return close(motivoSiCerrada);
     // Otra identidad: lo que siga en curso pertenece a la anterior.
     if (identityOf(user) !== identityOf(me)) startSession();
     setState({ status: "authenticated", user: me, endReason: null });
   }, [cancelCheck, close, user]);
+  refreshRef.current = refresh;
+
+  // Después de cambiar el nombre propio: esta pestaña y las demás lo leen de /auth/me con refresh(), que
+  // descarta respuestas de una sesión que cambió y se queda con la última.
+  const profileChanged = useCallback(async () => {
+    channel.current?.postMessage(PROFILE);
+    await refresh();
+  }, [refresh]);
+
+  // Después de un cambio de contraseña confirmado. El backend ya revocó todas las sesiones de la cuenta y
+  // borró la cookie: no se pide un logout (respondería 401). Se cierra la sesión local y se avisa a las demás.
+  const passwordChanged = useCallback(() => {
+    close("password");
+    channel.current?.postMessage(PASSWORD);
+  }, [close]);
 
   // El destino después de entrar lo decide Login, que conoce la ruta de origen.
   const login = useCallback(async ({ email, password }) => {
@@ -175,7 +201,9 @@ export function AuthProvider({ children }) {
     logout,
     retry: check,
     refresh,
-  }), [user, status, endReason, login, logout, check, refresh]);
+    profileChanged,
+    passwordChanged,
+  }), [user, status, endReason, login, logout, check, refresh, profileChanged, passwordChanged]);
 
   // Otra identidad monta la aplicación de nuevo: no queda en memoria ningún dato de la anterior.
   const identity = identityOf(user);

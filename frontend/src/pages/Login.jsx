@@ -55,6 +55,15 @@ export default function Login() {
       {!err && endReason === "expired" && (
         <div role="status" className="alert alert-info py-2">Tu sesión venció o se cerró. Volvé a ingresar.</div>
       )}
+      {!err && endReason === "password" && (
+        <div role="status" className="alert alert-success py-2">Contraseña actualizada correctamente. Iniciá sesión con la nueva contraseña.</div>
+      )}
+      {/* Sin confirmación del cambio no se afirma que la contraseña cambió: solo que la sesión se cerró. */}
+      {!err && endReason === "password-uncertain" && (
+        <div role="status" className="alert alert-warning py-2">
+          Tu sesión se cerró, pero no pudimos confirmar si la contraseña cambió. Probá primero con la nueva; si no funciona, con la anterior.
+        </div>
+      )}
 
       <Form onSubmit={handleSubmit} className="d-grid gap-2">
         <Form.Group className="mb-2" controlId="login-email">
