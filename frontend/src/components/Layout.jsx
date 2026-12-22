@@ -3,13 +3,11 @@
 import { useEffect, useState, useMemo, useRef, useCallback } from "react";
 import { Outlet, useSearchParams, useLocation } from "react-router-dom";
 import { useToast } from "../app/providers/ToastProvider";
-import { useAuth } from "../app/providers/AuthProvider";
 import { getAllLotes, updateLote, deleteLote, createLote } from "../lib/api/lotes";
 
 import Header from "./Header";
 import ModulePills from "./ModulePills";
 import Sidebar from "./sidebar/Sidebar";
-import User from "./User";
 import LotInfo from "./LotInfo";
 import ModalGestionLote from "./ModalGestionLote";
 import LoteSidePanel from "./Mapa/LoteSidePanel";
@@ -17,7 +15,6 @@ import "./Layout.css";
 
 export default function Layout() {
   const { success, error, info } = useToast();
-  const { user } = useAuth();
   const [lotsData, setLotsData] = useState([]);
   const [loadingLots, setLoadingLots] = useState(true);
   const [lotsError, setLotsError] = useState(null);
@@ -87,7 +84,6 @@ export default function Layout() {
   const handleClearFilters = () => setFilters({ search: "", owner: [], location: [], status: [], subStatus: [] });
   const handleApplyPromotion = () => info("Acción Aplicar Promoción");
 
-  const [showUserModal, setShowUserModal] = useState(false);
   const [selectedLotId, setSelectedLotId] = useState(null);
   const [showLotInfo, setShowLotInfo] = useState(false);
   const [showPanel, setShowPanel] = useState(false);
@@ -176,7 +172,7 @@ export default function Layout() {
 
   return (
     <div className="min-vh-100 d-flex flex-column bg-white">
-      <Sidebar onMiCuenta={() => setShowUserModal(true)} />
+      <Sidebar />
       <div className="app-content" style={{ marginLeft: '64px' }}>
         <Header />
 
@@ -218,8 +214,6 @@ export default function Layout() {
           }
         }}
       />
-
-      <User show={showUserModal} onHide={() => setShowUserModal(false)} user={user} />
 
       <LotInfo
         show={showLotInfo}
