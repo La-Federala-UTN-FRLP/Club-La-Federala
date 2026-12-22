@@ -35,7 +35,8 @@ enum AccionAuditoriaUsuario {
   CAMBIO_INMOBILIARIA
   DESACTIVACION
   REACTIVACION
-  // D4.2A. CAMBIO_PASSWORD (fijada por la administración) ya no se registra desde D4.3A; queda en el historial
+  // D4.2A. Desde D4.3C, el cambio voluntario de la contraseña por su titular ({ origen: 'TITULAR' }). Los
+  // eventos anteriores a D4.3A son contraseñas fijadas por la administración, que ya no existe
   CAMBIO_PASSWORD
   REVOCACION_SESIONES
   // D4.3A: enlaces de acceso. Los emite y revoca un operador; ACTIVACION y RECUPERACION no tienen actor
@@ -274,6 +275,9 @@ model Sesion {
   lastActivityAt DateTime  @default(now())
   expiresAt      DateTime
   revokedAt      DateTime?
+  // D4.3C: etiqueta orientativa derivada del User-Agent al iniciar sesión ("Chrome · Windows"). Nunca el
+  // encabezado completo, la IP ni la ubicación. Nula en las sesiones anteriores y si no se reconoce
+  dispositivo    String?   @db.VarChar(80)
 
   @@index([userId])
   @@index([expiresAt])
@@ -292,9 +296,9 @@ model EnlaceAcceso {
   user        User             @relation("EnlaceDestinatario", fields: [userId], references: [id], onDelete: Cascade)
   tipo        TipoEnlaceAcceso
   tokenHash   String           @unique
-  // Operador que lo emitió
+  // Operador que lo emitió. Restrict (D4.3C): borrar a un operador no debe borrar los enlaces que emitió
   createdById Int
-  createdBy   User             @relation("EnlaceOperador", fields: [createdById], references: [id], onDelete: Cascade)
+  createdBy   User             @relation("EnlaceOperador", fields: [createdById], references: [id], onDelete: Restrict)
   createdAt   DateTime         @default(now())
   expiresAt   DateTime
   consumedAt  DateTime?
