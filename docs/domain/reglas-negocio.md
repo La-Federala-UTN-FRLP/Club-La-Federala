@@ -204,7 +204,7 @@ Una inmobiliaria puede tener cero, una o varias cuentas de acceso (#402).
 - **Baja de la inmobiliaria:** corta el acceso de sus cuentas sin cambiar el estado de cada una; reactivarla no reactiva cuentas inactivas.
 - **Contraseña:** la elige el titular con un enlace de un solo uso que le entrega un operador, para activar la cuenta (48 horas) o para recuperar el acceso (30 minutos). Quien administra nunca la conoce. El titular también puede cambiarla sabiendo la actual, y eso cierra todas sus sesiones. Los mismos cambios que cierran sesiones invalidan los enlaces.
 - **Sesiones:** desactivar una cuenta, recuperarla con un enlace, cambiar su rol, email o inmobiliaria, o dar de baja su inmobiliaria cierra sus sesiones en el momento. Reactivarla no las recupera: hay que volver a entrar. El titular ve sus sesiones abiertas y puede cerrar cualquiera de las otras, o todas menos la que está usando.
-- **Administración:** el ADMINISTRADOR administra cualquier cuenta; el GESTOR, solo las de TECNICO e INMOBILIARIA. Siempre queda al menos un administrador activo.
+- **Administración:** el ADMINISTRADOR administra cualquier cuenta; el GESTOR, solo las de TECNICO e INMOBILIARIA. Siempre queda al menos un administrador activo. Si una base no tiene ninguno, el primero se crea con un procedimiento interno: queda pendiente y su titular elige la contraseña con un enlace de activación, como cualquier cuenta ([runbook](../cloud/inicializacion-administrador.md)).
 ### Justificación
 Cada persona entra con su propia cuenta, sin compartir contraseñas, y la operación comercial sigue siendo de la inmobiliaria.
 ### Impacto en el sistema

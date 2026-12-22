@@ -179,7 +179,7 @@ Los seeds de esta tabla escriben (y algunos borran) datos: solo corren contra un
 | `seed:qa` | Datos de la [Guía de QA](../qa/preparacion-entorno-qa.md). Con `--base` corre antes los tres anteriores | `QA_DB_NAME` (de `.env.qa`) |
 | `qa:api` | No siembra: restaura lo que modifica durante el chequeo | `QA_DB_NAME` (de `.env.qa`) |
 
-`seed:staging` no está en esta tabla: tiene sus propias guardas y procedimiento ([dataset demo de staging](../cloud/g4/dataset-demo-staging.md)).
+`seed:staging` no está en esta tabla: tiene sus propias guardas y procedimiento ([dataset demo de staging](../cloud/g4/dataset-demo-staging.md)). Tampoco `admin:inicializar`, que crea el primer administrador en una base sin ninguno operativo ([runbook](../cloud/inicializacion-administrador.md)): se rechaza en una base de desarrollo que ya tenga uno, como `federala_dev`.
 
 Antes de crear el cliente Prisma, y otra vez antes de la primera escritura, cada script comprueba:
 

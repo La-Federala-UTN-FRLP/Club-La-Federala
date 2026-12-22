@@ -30,7 +30,7 @@ El menú lateral muestra un módulo si el rol tiene su permiso `*_ACCESS` (`rbac
 | Personas | `/personas` | `PEOPLE_ACCESS` | Sí | Sí | Sí (Mis clientes) | Sí (solo lectura) | `rbac.js:80`, `:102`, `:117`, `:128`, `Sidebar.jsx:77-86`, `App.jsx:79` |
 | Usuarios | `/usuarios` | `USERS_ACCESS` | Sí | Sí | No | No | `rbac.js` (`USERS_*`), `rbac.ui.js` (`MODULES`), `App.jsx` (D4.3B) |
 | Reportes | `/reportes` | `REPORTS_ACCESS` | Sí | Sí | No | No | `rbac.js:86`, `:108`, `App.jsx:87` |
-| Mi Cuenta | Menú de usuario | `ACCOUNT_ACCESS` | Sí | Sí | Sí | Sí | `rbac.js:86`, `:108`, `:121`, `:130` |
+| Mi Cuenta | `/mi-cuenta` (menú de perfil) | `ACCOUNT_ACCESS` | Sí | Sí | Sí | Sí | `rbac.js:86`, `:108`, `:121`, `:130`, `rbac.ui.js` (`ROUTE_PERMISSION_MAP`), `App.jsx` (D4.3C) |
 
 ## Campos visibles por rol
 
@@ -154,7 +154,7 @@ Pantalla `/usuarios` desde D4.3B (2026-12-17). Qué cuenta puede administrar cad
 
 `POST /auth/activar` y `POST /auth/recuperar` son públicos: los usan las pantallas `/activar` y `/recuperar`, fuera del Layout y sin sesión.
 
-**Cuenta propia (D4.3C).** Cualquier rol, y siempre sobre la cuenta de la sesión: ningún endpoint recibe el id de otra cuenta. Las sesiones de otra cuenta responden `404`, igual que una inexistente. Todavía no hay pantalla: Mi Cuenta sigue siendo de solo lectura.
+**Cuenta propia (D4.3C).** Cualquier rol, y siempre sobre la cuenta de la sesión: ningún endpoint recibe el id de otra cuenta. Las sesiones de otra cuenta responden `404`, igual que una inexistente. La pantalla es `/mi-cuenta` ([identidad-y-acceso.md](identidad-y-acceso.md#implementado-en-d43c-frontend-mi-cuenta)).
 
 | Acción | Endpoint | ADMIN | GESTOR | INMOBILIARIA | TECNICO | Referencias |
 |---|---|---|---|---|---|---|

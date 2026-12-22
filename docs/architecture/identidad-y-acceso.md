@@ -1,6 +1,6 @@
 # Identidad y acceso (D4)
 
-Decisiones del rediseño de identidades, roles y autenticación (#402, #403, #404, #406, #407) y qué parte está implementada. D4.1 y D4.2 están completas en el código; D4.2 todavía no se desplegó. De D4.3 están implementados el backend de activación y recuperación (D4.3A, #402 y #405), sus pantallas con la administración de Usuarios (D4.3B), y el backend de la cuenta propia: nombre, contraseña con la política definitiva y sesiones abiertas (D4.3C, #404 y #405); faltan la pantalla de Mi Cuenta y el alta del primer administrador. El detalle de cada request autenticado está en [backend.md](backend.md#seguridad); las reglas funcionales, en [RN-010](../domain/reglas-negocio.md).
+Decisiones del rediseño de identidades, roles y autenticación (#402, #403, #404, #406, #407) y qué parte está implementada. D4.1 y D4.2 están completas en el código; D4.2 todavía no se desplegó. De D4.3 están implementados el backend de activación y recuperación (D4.3A, #402 y #405), sus pantallas con la administración de Usuarios (D4.3B), y la cuenta propia: nombre, contraseña con la política definitiva y sesiones abiertas, con su backend y la pantalla Mi cuenta (D4.3C, #404 y #405). El alta del primer administrador tiene comando y runbook, pero todavía no se ejecutó en producción (#403). El detalle de cada request autenticado está en [backend.md](backend.md#seguridad); las reglas funcionales, en [RN-010](../domain/reglas-negocio.md).
 
 ## Decisiones generales aprobadas
 
@@ -259,7 +259,7 @@ JavaScript no tiene la credencial ni guarda al usuario. Al cargar, `AuthProvider
 - **Respuestas atrasadas.** Cada cambio de sesión crea un objeto nuevo (`lib/auth/session.js`). Toda solicitud recuerda con cuál salió; si al volver cambió, la respuesta se descarta, sea cual sea su status. Un `401` de la cuenta anterior no cierra la sesión de la nueva.
 - **Cambio de cuenta.** Al cambiar la identidad, la aplicación se monta de nuevo: no queda en memoria ningún dato de la anterior.
 - **Logout.** La sesión local se cierra cuando el backend confirma. Si falla, se informa y sigue abierta.
-- **Varias pestañas.** Un `BroadcastChannel` avisa `logout` o `changed`, sin datos. El primero cierra las demás pestañas; el segundo las hace consultar `/auth/me`. Si el navegador no lo soporta, cada pestaña se entera con el `401` de su próxima solicitud.
+- **Varias pestañas.** Un `BroadcastChannel` avisa `logout` o `changed`, sin datos (D4.3C agregó `perfil` y `password`, ver [Mi cuenta](#implementado-en-d43c-frontend-mi-cuenta)). El primero cierra las demás pestañas; el segundo las hace consultar `/auth/me`. Si el navegador no lo soporta, cada pestaña se entera con el `401` de su próxima solicitud.
 
 ### Actividad y vencimiento
 
@@ -425,7 +425,7 @@ Fuera del Layout y sin sesión. Comparten con el Login la foto, el logo y la tar
 
 ## Implementado en D4.3C (backend): la cuenta propia
 
-Cualquier rol puede cambiar su nombre visible y su contraseña, y ver y cerrar sus sesiones abiertas. La cuenta es siempre la de la sesión: ningún endpoint recibe el id de otra cuenta, y email, rol, inmobiliaria y estado siguen siendo de la administración. Todavía no hay pantalla: Mi Cuenta sigue siendo de solo lectura.
+Cualquier rol puede cambiar su nombre visible y su contraseña, y ver y cerrar sus sesiones abiertas. La cuenta es siempre la de la sesión: ningún endpoint recibe el id de otra cuenta, y email, rol, inmobiliaria y estado siguen siendo de la administración. La pantalla es [Mi cuenta](#implementado-en-d43c-frontend-mi-cuenta).
 
 ### Contrato HTTP de la cuenta
 
@@ -529,6 +529,39 @@ ALTER TABLE "Sesion" ADD COLUMN "dispositivo" VARCHAR(80);
 - **CD:** `check-migrations.sh` la clasifica como aditiva (no tiene ninguno de sus patrones), así que no va en `migraciones-aprobadas.txt`. No necesita permisos nuevos: los de tabla de `Sesion` y `EnlaceAcceso` cubren la columna.
 - **Bloqueos (medidos en PostgreSQL 17):** Prisma aplica el script en una sola transacción, así que el enlace nunca queda sin restricción y un error no deja cambios a medias. Quitar la restricción anterior bloquea por completo `EnlaceAcceso` y también `User`, porque borra sus triggers de integridad; la columna nueva bloquea por completo `Sesion`. Mientras dura, ni siquiera se leen: los requests autenticados esperan. Dura un instante porque no reescribe tablas y validar la restricción nueva recorre solo `EnlaceAcceso`. Antes de empezar espera que terminen las transacciones en curso sobre esas tablas, y mientras tanto los requests nuevos esperan detrás: no conviene aplicarla con una consulta larga en curso. No usa `lock_timeout`: si se agotara, la migración quedaría marcada como fallida en `_prisma_migrations` y habría que resolverla a mano, y ese procedimiento no está documentado.
 
+## Implementado en D4.3C (frontend): Mi cuenta
+
+Página `/mi-cuenta` dentro del Layout, para los cuatro roles (`ProtectedRoute` y `ACCOUNT_ACCESS`), a la que se llega con "Mi cuenta" del menú de perfil. Reemplaza al modal de solo lectura (`User.jsx`, eliminado). Cabecera de identidad y tres pestañas: Mi perfil, Seguridad y Sesiones, con la activa en `?seccion=`. Las operaciones están en `lib/api/cuenta.js`, que usa solo `http()`: un `401` cierra la sesión local por el camino de siempre, y la respuesta de una sesión que cambió se descarta (`withCurrentSession`).
+
+- **Nombre.** Solo se edita el nombre; email, rol, inmobiliaria y fecha de alta se muestran como datos. Después de guardar, `AuthProvider.profileChanged()` relee la identidad con `refresh()` (sin desmontar nada) y avisa `perfil` a las demás pestañas, que también llaman a `refresh()`. Un formulario abierto en otra pestaña conserva lo escrito: el campo del nombre solo toma el nombre nuevo si no se estaba editando.
+- **Contraseña.** Las tres contraseñas viven solo en el estado del formulario y se borran al terminar; la confirmación no se envía. `PASSWORD_ACTUAL_INCORRECTA` y los errores de la política van junto a su campo y la sesión sigue abierta. El `429` muestra una cuenta regresiva calculada con el reloj desde `Retry-After`, que no se atrasa si la pestaña queda en segundo plano.
+- **Cambio confirmado.** `AuthProvider.passwordChanged()` cierra la sesión local sin pedir un logout (el backend ya la cerró y borró la cookie) y avisa `password` a las demás pestañas. Todas van al login con `endReason: "password"`: "Contraseña actualizada correctamente. Iniciá sesión con la nueva contraseña."
+- **Resultado incierto.** Sin respuesta, un `5xx` (puede venir de un proxy con el cambio ya aplicado) o un `2xx` ilegible. El cambio nunca se reintenta solo. La pantalla consulta `/auth/me` con `refresh()`: si la sesión sigue abierta, avisa que por ahora no cambió pero que el pedido anterior podría seguir procesándose; si ya no vale, va al login con `endReason: "password-uncertain"`, que no afirma que la contraseña cambió.
+- **Sesiones.** Se piden al abrir la pestaña, con la actual primero y luego el orden del backend. La actual no tiene botón propio: se cierra con el logout. Cada cierre se confirma; `revocada: false` y el `404` se informan como "ya estaba cerrada o venció" y "ya no existe", y después se vuelve a pedir la lista sin mostrar "Cargando…". "Cerrar las demás" solo aparece si hay otras e informa las `revocadas` que devuelve el backend. Salir de la pestaña cancela la consulta en curso.
+- **Envíos duplicados.** Cada operación ignora un segundo envío mientras la primera sigue en curso.
+
+Los avisos entre pestañas siguen siendo solo el tipo de evento (`logout`, `changed`, `perfil`, `password`): nunca llevan datos ni contraseñas.
+
+## Implementado en D4.3C (backend): inicialización del primer administrador
+
+Comando interno `src/scripts/inicializar-administrador` para una base sin administradores operativos (#403). No hay endpoint: corre como Cloud Run Job sobre la imagen `api`, con acceso directo a la base. El procedimiento está en [docs/cloud/inicializacion-administrador.md](../cloud/inicializacion-administrador.md).
+
+- **No fija ninguna contraseña.** Crea una cuenta ADMINISTRADOR `PENDIENTE_ACTIVACION`, sin inmobiliaria, y emite un enlace de ACTIVACION con las reglas de siempre (48 horas, uso único, solo el hash en la base, el anterior revocado). El titular elige la contraseña en `/activar`, con la política vigente.
+- **Entrada** por variables de entorno (`BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_NOMBRE`, `BOOTSTRAP_CONFIRMAR` y `BOOTSTRAP_PUBLIC_KEY`), con las validaciones de Usuarios. El rol no es configurable y se rechaza cualquier otra `BOOTSTRAP_*`.
+- **Guardas:** `--target=local` (PostgreSQL local y descartable) o `--target=produccion` (solo el Job `federala-prod-admin-bootstrap` del proyecto `cclf-produccion`), y `--expect-db` igual a `current_database()`.
+- **Elegibilidad:**
+  - rechaza si hay un administrador operativo, si hay varios pendientes, si hay un pendiente con otro email o si el email es de otra cuenta (no eleva privilegios ni reactiva);
+  - con el mismo email de un pendiente, reemite su enlace;
+  - los administradores inactivos no cuentan.
+- **Concurrencia:** una sola transacción.
+  1. Toma `bloquearAdministracionUsuarios`, que serializa con otra inicialización y con toda la administración de cuentas.
+  2. Toma la fila de cada administrador pendiente con `bloquearCuentaParaCambio`. El uso de un enlace no toma el lock de administración, pero sí esa fila: así una activación simultánea queda ordenada con la inicialización.
+  3. Recién entonces lee y decide.
+- **Atomicidad:** cuenta, auditoría, enlace y sobre se preparan en esa transacción, y el sobre se imprime después de confirmar. Si se confirma y se pierde la salida, se vuelve a ejecutar con el mismo email: se reemite.
+- **Auditoría:** `CREACION` y `EMISION_ENLACE` sin actor y con `origen: 'INICIALIZACION'`. Una reemisión no repite `CREACION`. `EnlaceAcceso.createdById`, obligatorio, es la propia cuenta: es una referencia técnica, no un operador. Por eso el `ACTIVACION` posterior muestra `emitidoPor` igual a la propia cuenta.
+- **Emisión separada de la administrativa:** la emisión va por `crearEnlaceDeInicializacion`, separada de `crearEnlace`. Un test de arquitectura comprueba que ninguna ruta, controller ni servicio de la app la importa.
+- **Sobre:** el enlace sale en un sobre RSA-OAEP-SHA256 + AES-256-GCM (`src/scripts/sobre/sobreCifrado.ts`, compartido con el seed de staging, con el mismo formato v1). Contiene solo la cuenta, el email, el token y el vencimiento. Se abre en local con `abrir`, que arma `/activar#token=…` sobre el origen que indica quien lo abre y guarda el enlace en un archivo fuera del repositorio.
+
 ## Transición desde JWT y bcrypt
 
 Un hash bcrypt no se puede convertir a Argon2id sin conocer la contraseña, así que hay que fijar una nueva. Es viable porque local, QA y staging solo tienen cuentas ficticias. Ningún procedimiento borra ni recrea usuarios: conservan id, inmobiliaria, historial y auditoría. **No usar una contraseña común para varias cuentas.**
@@ -600,7 +633,7 @@ La API y el frontend nuevos se publican juntos: ninguno funciona con la versión
 ## Pendiente
 
 - **Validar D4.2 en staging** ([qué falta comprobar](#firebase-hosting-qué-falta-comprobar)). Hasta entonces #407 sigue abierto.
-- **D4.3C, lo que falta:** pantalla de Mi Cuenta (perfil, contraseña y sesiones) y comando productivo para crear el primer administrador (#403).
+- **Primer administrador en producción (#403):** el comando y el [runbook](../cloud/inicializacion-administrador.md) están listos. Falta aprobar y declarar la identidad `federala-prod-admin-bootstrap`, y ejecutar el procedimiento.
 - **Despliegue de identidad:** D4.1 a D4.3 se despliegan juntas al completar D4.3C y validar D4.4 (permisos efectivos de PostgreSQL y límites en Cloud Run).
 - Límite de intentos por origen en Cloud Run: requiere validar la IP del cliente en la topología definitiva.
 
