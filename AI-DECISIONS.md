@@ -6023,19 +6023,21 @@ La revisión pidió cinco cambios. Herramienta: Claude Code (Opus 5.5), sobre el
 - Tests nuevos: `pago.senaImputable.test.ts`, `reservas.monedaSena.int.test.ts`, `ReservaMonedaSena.test.jsx`, `reservas.monedaSena.test.js`; casos nuevos en los de planes, pagos y ventas.
 - Validación local: typecheck y compilación del backend; unitarias del backend (4.857; 66 de 9 suites HTTP agotaron los 5 s con la máquina cargada y pasaron al repetirlas aisladas); integración completa sobre PostgreSQL 17 descartable, 608/608 (35 suites); frontend con Vitest (633; un caso de `Inmobiliarias.test.jsx` agotó los 5 s y pasó aislado), ESLint sin errores nuevos, `test:preparation` 9/9 y build. Sin recorrido manual en navegador ni pruebas en staging.
 
-### AI-081 — D4.3C: cambio del propio nombre y de la propia contraseña, y política definitiva de contraseñas (#404, #405)
+### AI-081 — D4.3C: la cuenta propia (nombre, contraseña y sesiones abiertas) y política definitiva de contraseñas (#404, #405)
 
 **Fecha:** 2026-12-21
-**Área:** Backend / Identidad y acceso, Seguridad; OpenAPI; Frontend / validación compartida de contraseñas
+**Área:** Backend / Identidad y acceso, Seguridad, Prisma; OpenAPI; Frontend / validación compartida de contraseñas
 **Herramientas:** Claude Code (Opus 5.5)
 
 #### Problema
 
-Ningún usuario podía cambiar su nombre ni su contraseña: un GESTOR ni siquiera podía editar su propia cuenta desde `/usuarios`, y un administrador cambiaba la suya emitiéndose un enlace de recuperación. La política de contraseñas (6 a 128) era provisoria y contaba unidades UTF-16.
+Ningún usuario podía cambiar su nombre ni su contraseña: un GESTOR ni siquiera podía editar su propia cuenta desde `/usuarios`, y un administrador cambiaba la suya emitiéndose un enlace de recuperación. La política de contraseñas (6 a 128) era provisoria y contaba unidades UTF-16. Tampoco se podían ver ni cerrar las propias sesiones abiertas, por ejemplo la de una computadora prestada. Además, `EnlaceAcceso.createdById` estaba en `Cascade` (#451).
 
 #### Prompt / intención
 
 Implementar el backend de D4.3C.2 con el diseño aprobado en D4.3C.1: `PATCH /api/cuenta/perfil`, `POST /api/cuenta/password` y la política definitiva aprobada por el Club. Sin pantalla de Mi Cuenta, gestión de sesiones, bootstrap del administrador, cambios de Prisma ni de infraestructura, para no interferir con #459.
+
+D4.3C.3, con #459 ya integrado: `GET /api/cuenta/sesiones`, `PATCH /api/cuenta/sesiones/:id/revocar` y `PATCH /api/cuenta/sesiones/revocar-otras`; `Sesion.dispositivo` y `createdById` con `Restrict` en una sola migración; y las correcciones pendientes de identidad (prueba de integración del GESTOR contra los enlaces de un ADMINISTRADOR, texto del `429` de los enlaces y la OpenAPI de ese límite). Sin frontend, bootstrap ni infraestructura.
 
 #### Propuesta generada por IA
 
@@ -6044,10 +6046,14 @@ Implementar el backend de D4.3C.2 con el diseño aprobado en D4.3C.1: `PATCH /ap
 - **`400 PASSWORD_ACTUAL_INCORRECTA`** en lugar de `401`, que el frontend interpreta como sesión cerrada.
 - **Segunda instancia de `createLoginLimits()`** con la clave `user:<id>` para la contraseña actual incorrecta.
 - **Política centralizada en `passwordSchema`**, con conteo por puntos de código y una lista local de contraseñas débiles en el backend.
+- **Sesiones propias (D4.3C.3):** la actual se identifica comparando el hash de la cookie dentro del servicio, sin cambiar `authenticate` ni `AuthIdentity`; los cierres reutilizan el lock y la relectura del cambio de contraseña; se auditan con la acción existente `REVOCACION_SESIONES`; la actual no se cierra por acá (`409 SESION_ACTUAL`).
+- **Dispositivo:** etiqueta "Navegador · Sistema" de una lista cerrada, derivada del `User-Agent` con un parser propio mínimo, sin dependencias.
 
 #### Validación humana
 
 El responsable aprobó el diseño de D4.3C.1 y definió los ajustes: mínimo de 12 caracteres (en lugar de 15), lista local solo en el backend, sin coincidencias parciales, conteo Unicode coherente con el frontend, sin normalizaciones, sin migraciones y con `CAMBIO_PASSWORD` con el titular como actor y origen `TITULAR`. Los puntos que la IA resolvió por su cuenta (abajo) quedan para su revisión en el PR.
+
+Para D4.3C.3 aprobó `Sesion.dispositivo` (`VARCHAR(80)`, nula y sin completar), `Restrict` solo en la relación del emisor del enlace, el comentario de `CAMBIO_PASSWORD`, una única migración posterior a la de #459 sin aprobar excepciones del CD, los tres endpoints con el contrato de D4.3C.1 y la etiqueta orientativa del dispositivo sin guardar el `User-Agent`, la IP ni la ubicación.
 
 #### Decisión adoptada
 
@@ -6063,11 +6069,24 @@ Resuelto en la implementación:
 - **La lista de débiles compara en minúsculas** solo para buscar; la contraseña se guarda tal cual.
 - **El perfil se escribe sin lock** (el nombre no participa de ninguna regla), con un `updateMany` que responde `401` si la cuenta ya no existe.
 
-Alternativas descartadas: `401` para la contraseña actual incorrecta (cerraría la sesión en el frontend); compartir los contadores del login (un error de la persona en Mi Cuenta le bloquearía el login); tomar el lock de administración (el cambio no afecta al último administrador); recibir la confirmación en el body (la controla el cliente, como en `/activar`).
+Resuelto en la implementación de D4.3C.3:
 
-Riesgos aceptados: los contadores viven en la memoria del proceso, como los del login; la lista de débiles es corta y la mantiene el equipo; el comentario del enum `CAMBIO_PASSWORD` en `schema.prisma` quedó desactualizado y no se tocó para no modificar Prisma.
+- **Una sola transacción del titular** (`enTransaccionDelTitular` en `cuenta.service.ts`) para el cambio de contraseña y los dos cierres: `bloquearCuentaParaCambio`, relectura y sesión del pedido vigente. `esSesionVigente` pasó a `idSesionVigente`, que devuelve el id para excluir o reconocer la actual.
+- **Solo se cierran sesiones vigentes,** con un `UPDATE` condicional: una vencida responde `revocada: false` y no cuenta en `revocadas`; dos pedidos simultáneos no cierran ni auditan dos veces. Motivos `CIERRE_POR_TITULAR` y `CIERRE_OTRAS_POR_TITULAR`, con la propia cuenta como actor.
+- **Una sesión de otra cuenta responde `404`,** igual que una inexistente, para no revelar que existe.
+- **El listado responde `401`** si la sesión del pedido ya no figura entre las vigentes, en lugar de una lista sin la actual.
+- **`venceAt` = lo primero entre `expiresAt` y `lastActivityAt` + 30 minutos.**
+- **El dispositivo se analiza en los primeros 512 caracteres** del encabezado y solo devuelve etiquetas de la lista: nunca copia texto del `User-Agent`.
+- **Migración:** el reemplazo de la restricción y la columna nueva van en ese orden, que es el de los locks del backend. Se midió que Prisma aplica el script en una sola transacción y qué locks toma: `AccessExclusiveLock` sobre `User`, `EnlaceAcceso` y `Sesion` mientras dura, un instante. No se agregó `lock_timeout`, porque una migración fallida exige resolverla a mano y ese procedimiento no está documentado.
+- **`SEED_RESET` borra los enlaces antes que los usuarios.** Se comprobó que el orden anterior falla con `Restrict` y el nuevo no.
+- **El texto del `429` de los enlaces** ya no promete que el enlace siga sirviendo, igual que la pantalla. La OpenAPI decía 60 rechazos por minuto y el código aplica 600: se corrigió la documentación, no el límite.
+- **Las pruebas de migración comparten `tests/integration/support/migraciones.ts`,** extraído de `identidad.migracion.int.test.ts`.
 
-Pendiente: pantalla de Mi Cuenta, gestión de las propias sesiones, bootstrap del primer administrador y `createdById` de `EnlaceAcceso` (resto de D4.3C); validaciones de D4.4.
+Alternativas descartadas: `401` para la contraseña actual incorrecta (cerraría la sesión en el frontend); compartir los contadores del login (un error de la persona en Mi Cuenta le bloquearía el login); tomar el lock de administración (el cambio no afecta al último administrador); recibir la confirmación en el body (la controla el cliente, como en `/activar`). En D4.3C.3: agregar el id de la sesión a `AuthIdentity` o `req.user` (rompería el mock de identidad que usan casi todas las suites de seguridad); cerrar la actual desde este endpoint como un logout (no borraría la cookie ni avisaría a las demás pestañas); guardar el `User-Agent` completo o usar una dependencia para analizarlo; `NOT VALID` y `VALIDATE` por separado para la restricción (la tabla es chica y el `DROP` ya bloquea `User` por completo).
+
+Riesgos aceptados: los contadores viven en la memoria del proceso, como los del login; la lista de débiles es corta y la mantiene el equipo (el comentario desactualizado del enum `CAMBIO_PASSWORD` se corrigió en D4.3C.3). El dispositivo lo declara el cliente y es orientativo; si Firebase Hosting no reenvía el `User-Agent`, queda nulo. La migración bloquea `User` por completo un instante y espera las transacciones en curso sobre las tres tablas.
+
+Pendiente: pantalla de Mi Cuenta y bootstrap del primer administrador (resto de D4.3C); validaciones de D4.4, incluido si Firebase Hosting reenvía el `User-Agent`; decidir si las migraciones del CD usan `lock_timeout` y cómo se resuelve una fallida.
 
 #### Evidencia / archivos relacionados
 
@@ -6076,3 +6095,7 @@ Pendiente: pantalla de Mi Cuenta, gestión de las propias sesiones, bootstrap de
 - Documentación: `docs/architecture/identidad-y-acceso.md` (sección D4.3C y política de contraseñas), `matriz-rbac.md` y `backend.md`.
 - Tests nuevos: `tests/unit/security/cuenta.http.test.ts`, `tests/unit/validations/cuenta.validation.test.ts` y `password.validation.test.ts`, `tests/integration/cuenta.int.test.ts` y `cuenta.concurrencia.int.test.ts`; `frontend/src/lib/validations/password.test.js`.
 - Validación local: backend con typecheck, 138 suites unitarias y 4.889 tests (incluye el contrato OpenAPI y el inventario de rutas) y build; integración sobre PostgreSQL 17 descartable (`db-test`): 36 suites y 618 tests, incluidas `cuenta.int` y `cuenta.concurrencia.int` (26); frontend con Vitest 615/615 (58 archivos), `lint:baseline` sin errores nuevos, `test:preparation` 9/9 y build; `git diff --check` limpio. Sin pruebas en staging.
+- D4.3C.3, backend: `prisma/migrations/20261221120000_sesion_dispositivo_enlace_restrict/`, `prisma/schema.prisma`, `prisma/seeds/seed.users_inmobiliarias.ts`, `src/utils/dispositivo.ts`, `src/services/sesion.service.ts` (`idSesionVigente`, `listarSesionesVigentes`, `revocarSesionesPorTitular`), `cuenta.service.ts`, `cuenta.controller.ts`, `cuenta.routes.ts`, `cuenta.validation.ts`, `auth.service.ts`, `auth.controller.ts`, `src/middlewares/enlaceRateLimit.middleware.ts` y `documents/documentacionApi.yaml`.
+- D4.3C.3, documentación: `docs/architecture/identidad-y-acceso.md` (sesiones propias, dispositivo y migración), `matriz-rbac.md`, `backend.md` y RN-010 en `docs/domain/reglas-negocio.md`.
+- D4.3C.3, tests nuevos: `tests/unit/utils/dispositivo.test.ts`, `tests/integration/cuenta.sesiones.int.test.ts`, `cuenta.sesiones.concurrencia.int.test.ts` y `cuenta.migracion.int.test.ts`, con `support/migraciones.ts`; casos nuevos en `cuenta.http`, `session.cookie`, `enlaces.http`, `auth.service` y `enlaces.int` (GESTOR contra los enlaces de un ADMINISTRADOR).
+- D4.3C.3, validación local: typecheck; 140 suites unitarias y 4.980 tests; `tsc` y copia del cliente generado (el `prisma generate` del build no pudo reemplazar el motor, bloqueado por un servidor de desarrollo abierto); integración completa sobre PostgreSQL 17 descartable con #459 integrado, 41 suites y 692 tests; las 78 migraciones sobre una base vacía sin diferencias con el schema, y la nueva sobre datos previos; transacción única y locks medidos; `SEED_RESET` con un enlace emitido; frontend sin cambios de código, Vitest 672/672 (64 archivos); `git diff --check` limpio. Sin pruebas en staging.
