@@ -2,9 +2,9 @@
 // (la confirmación es solo de esta pantalla: no se envía) y permite pegarla y usar un gestor de contraseñas.
 // Sin medidor de fortaleza: la política es solo de longitud y un medidor sugeriría reglas que no existen.
 import { useState } from "react";
-import { Button, Form, InputGroup } from "react-bootstrap";
-import { Eye, EyeOff } from "lucide-react";
+import { Button, Form } from "react-bootstrap";
 import { problemaDePassword, REQUISITOS_PASSWORD } from "../../lib/validations/password";
+import CampoContrasena from "./CampoContrasena";
 
 /**
  * onEnviar(password) devuelve una promesa. `deshabilitado`: mientras envía o mientras dura un límite de intentos.
@@ -23,48 +23,37 @@ export default function FormularioContrasena({ textoBoton, textoEnviando, envian
     if (!p) onEnviar(password);
   }
 
-  const tipo = visible ? "text" : "password";
-  const describe = problema ? "nueva-password-requisitos nueva-password-problema" : "nueva-password-requisitos";
+  const idProblema = problema ? "nueva-password-problema" : undefined;
 
   return (
     <Form onSubmit={enviar} className="d-grid gap-2" noValidate>
-      <Form.Group className="mb-1" controlId="nueva-password">
-        <Form.Label className="lf-label">Contraseña nueva</Form.Label>
-        <InputGroup>
-          <Form.Control
-            className="lf-input"
-            type={tipo}
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            aria-describedby={describe}
-            aria-invalid={problema ? true : undefined}
-            autoFocus
-          />
-          <Button
-            variant="outline-secondary"
-            className="lf-password-toggle"
-            onClick={() => setVisible((v) => !v)}
-            aria-label={visible ? "Ocultar contraseñas" : "Mostrar contraseñas"}
-            aria-pressed={visible}
-          >
-            {visible ? <EyeOff /> : <Eye />}
-          </Button>
-        </InputGroup>
-        <p id="nueva-password-requisitos" className="lf-ayuda">{REQUISITOS_PASSWORD}</p>
-      </Form.Group>
+      {/* Un solo botón muestra u oculta las dos: la confirmación se compara con lo que se ve arriba. */}
+      <CampoContrasena
+        className="mb-1"
+        id="nueva-password"
+        label="Contraseña nueva"
+        autoComplete="new-password"
+        value={password}
+        onChange={setPassword}
+        visible={visible}
+        onAlternar={() => setVisible((v) => !v)}
+        etiquetaAlternar={visible ? "Ocultar contraseñas" : "Mostrar contraseñas"}
+        ayuda={REQUISITOS_PASSWORD}
+        describedBy={idProblema}
+        invalido={!!problema}
+        autoFocus
+      />
 
-      <Form.Group className="mb-2" controlId="nueva-password-confirmacion">
-        <Form.Label className="lf-label">Repetí la contraseña</Form.Label>
-        <Form.Control
-          className="lf-input"
-          type={tipo}
-          autoComplete="new-password"
-          value={confirmacion}
-          onChange={(e) => setConfirmacion(e.target.value)}
-          aria-invalid={problema ? true : undefined}
-        />
-      </Form.Group>
+      <CampoContrasena
+        className="mb-2"
+        id="nueva-password-confirmacion"
+        label="Repetí la contraseña"
+        autoComplete="new-password"
+        value={confirmacion}
+        onChange={setConfirmacion}
+        visible={visible}
+        invalido={!!problema}
+      />
 
       {problema && <div id="nueva-password-problema" role="alert" className="alert alert-danger py-2 mb-1">{problema}</div>}
 

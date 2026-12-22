@@ -19,6 +19,7 @@ import Reportes from "./pages/Reportes";
 import Forbidden from "./pages/Forbidden";
 import Usuarios from "./pages/Usuarios";
 import UsarEnlace from "./pages/UsarEnlace";
+import MiCuenta from "./pages/MiCuenta";
 
 // Iconos (ok tenerlos acá)
 import "bootstrap-icons/font/bootstrap-icons.css";
@@ -90,6 +91,15 @@ export default function App() {
             element={
               <RequireRole permission={PERMISSIONS.USERS_ACCESS}>
                 <Usuarios />
+              </RequireRole>
+            }
+          />
+          {/* La cuenta de la sesión: los cuatro roles. */}
+          <Route
+            path="mi-cuenta"
+            element={
+              <RequireRole permission={PERMISSIONS.ACCOUNT_ACCESS}>
+                <MiCuenta />
               </RequireRole>
             }
           />
