@@ -1,6 +1,8 @@
-import { RequestHandler, Response } from 'express';
+import { Request, RequestHandler, Response } from 'express';
 import * as cuentaService from '../services/cuenta.service';
 import { SESION_INVALIDA, sendAuthError } from '../middlewares/auth.middleware';
+import { validatedParams } from '../middlewares/validation.middleware';
+import { sesionPropiaParamsSchema } from '../validations/cuenta.validation';
 import { cambioPasswordLimits } from '../utils/loginLimits';
 import { clearSessionCookie, readSessionCookie } from '../utils/sessionCookie';
 import { requestLogFields, writeLog } from '../utils/structuredLog';
@@ -66,6 +68,62 @@ export const cambiarPassword: RequestHandler = async (req, res, next) => {
   } catch (err) {
     reserva.liberar();
     if ((err as { statusCode?: number }).statusCode === 429) return sendDemasiadosIntentos(res, 'capacidad', 5);
+    next(err);
+  }
+};
+
+// ─── Sesiones propias ────────────────────────────────────────────────────────
+// authenticate ya comprobó que la cookie existe, es única y es de una sesión vigente: identifica la actual.
+
+const cuentaDe = (req: Request) => ({ id: req.user!.id, inmobiliariaId: req.user!.inmobiliariaId ?? null });
+
+export const listarSesiones: RequestHandler = async (req, res, next) => {
+  try {
+    const sesiones = await cuentaService.listarSesiones(req.user!.id, readSessionCookie(req)!);
+    if (!sesiones) return void sendAuthError(res, 401, SESION_INVALIDA);
+    res.status(200).json({ success: true, data: { sesiones } });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const SESION_NO_ENCONTRADA = { success: false, code: 'NOT_FOUND', message: 'La sesión no existe.' };
+// La actual no se cierra por acá: el logout además borra la cookie y avisa a las demás pestañas.
+const SESION_ACTUAL = {
+  success: false,
+  code: 'SESION_ACTUAL',
+  message: 'Esta es la sesión que estás usando. Para cerrarla, usá "Cerrar sesión".',
+};
+
+export const revocarSesion: RequestHandler = async (req, res, next) => {
+  try {
+    const { id } = validatedParams(req, sesionPropiaParamsSchema);
+    const resultado = await cuentaService.revocarSesionPropia(cuentaDe(req), readSessionCookie(req)!, id);
+    switch (resultado) {
+      case 'REVOCADA':
+        writeLog({ severity: 'INFO', message: 'Sesión cerrada por su titular', userId: req.user!.id, sesionId: id, ...requestLogFields(res) });
+        return void res.status(200).json({ success: true, data: { revocada: true } });
+      case 'YA_CERRADA':
+        return void res.status(200).json({ success: true, data: { revocada: false } });
+      case 'NO_ENCONTRADA':
+        return void res.status(404).json(SESION_NO_ENCONTRADA);
+      case 'SESION_ACTUAL':
+        return void res.status(409).json(SESION_ACTUAL);
+      case 'SESION_INVALIDA':
+        return void sendAuthError(res, 401, SESION_INVALIDA);
+    }
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const revocarOtrasSesiones: RequestHandler = async (req, res, next) => {
+  try {
+    const revocadas = await cuentaService.revocarOtrasSesiones(cuentaDe(req), readSessionCookie(req)!);
+    if (revocadas === 'SESION_INVALIDA') return void sendAuthError(res, 401, SESION_INVALIDA);
+    if (revocadas > 0) writeLog({ severity: 'INFO', message: 'Otras sesiones cerradas por su titular', userId: req.user!.id, sesiones: revocadas, ...requestLogFields(res) });
+    res.status(200).json({ success: true, data: { revocadas } });
+  } catch (err) {
     next(err);
   }
 };

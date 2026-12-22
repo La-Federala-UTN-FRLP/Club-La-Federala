@@ -130,8 +130,8 @@ describe('OpenAPI — inventario vs rutas reales', () => {
         expect(documented).toEqual(real);
     });
 
-    test('el freeze cubre 96 operaciones /api más GET /health', () => {
-        expect(REAL.filter((r) => r.key.includes(' /api/'))).toHaveLength(96);
+    test('el freeze cubre 99 operaciones /api más GET /health', () => {
+        expect(REAL.filter((r) => r.key.includes(' /api/'))).toHaveLength(99);
         expect(REAL.map((r) => r.key)).toContain('GET /health');
     });
 

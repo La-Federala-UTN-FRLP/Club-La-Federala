@@ -121,6 +121,14 @@ describe('login válido', () => {
         await login({ email: 'usuario@mail.com', password: 'correcta' }, { credencialAnterior: 'credencial-vieja' });
         expect(revocarSesion).toHaveBeenCalledWith('credencial-vieja', expect.anything());
     });
+
+    test('guarda la etiqueta del dispositivo en la sesión nueva (D4.3C)', async () => {
+        await login({ email: 'usuario@mail.com', password: 'correcta' }, { dispositivo: 'Firefox · Linux' });
+        expect(crear).toHaveBeenCalledWith(expect.anything(), 3, { dispositivo: 'Firefox · Linux' });
+        crear.mockClear();
+        await login({ email: 'usuario@mail.com', password: 'correcta' });
+        expect(crear).toHaveBeenCalledWith(expect.anything(), 3, { dispositivo: undefined });
+    });
 });
 
 test('un error de la base no se informa como credenciales inválidas', async () => {

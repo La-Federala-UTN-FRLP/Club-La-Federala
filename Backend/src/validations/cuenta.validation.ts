@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { idParamsSchema } from './params.validation';
 import { passwordIngresadaSchema, passwordSchema } from './password.validation';
 import { createUsuarioSchema } from './usuario.validation';
 
@@ -22,3 +23,5 @@ export const cambioPasswordSchema = z.strictObject({
         path: ['passwordNueva'],
         message: 'La contraseña nueva tiene que ser distinta de la actual',
     });
+
+export const sesionPropiaParamsSchema = idParamsSchema;

@@ -51,7 +51,8 @@ async function cambioDetenidoAntes(e: Escenario) {
 }
 /** Cambio con la cuenta bloqueada y la sesión ya comprobada, todavía sin escribir. */
 async function cambioDetenidoDentro(e: Escenario) {
-    const pausa = pausarDespuesDe({ modelo: 'sesion', metodos: ['count'] });
+    // idSesionVigente: la última comprobación antes de escribir.
+    const pausa = pausarDespuesDe({ modelo: 'sesion', metodos: ['findFirst'] });
     const enCurso = resultado(cambiar(e));
     await pausa.pausada;
     return { enCurso, continuar: pausa.continuar };

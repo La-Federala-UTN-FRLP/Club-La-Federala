@@ -1,19 +1,29 @@
 // Contrato HTTP y seguridad de la cuenta propia (app real, services mockeados). El efecto en PostgreSQL y la
-// concurrencia están en tests/integration/cuenta.int.test.ts y cuenta.concurrencia.int.test.ts.
-jest.mock('../../../src/services/cuenta.service', () => ({ actualizarPerfil: jest.fn(), cambiarPassword: jest.fn() }));
+// concurrencia están en tests/integration/cuenta.int.test.ts, cuenta.concurrencia.int.test.ts y
+// cuenta.sesiones.int.test.ts.
+jest.mock('../../../src/services/cuenta.service', () => ({
+    actualizarPerfil: jest.fn(),
+    cambiarPassword: jest.fn(),
+    listarSesiones: jest.fn(),
+    revocarSesionPropia: jest.fn(),
+    revocarOtrasSesiones: jest.fn(),
+}));
 jest.mock('../../../src/services/auth.service', () => ({ login: jest.fn(), obtenerUsuarioAutenticado: jest.fn() }));
 
 import request from 'supertest';
 import app from '../../../src/app';
-import { actualizarPerfil, cambiarPassword } from '../../../src/services/cuenta.service';
+import { actualizarPerfil, cambiarPassword, listarSesiones, revocarOtrasSesiones, revocarSesionPropia } from '../../../src/services/cuenta.service';
 import { login } from '../../../src/services/auth.service';
 import { cambioPasswordLimits, LOGIN_FALLOS_POR_CUENTA, loginLimits } from '../../../src/utils/loginLimits';
-import { authHeader, CSRF, useTestWebEnv } from '../../support/http';
+import { authHeader, CSRF, INVALID_PATH_IDS, useTestWebEnv } from '../../support/http';
 
 useTestWebEnv();
 
 const perfil = jest.mocked(actualizarPerfil);
 const cambiar = jest.mocked(cambiarPassword);
+const listar = jest.mocked(listarSesiones);
+const revocarUna = jest.mocked(revocarSesionPropia);
+const revocarOtras = jest.mocked(revocarOtrasSesiones);
 const ROLES = ['ADMINISTRADOR', 'GESTOR', 'INMOBILIARIA', 'TECNICO'] as const;
 const ACTUAL = 'clave-actual-secreta';
 const NUEVA = 'una frase nueva y secreta';
@@ -24,6 +34,9 @@ let salida: jest.SpyInstance[];
 beforeEach(() => {
     perfil.mockReset();
     cambiar.mockReset();
+    listar.mockReset();
+    revocarUna.mockReset();
+    revocarOtras.mockReset();
     cambioPasswordLimits.reset();
     loginLimits.reset();
     salida = (['log', 'warn', 'error'] as const).map((x) => jest.spyOn(console, x).mockImplementation(() => undefined));
@@ -155,5 +168,97 @@ describe('POST /api/cuenta/password', () => {
             cambiar.mockResolvedValue('PASSWORD_ACTUAL_INCORRECTA');
             for (let i = 0; i < LOGIN_FALLOS_POR_CUENTA; i++) expect((await postPassword(conRol('TECNICO', 24))).status).toBe(400);
         });
+    });
+});
+
+describe('sesiones propias', () => {
+    const t = (iso: string) => new Date(`2026-12-21T${iso}Z`);
+    const SESIONES = [
+        { id: 31, createdAt: t('10:00:00'), lastActivityAt: t('10:20:00'), expiresAt: t('22:00:00'), venceAt: t('10:50:00'), dispositivo: 'Chrome · Windows', actual: true },
+        { id: 30, createdAt: t('08:00:00'), lastActivityAt: t('09:00:00'), expiresAt: t('20:00:00'), venceAt: t('09:30:00'), dispositivo: null, actual: false },
+    ];
+    const listarDe = (headers: Record<string, string>) => request(app).get('/api/cuenta/sesiones').set(headers);
+    const revocar = (headers: Record<string, string>, id: string | number) => request(app).patch(`/api/cuenta/sesiones/${id}/revocar`).set(headers).send();
+    const revocarLasOtras = (headers: Record<string, string>) => request(app).patch('/api/cuenta/sesiones/revocar-otras').set(headers).send();
+
+    test.each(ROLES)('%s lista sus sesiones vigentes, con la actual marcada', async (role) => {
+        listar.mockResolvedValue(SESIONES);
+        const headers = conRol(role);
+        const res = await listarDe(headers);
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ success: true, data: { sesiones: JSON.parse(JSON.stringify(SESIONES)) } });
+        // La cuenta y la sesión actual salen de la cookie.
+        expect(listar.mock.calls).toEqual([[7, credencialDe(headers)]]);
+    });
+
+    test('el listado responde 401 si la sesión del pedido se cerró en el medio, o si no hay sesión', async () => {
+        listar.mockResolvedValue(null);
+        expect((await listarDe(conRol('TECNICO'))).status).toBe(401);
+        listar.mockClear();
+        expect((await request(app).get('/api/cuenta/sesiones')).status).toBe(401);
+        expect(listar).not.toHaveBeenCalled();
+    });
+
+    test.each(ROLES)('%s cierra otra sesión propia; con la cuenta de la sesión, nunca un id de cuenta', async (role) => {
+        revocarUna.mockResolvedValue('REVOCADA');
+        const headers = conRol(role);
+        const res = await revocar(headers, 30);
+        expect([res.status, res.body]).toEqual([200, { success: true, data: { revocada: true } }]);
+        expect(revocarUna.mock.calls).toEqual([[{ id: 7, inmobiliariaId: role === 'INMOBILIARIA' ? 5 : null }, credencialDe(headers), 30]]);
+        // La sesión del pedido sigue: la cookie no se toca.
+        expect(res.headers['set-cookie']).toBeUndefined();
+    });
+
+    test.each([
+        ['YA_CERRADA', 200, { success: true, data: { revocada: false } }],
+        ['NO_ENCONTRADA', 404, { success: false, code: 'NOT_FOUND', message: 'La sesión no existe.' }],
+        ['SESION_ACTUAL', 409, { success: false, code: 'SESION_ACTUAL', message: 'Esta es la sesión que estás usando. Para cerrarla, usá "Cerrar sesión".' }],
+        ['SESION_INVALIDA', 401, expect.objectContaining({ success: false, code: 'UNAUTHORIZED' })],
+    ] as const)('cerrar una sesión: %s → %i', async (resultado, status, body) => {
+        revocarUna.mockResolvedValue(resultado);
+        const res = await revocar(conRol('GESTOR'), 30);
+        expect([res.status, res.body]).toEqual([status, body]);
+        expect(res.headers['set-cookie']).toBeUndefined();
+    });
+
+    test.each(INVALID_PATH_IDS)('id inválido %p → 400 sin llegar al servicio', async (id) => {
+        expect((await revocar(conRol('TECNICO'), encodeURIComponent(id))).status).toBe(400);
+        expect(revocarUna).not.toHaveBeenCalled();
+    });
+
+    test.each(ROLES)('%s cierra todas sus otras sesiones', async (role) => {
+        revocarOtras.mockResolvedValue(3);
+        const headers = conRol(role);
+        const res = await revocarLasOtras(headers);
+        expect([res.status, res.body]).toEqual([200, { success: true, data: { revocadas: 3 } }]);
+        expect(revocarOtras.mock.calls).toEqual([[{ id: 7, inmobiliariaId: role === 'INMOBILIARIA' ? 5 : null }, credencialDe(headers)]]);
+        expect(res.headers['set-cookie']).toBeUndefined();
+    });
+
+    test('cerrar las otras: sin ninguna responde 0; con la sesión cerrada en el medio, 401', async () => {
+        revocarOtras.mockResolvedValueOnce(0).mockResolvedValueOnce('SESION_INVALIDA');
+        expect((await revocarLasOtras(conRol('TECNICO'))).body).toEqual({ success: true, data: { revocadas: 0 } });
+        expect((await revocarLasOtras(conRol('TECNICO'))).status).toBe(401);
+    });
+
+    test('las dos escrituras exigen sesión y las cabeceras CSRF', async () => {
+        for (const url of ['/api/cuenta/sesiones/30/revocar', '/api/cuenta/sesiones/revocar-otras']) {
+            expect((await request(app).patch(url).set(CSRF).send()).status).toBe(401);
+            expect((await request(app).patch(url).set({ Cookie: conRol('TECNICO').Cookie }).send()).status).toBe(403);
+        }
+        expect(revocarUna).not.toHaveBeenCalled();
+        expect(revocarOtras).not.toHaveBeenCalled();
+    });
+
+    test('ni las respuestas ni los logs llevan la credencial', async () => {
+        const headers = conRol('TECNICO');
+        listar.mockResolvedValue(SESIONES);
+        revocarUna.mockResolvedValue('REVOCADA');
+        revocarOtras.mockResolvedValue(2);
+        const respuestas = [await listarDe(headers), await revocar(headers, 30), await revocarLasOtras(headers)];
+        for (const res of respuestas) expect(JSON.stringify(res.body)).not.toContain(credencialDe(headers));
+        expect(logs()).toContain('Sesión cerrada por su titular');
+        expect(logs()).toContain('Otras sesiones cerradas por su titular');
+        expect(logs()).not.toContain(credencialDe(headers));
     });
 });

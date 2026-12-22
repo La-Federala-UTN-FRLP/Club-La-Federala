@@ -27,8 +27,15 @@ const vigente = (ahora: Date) => ({
     lastActivityAt: { gt: antes(ahora, SESION_INACTIVIDAD_MS) },
 }) satisfies Prisma.SesionWhereInput;
 
-/** Crea la sesión y devuelve la credencial, que no se puede volver a obtener. */
-export async function crearSesion(tx: Prisma.TransactionClient, userId: number, ahora = new Date()): Promise<string> {
+/**
+ * Crea la sesión y devuelve la credencial, que no se puede volver a obtener. `dispositivo` es la etiqueta
+ * orientativa de utils/dispositivo.ts, nunca el User-Agent.
+ */
+export async function crearSesion(
+    tx: Prisma.TransactionClient,
+    userId: number,
+    { dispositivo = null, ahora = new Date() }: { dispositivo?: string | null; ahora?: Date } = {},
+): Promise<string> {
     const credencial = generarCredencial();
     await tx.sesion.create({
         data: {
@@ -37,6 +44,7 @@ export async function crearSesion(tx: Prisma.TransactionClient, userId: number, 
             createdAt: ahora,
             lastActivityAt: ahora,
             expiresAt: new Date(ahora.getTime() + SESION_DURACION_MS),
+            dispositivo,
         },
     });
     return credencial;
@@ -70,17 +78,40 @@ export async function validarSesion(
 }
 
 /**
- * Si la sesión de esa credencial sigue vigente y es de esa cuenta. Para volver a comprobarla dentro de la
- * transacción de un cambio, con la cuenta ya bloqueada: entre `authenticate` y el bloqueo pudo cerrarse.
+ * Id de la sesión de esa credencial si sigue vigente y es de esa cuenta; si no, null. Para volver a
+ * comprobarla dentro de la transacción de un cambio, con la cuenta ya bloqueada: entre `authenticate` y el
+ * bloqueo pudo cerrarse.
  */
-export async function esSesionVigente(
+export async function idSesionVigente(
     tx: Prisma.TransactionClient,
     credencial: string,
     userId: number,
     ahora = new Date(),
-): Promise<boolean> {
-    if (!esCredencial(credencial)) return false;
-    return (await tx.sesion.count({ where: { tokenHash: hashCredencial(credencial), userId, ...vigente(ahora) } })) > 0;
+): Promise<number | null> {
+    if (!esCredencial(credencial)) return null;
+    const sesion = await tx.sesion.findFirst({ where: { tokenHash: hashCredencial(credencial), userId, ...vigente(ahora) }, select: { id: true } });
+    return sesion?.id ?? null;
+}
+
+/** Las sesiones vigentes de una cuenta, la más reciente primero, con el id de la que presenta la credencial. */
+export async function listarSesionesVigentes(userId: number, credencial: string, ahora = new Date()) {
+    const tokenHash = hashCredencial(credencial);
+    const sesiones = await prisma.sesion.findMany({
+        where: { userId, ...vigente(ahora) },
+        select: { id: true, tokenHash: true, createdAt: true, lastActivityAt: true, expiresAt: true, dispositivo: true },
+        orderBy: [{ lastActivityAt: 'desc' }, { id: 'desc' }],
+    });
+    // Campo por campo: el hash no sale de acá.
+    return sesiones.map((s) => ({
+        id: s.id,
+        createdAt: s.createdAt,
+        lastActivityAt: s.lastActivityAt,
+        expiresAt: s.expiresAt,
+        // Lo que ocurra primero: el plazo total o la inactividad, contada desde la última actividad registrada.
+        venceAt: new Date(Math.min(s.expiresAt.getTime(), s.lastActivityAt.getTime() + SESION_INACTIVIDAD_MS)),
+        dispositivo: s.dispositivo,
+        actual: s.tokenHash === tokenHash,
+    }));
 }
 
 // ─── Revocación ──────────────────────────────────────────────────────────────
@@ -111,7 +142,35 @@ export async function revocarSesionesDeUsuario(
     if (count > 0) await registrarEvento(tx, actor, userId, 'REVOCACION_SESIONES', { motivos, sesiones: count });
 }
 
-/** Ídem, para todas las cuentas de una inmobiliaria que se da de baja. */
+/**
+ * Cierra sesiones de una cuenta a pedido de su titular (D4.3C): una (`sesionId`) o todas menos la actual
+ * (`exceptoSesionId`). Devuelve cuántas cerró y lo audita si fue alguna. Va en la transacción que bloqueó la
+ * cuenta (cuenta.service), como `revocarSesionesDeUsuario`.
+ *
+ * Solo toca las vigentes, que son las que el titular ve en su lista: una vencida ya no sirve, y cerrarla no
+ * cuenta como una revocación. Es condicional, así que dos pedidos simultáneos no cierran ni auditan dos veces.
+ */
+export async function revocarSesionesPorTitular(
+    tx: Prisma.TransactionClient,
+    userId: number,
+    alcance: { sesionId: number } | { exceptoSesionId: number },
+    ahora = new Date(),
+): Promise<number> {
+    const una = 'sesionId' in alcance;
+    const { count } = await tx.sesion.updateMany({
+        where: { userId, id: una ? alcance.sesionId : { not: alcance.exceptoSesionId }, ...vigente(ahora) },
+        data: { revokedAt: ahora },
+    });
+    if (count > 0) {
+        await registrarEvento(tx, { id: userId }, userId, 'REVOCACION_SESIONES', {
+            motivos: [una ? 'CIERRE_POR_TITULAR' : 'CIERRE_OTRAS_POR_TITULAR'],
+            sesiones: count,
+        });
+    }
+    return count;
+}
+
+/** Ídem `revocarSesionesDeUsuario`, para todas las cuentas de una inmobiliaria que se da de baja. */
 export async function revocarSesionesDeInmobiliaria(
     tx: Prisma.TransactionClient,
     actor: UsuarioActor,
