@@ -22,6 +22,7 @@
     "seed:personas": "npx ts-node --transpile-only prisma/seeds/seed-personas.ts",
     "seed:lrv": "npx ts-node --transpile-only prisma/seeds/seed.lotes_reservas_ventas.ts",
     "credencial:generar": "npx ts-node --transpile-only scripts/generar-credencial.ts",
+    "admin:inicializar": "npx ts-node --transpile-only src/scripts/inicializar-administrador/cli.ts",
     "argon2:medir": "npx ts-node --transpile-only scripts/medir-argon2.ts",
     "qa:api": "npx ts-node --transpile-only scripts/qa/api-permisos.qa.ts",
     "seed:qa": "npx ts-node --transpile-only prisma/seeds/seed.qa.ts",
