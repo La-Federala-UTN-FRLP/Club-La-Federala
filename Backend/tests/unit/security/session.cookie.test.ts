@@ -53,6 +53,17 @@ describe('login', () => {
         await entrar().set('Cookie', `otra=1; __session=${'v'.repeat(43)}`);
         expect((login as jest.Mock).mock.lastCall[1].credencialAnterior).toBe('v'.repeat(43));
     });
+
+    test('pasa al servicio la etiqueta del dispositivo, nunca el User-Agent (D4.3C)', async () => {
+        const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+        await entrar().set('User-Agent', ua);
+        const opciones = (login as jest.Mock).mock.lastCall[1];
+        expect(opciones.dispositivo).toBe('Chrome · Windows');
+        expect(JSON.stringify(opciones)).not.toMatch(/Mozilla|131\.0|Win64/);
+
+        await entrar().set('User-Agent', 'curl/8.4.0');
+        expect((login as jest.Mock).mock.lastCall[1].dispositivo).toBeNull();
+    });
 });
 
 describe('logout', () => {

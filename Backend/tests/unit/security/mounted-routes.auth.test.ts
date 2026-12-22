@@ -20,8 +20,8 @@ const nombre = ({ method, path }: { method: string; path: string }) => `${method
 const protectedRoutes = routes.filter((ruta) => !PUBLICAS.includes(nombre(ruta)));
 
 describe('mounted API authentication boundaries', () => {
-    test('inventory covers all 94 API operations; only login, logout and the use of an access link are public', () => {
-        expect(routes).toHaveLength(94);
+    test('inventory covers all 99 API operations; only login, logout and the use of an access link are public', () => {
+        expect(routes).toHaveLength(99);
         expect(routes.filter(({ handlers }) => !handlers.includes(authenticate)).map(nombre).sort())
             .toEqual([IDENTIDAD, ...PUBLICAS].sort());
     });

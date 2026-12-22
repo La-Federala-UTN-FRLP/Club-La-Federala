@@ -32,6 +32,7 @@ const ROUTE_PERMISSION_MAP = [
   { test: (path) => path.startsWith('/personas'), permission: PERMISSIONS.PEOPLE_ACCESS },
   { test: (path) => path.startsWith('/usuarios'), permission: PERMISSIONS.USERS_ACCESS },
   { test: (path) => path.startsWith('/reportes'), permission: PERMISSIONS.REPORTS_ACCESS },
+  { test: (path) => path.startsWith('/mi-cuenta'), permission: PERMISSIONS.ACCOUNT_ACCESS },
   { test: (path) => path.startsWith('/map'), permission: PERMISSIONS.REPORTS_ACCESS }, // mapa hoy reservado
 ];
 

@@ -27,16 +27,18 @@ describe('loginSchema', () => {
 describe('usarEnlaceSchema', () => {
     const con = (password: unknown, token: unknown = 'x') => usarEnlaceSchema.safeParse({ token, password });
 
-    test('la contraseña nueva va de 6 a 128 caracteres y no se modifica', () => {
-        expect(['12345', 'x'.repeat(129), '', undefined].map((p) => con(p).success)).toEqual([false, false, false, false]);
-        expect([con('123456').success, con('x'.repeat(128)).success]).toEqual([true, true]);
-        const exacta = '  Cláve  Ñ\u0301 ';
+    test('la contraseña nueva cumple la política (12 a 128, fuera de la lista) y no se modifica', () => {
+        expect(['x'.repeat(11), 'x'.repeat(129), 'lafederala2026', '', undefined].map((p) => con(p).success))
+            .toEqual([false, false, false, false, false]);
+        expect([con('x'.repeat(12)).success, con('x'.repeat(128)).success]).toEqual([true, true]);
+        const exacta = '  Cláve  Ñ\u0301 larga ';
         expect(con(exacta).data?.password === exacta).toBe(true);
     });
 
     test('el token tiene que ser un texto; su forma la comprueba el service', () => {
-        expect(con('123456', 'corto').success).toBe(true);
-        expect([con('123456', { contains: '' }).success, con('123456', null).success]).toEqual([false, false]);
-        expect(usarEnlaceSchema.safeParse({ password: '123456' }).success).toBe(false);
+        const clave = 'clave-nueva-1';
+        expect(con(clave, 'corto').success).toBe(true);
+        expect([con(clave, { contains: '' }).success, con(clave, null).success]).toEqual([false, false]);
+        expect(usarEnlaceSchema.safeParse({ password: clave }).success).toBe(false);
     });
 });

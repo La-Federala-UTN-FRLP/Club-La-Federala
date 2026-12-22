@@ -113,7 +113,8 @@ async function assertEmailDisponible(tx: Prisma.TransactionClient, email: string
     }
 }
 
-const ADMINISTRADOR_OPERATIVO = { role: 'ADMINISTRADOR', estado: 'ACTIVO', activadoAt: { not: null } } satisfies Prisma.UserWhereInput;
+// También la usa la inicialización del primer administrador (scripts/inicializar-administrador).
+export const ADMINISTRADOR_OPERATIVO = { role: 'ADMINISTRADOR', estado: 'ACTIVO', activadoAt: { not: null } } satisfies Prisma.UserWhereInput;
 
 const esAdministradorOperativo = (u: Pick<UsuarioADecidir, 'role' | 'estado' | 'activadoAt'>): boolean =>
     u.role === 'ADMINISTRADOR' && u.estado === 'ACTIVO' && u.activadoAt !== null;

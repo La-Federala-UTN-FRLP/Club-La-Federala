@@ -1,0 +1,415 @@
+/* Mi cuenta (D4.3C). Todo vive bajo .mi-cuenta o lleva el prefijo mc-: ninguna regla sale de esta pantalla.
+   Lenguaje visual de Reportes, la pantalla más reciente: fondo gris verdoso, tarjetas blancas con borde suave,
+   pestañas en píldora y el verde y el azul de tokens.css. Los grises y radios son los mismos valores que
+   pages/Reportes.css (allí son locales a esa pantalla). Los botones son los de cards.css (.btn-primary,
+   .btn-ghost). Las reglas que pisan a Bootstrap llevan una clase de más: main.jsx carga su CSS después. */
+
+/* Fondo de la página, como Reportes: solo mientras se muestra Mi cuenta. */
+.app-content:has(.mi-cuenta) {
+  flex: 1 1 auto;
+  background: #f3f5f2;
+}
+
+.mi-cuenta {
+  --mc-borde: #e3e8e4;
+  --mc-borde-control: #d5ddd7;
+  --mc-linea: #eef1ed;
+  --mc-fondo-suave: #f7f9f6;
+  --mc-verde-suave: #e6efe9;
+  --mc-texto: #1f2a24;
+  --mc-texto-medio: #33433b;
+  --mc-texto-suave: #5b6b63;
+  --mc-foco: #116149;
+  --mc-error: #b42318;
+  --mc-radio: 20px;
+  --mc-radio-medio: 16px;
+  --mc-radio-control: 12px;
+  --mc-alto-control: 44px;
+
+  padding: 20px 32px 40px;
+  color: var(--mc-texto);
+}
+
+.mi-cuenta__contenido {
+  max-width: 1040px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ---------- Encabezado ---------- */
+.mi-cuenta__ruta { margin: 0; font-size: 13px; color: var(--mc-texto-suave); }
+.mi-cuenta__ruta a { color: inherit; text-decoration: none; }
+.mi-cuenta__ruta a:hover, .mi-cuenta__ruta a:focus-visible { color: var(--color-header-bg); text-decoration: underline; }
+.mi-cuenta__titulo {
+  margin: 4px 0 0;
+  color: var(--color-header-bg);
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+/* ---------- Identidad ---------- */
+.mc-identidad {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 24px;
+  background: #fff;
+  border: 1px solid var(--mc-borde);
+  border-radius: var(--mc-radio);
+}
+.mc-identidad__avatar {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--color-header-bg);
+  color: var(--color-text-light);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: .5px;
+}
+.mc-identidad__datos { min-width: 0; }
+.mc-identidad__nombre { margin: 0; font-size: 20px; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+.mc-identidad__email { margin: 2px 0 0; font-size: 14.5px; color: var(--mc-texto-suave); overflow-wrap: anywhere; }
+.mc-identidad__rol { margin: 6px 0 0; font-size: 13.5px; font-weight: 600; color: var(--color-header-bg); overflow-wrap: anywhere; }
+.mc-identidad__inmobiliaria { font-weight: 500; color: var(--mc-texto-medio); }
+
+/* ---------- Pestañas (las de Reportes) ---------- */
+.mi-cuenta .nav-tabs.mi-cuenta__pestanas {
+  align-self: flex-start;
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  margin: 0;
+  padding: 4px;
+  background: #fff;
+  border: 1px solid var(--mc-borde);
+  border-radius: 999px;
+}
+.mi-cuenta .nav-tabs.mi-cuenta__pestanas .nav-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 18px;
+  color: var(--mc-texto-medio);
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.mi-cuenta .nav-tabs.mi-cuenta__pestanas .nav-link:hover,
+.mi-cuenta .nav-tabs.mi-cuenta__pestanas .nav-link:focus-visible {
+  color: var(--color-header-bg);
+  background: var(--mc-verde-suave);
+}
+.mi-cuenta .nav-tabs.mi-cuenta__pestanas .nav-link.active,
+.mi-cuenta .nav-tabs.mi-cuenta__pestanas .nav-link.active:hover {
+  color: var(--color-text-light);
+  background: var(--color-header-bg);
+}
+.mi-cuenta .nav-tabs.mi-cuenta__pestanas .nav-link:focus-visible {
+  outline: 2px solid var(--mc-foco);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+.mi-cuenta__pestana { display: inline-flex; align-items: center; gap: 8px; }
+.mi-cuenta__pestana svg { width: 16px; height: 16px; flex: none; }
+
+/* ---------- Panel de una sección ---------- */
+.mc-panel {
+  background: #fff;
+  border: 1px solid var(--mc-borde);
+  border-radius: var(--mc-radio);
+  box-shadow: 0 1px 2px rgba(16, 24, 20, .04);
+}
+.mc-panel__cabecera {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 20px 28px 0;
+}
+.mc-panel__encabezado { min-width: 0; }
+.mc-panel__titulo { margin: 0; font-size: 18px; font-weight: 700; color: var(--mc-texto); }
+.mc-panel__descripcion { margin: 4px 0 0; font-size: 14.5px; color: var(--mc-texto-suave); line-height: 1.5; }
+.mc-panel__cuerpo { padding: 18px 28px 22px; }
+.mc-panel__pie {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 14px 28px;
+  border-top: 1px solid var(--mc-linea);
+}
+
+/* ---------- Botones (cards.css, con la altura de los controles de esta pantalla) ---------- */
+.mi-cuenta .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 9px 18px;
+  border-radius: var(--mc-radio-control);
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.mi-cuenta .btn.btn-primary,
+.mi-cuenta .btn.btn-primary:hover,
+.mi-cuenta .btn.btn-primary:focus-visible,
+.mi-cuenta .btn.btn-primary:disabled {
+  background: var(--color-action-primary);
+  border-color: #000;
+  color: #fff;
+}
+.mi-cuenta .btn.btn-ghost { background: #fff; border: 1px solid #cfcfcf; color: #111; }
+.mi-cuenta .btn.btn-ghost:hover:not(:disabled) { background: #f6f6f6; }
+.mi-cuenta .btn:focus-visible { outline: 2px solid var(--mc-foco); outline-offset: 2px; }
+.mi-cuenta .btn:disabled { opacity: .55; }
+.mc-boton-icono svg { width: 16px; height: 16px; }
+
+/* ---------- Campos ---------- */
+.mc-campo { margin-bottom: 16px; max-width: 440px; }
+.mc-campo:last-child { margin-bottom: 0; }
+.mi-cuenta .mc-label,
+.mi-cuenta .lf-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--mc-texto-medio);
+}
+.mi-cuenta .form-control.mc-input,
+.mi-cuenta .form-control.lf-input {
+  height: var(--mc-alto-control);
+  border: 1px solid var(--mc-borde-control);
+  border-radius: var(--mc-radio-control);
+  font-size: 15px;
+  color: var(--mc-texto);
+}
+.mi-cuenta .form-control.mc-input:focus,
+.mi-cuenta .form-control.lf-input:focus {
+  border-color: var(--mc-foco);
+  box-shadow: 0 0 0 .2rem rgba(17, 97, 73, .15);
+}
+/* Un campo con error sigue en rojo aunque tenga el foco. */
+.mi-cuenta .form-control.mc-input[aria-invalid="true"],
+.mi-cuenta .form-control.mc-input[aria-invalid="true"]:focus { border-color: var(--mc-error); }
+.mi-cuenta .form-control.mc-input[aria-invalid="true"]:focus { box-shadow: 0 0 0 .2rem rgba(180, 35, 24, .12); }
+/* Contraseña con el botón del ojo: se ven como un solo control. El foco y el error pintan el borde de los dos,
+   y el anillo de foco va en el grupo. */
+.mi-cuenta .input-group { border-radius: var(--mc-radio-control); }
+.mi-cuenta .input-group > .form-control.lf-input { border-right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.mi-cuenta .input-group > .form-control.lf-input:focus { box-shadow: none; }
+.mi-cuenta .input-group > .btn.lf-password-toggle {
+  width: 48px;
+  min-height: 0;
+  padding: 0;
+  color: var(--mc-texto-medio);
+  background: #fff;
+  border: 1px solid var(--mc-borde-control);
+  border-left: 0;
+  border-radius: 0 var(--mc-radio-control) var(--mc-radio-control) 0;
+}
+.mi-cuenta .input-group:focus-within { box-shadow: 0 0 0 .2rem rgba(17, 97, 73, .15); }
+.mi-cuenta .input-group:focus-within > .form-control.lf-input,
+.mi-cuenta .input-group:focus-within > .btn.lf-password-toggle { border-color: var(--mc-foco); }
+.mi-cuenta .input-group:has(> [aria-invalid="true"]) > .form-control.lf-input,
+.mi-cuenta .input-group:has(> [aria-invalid="true"]) > .btn.lf-password-toggle { border-color: var(--mc-error); }
+.mi-cuenta .input-group:has(> [aria-invalid="true"]):focus-within { box-shadow: 0 0 0 .2rem rgba(180, 35, 24, .12); }
+.mi-cuenta .input-group > .btn.lf-password-toggle:hover:not(:disabled) { background: var(--mc-fondo-suave); color: var(--mc-texto); }
+.mi-cuenta .input-group > .btn.lf-password-toggle:focus-visible { outline: 2px solid var(--mc-foco); outline-offset: -2px; z-index: 5; }
+.mi-cuenta .lf-password-toggle svg { width: 18px; height: 18px; }
+.mi-cuenta .lf-ayuda,
+.mc-ayuda { margin: 6px 0 0; font-size: 13px; line-height: 1.45; color: var(--mc-texto-suave); }
+.mi-cuenta .lf-error,
+.mc-error-campo { margin: 6px 0 0; font-size: 13px; line-height: 1.45; font-weight: 500; color: var(--mc-error); }
+
+/* ---------- Datos de la cuenta (en el recuadro al lado del nombre) ---------- */
+.mc-datos {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 24px;
+  margin: 0;
+}
+.mc-dato { min-width: 0; }
+.mc-dato dt { margin-bottom: 4px; font-size: 12.5px; font-weight: 600; color: var(--mc-texto-suave); }
+.mc-dato dd { margin: 0; font-size: 15px; color: var(--mc-texto); }
+.mc-dato__largo { overflow-wrap: anywhere; }
+.mc-nota { margin: 14px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--mc-texto-suave); }
+
+/* ---------- Avisos y errores ---------- */
+.mc-aviso {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--mc-fondo-suave);
+  border: 1px solid var(--mc-linea);
+  border-radius: var(--mc-radio-control);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--mc-texto-medio);
+}
+.mc-aviso__icono { flex: none; width: 18px; height: 18px; margin-top: 2px; color: var(--color-header-bg); }
+/* Misma paleta que el error de EliminarBase y de Usuarios. */
+.mc-error {
+  max-width: 640px;
+  margin: 14px 0 0;
+  padding: 12px 14px;
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+  border-radius: var(--mc-radio-control);
+  color: #991b1b;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.mc-cargando { display: flex; align-items: center; gap: 10px; padding: 8px 0; color: var(--mc-texto-suave); }
+.mc-carga-error { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.mc-carga-error .mc-error { margin: 0; }
+
+/* ---------- Dos columnas: el formulario y, al costado, lo que lo acompaña (Mi perfil y Seguridad) ---------- */
+.mc-columnas {
+  display: grid;
+  grid-template-columns: minmax(0, 440px) minmax(0, 1fr);
+  gap: 20px 48px;
+  align-items: start;
+}
+.mc-lateral { display: flex; flex-direction: column; gap: 12px; max-width: 460px; min-width: 0; }
+.mc-recuadro {
+  padding: 16px 18px;
+  background: var(--mc-fondo-suave);
+  border: 1px solid var(--mc-linea);
+  border-radius: var(--mc-radio-medio);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--mc-texto-medio);
+}
+.mc-recuadro__titulo { margin: 0 0 6px; font-weight: 700; color: var(--mc-texto); }
+.mc-recuadro ul { margin: 0; padding-left: 18px; }
+.mc-recuadro li { margin: 3px 0; }
+
+.mc-resultado {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  max-width: 640px;
+  padding: 18px 20px;
+  border: 1px solid;
+  border-radius: var(--mc-radio-medio);
+}
+.mc-resultado--aviso { background: #fdf6e6; border-color: #f1ddb0; }
+.mc-resultado--aviso .mc-resultado__icono { color: #8a5a00; }
+.mc-resultado__icono { flex: none; width: 24px; height: 24px; }
+.mc-resultado__titulo { margin: 0; font-size: 16px; font-weight: 700; color: var(--mc-texto); }
+.mc-resultado__texto { margin: 4px 0 0; font-size: 14.5px; line-height: 1.55; color: var(--mc-texto-medio); }
+
+/* ---------- Sesiones ---------- */
+.mc-sesiones {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--mc-borde);
+  border-radius: var(--mc-radio-medio);
+  overflow: hidden;
+}
+.mc-sesion {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--mc-linea);
+}
+.mc-sesion:last-child { border-bottom: 0; }
+.mc-sesion--actual { background: var(--mc-fondo-suave); }
+.mc-sesion__icono {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--mc-radio-control);
+  display: grid;
+  place-items: center;
+  background: var(--mc-verde-suave);
+  color: var(--color-header-bg);
+}
+.mc-sesion__icono svg { width: 22px; height: 22px; }
+.mc-sesion__datos { flex: 1; min-width: 0; }
+.mc-sesion__titulo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--mc-texto);
+  overflow-wrap: anywhere;
+}
+.mc-sesion__desconocido { color: var(--mc-texto-medio); }
+.mc-sesion__actual {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #17603e;
+}
+.mc-sesion__actual::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #1d7a4f;
+}
+.mc-sesion__meta { margin: 2px 0 0; font-size: 13.5px; color: var(--mc-texto-medio); }
+.mc-sesion__meta--suave { font-size: 13px; color: var(--mc-texto-suave); }
+.mi-cuenta .btn.mc-sesion__cerrar { flex: none; min-height: 38px; padding: 7px 14px; font-size: 14px; }
+
+/* ---------- Pantallas chicas ---------- */
+@media (max-width: 860px) {
+  .mc-columnas { grid-template-columns: minmax(0, 1fr); }
+  .mc-lateral { max-width: 440px; }
+}
+
+@media (max-width: 760px) {
+  .mi-cuenta { padding: 16px 14px 40px; }
+  .mi-cuenta__titulo { font-size: 24px; }
+  .mc-identidad { padding: 16px; gap: 12px; }
+  .mc-identidad__avatar { width: 48px; height: 48px; font-size: 16px; }
+  .mc-identidad__nombre { font-size: 18px; }
+  .mi-cuenta .nav-tabs.mi-cuenta__pestanas { align-self: stretch; display: flex; }
+  .mi-cuenta .nav-tabs.mi-cuenta__pestanas .nav-item { flex: 1 1 0; min-width: 0; }
+  .mi-cuenta .nav-tabs.mi-cuenta__pestanas .nav-link { width: 100%; padding: 10px 8px; }
+  .mc-panel__cabecera { padding: 18px 18px 0; }
+  .mc-panel__cuerpo { padding: 16px 18px 20px; }
+  .mc-panel__pie { padding: 14px 18px; }
+  /* Ícono más chico y el botón debajo, alineado con el texto: el texto conserva casi todo el ancho. */
+  .mc-sesion { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: start; gap: 10px 12px; padding: 14px; }
+  .mc-sesion__icono { width: 36px; height: 36px; border-radius: 10px; }
+  .mc-sesion__icono svg { width: 18px; height: 18px; }
+  .mi-cuenta .btn.mc-sesion__cerrar { grid-column: 2; justify-self: start; }
+}
+
+@media (max-width: 480px) {
+  /* Tres pestañas en ~270 px: solo el texto. */
+  .mi-cuenta__pestana svg { display: none; }
+  .mc-datos { grid-template-columns: minmax(0, 1fr); }
+  .mc-panel__pie .btn { flex: 1 1 auto; }
+  .mc-panel__accion { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mi-cuenta .btn { transition: none; }
+  .mi-cuenta .btn:hover, .mi-cuenta .btn:focus-visible { transform: none; }
+}

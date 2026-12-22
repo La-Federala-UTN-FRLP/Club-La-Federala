@@ -7,6 +7,7 @@ import { resolveCorsOrigin } from './config/cors.origins';
 import { csrfProtection, CSRF_HEADER } from './middlewares/csrf.middleware';
 import { authRoutes } from './routes/auth.routes';
 import { usuarioRoutes } from './routes/usuario.routes';
+import { cuentaRoutes } from './routes/cuenta.routes';
 import { reservaRoutes } from './routes/reserva.routes';
 import {inmobRoutes} from './routes/inmobiliaria.routes';
 import {ventaRoutes} from "./routes/ventas.routes";
@@ -72,6 +73,7 @@ export const apiRouters = [
   ['/api/auth', authRoutes],
   ['/api/lotes', loteRoutes],
   ['/api/usuarios', usuarioRoutes],
+  ['/api/cuenta', cuentaRoutes],
   ['/api/reservas', reservaRoutes],
   ['/api/inmobiliarias', inmobRoutes],
   ['/api/ventas', ventaRoutes],

@@ -284,6 +284,23 @@ describe('revocación', () => {
         expect((await usar('activar', await emitir(u.id, 'activacion'))).status).toBe(200);
     });
 
+    test('un GESTOR no revoca los enlaces de un ADMINISTRADOR: 403, el enlace sigue sirviendo y no se audita', async () => {
+        const otroAdmin = await cuenta('ADMINISTRADOR');
+        const tecnico = await cuenta('TECNICO');
+        const [delAdmin, delTecnico] = [await emitir(otroAdmin.id, 'recuperacion'), await emitir(tecnico.id, 'recuperacion')];
+        const gestor = await entrar((await cuenta('GESTOR')).email);
+
+        const res = await gestor('patch', `/usuarios/${otroAdmin.id}/enlaces/revocar`);
+        expect([res.status, res.body.code]).toEqual([403, 'FORBIDDEN']);
+        expect((await fila(delAdmin)).revokedAt).toBeNull();
+        expect(await acciones(otroAdmin.id)).toEqual(['EMISION_ENLACE']);
+        expect((await usar('recuperar', delAdmin)).status).toBe(200);
+
+        // Control: sobre una cuenta que sí administra, el mismo pedido revoca.
+        expect((await gestor('patch', `/usuarios/${tecnico.id}/enlaces/revocar`)).body.data).toEqual({ revocados: 1 });
+        await rechazado('recuperar', delTecnico);
+    });
+
     test('revocar a pedido es idempotente: sin enlaces vigentes no registra nada', async () => {
         const { id } = await cuenta('TECNICO');
         await emitir(id, 'recuperacion');

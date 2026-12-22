@@ -43,7 +43,7 @@ function montar(ruta, { strict = false } = {}) {
 const pedidos = (ruta) => fetch.mock.calls.filter(([url]) => url === `/api${ruta}`);
 const cuerpo = (ruta, n = 0) => JSON.parse(pedidos(ruta)[n][1].body);
 
-async function elegir(password = "clave-nueva", confirmacion = password) {
+async function elegir(password = "clave-nueva-1", confirmacion = password) {
   await userEvent.type(await screen.findByLabelText("Contraseña nueva"), password);
   await userEvent.type(screen.getByLabelText("Repetí la contraseña"), confirmacion);
 }
@@ -81,7 +81,7 @@ describe("el enlace", () => {
     await elegir();
     await enviar();
     expect(await screen.findByText("Tu cuenta quedó activada.")).toBeVisible();
-    expect(cuerpo("/auth/activar")).toEqual({ token: TOKEN, password: "clave-nueva" });
+    expect(cuerpo("/auth/activar")).toEqual({ token: TOKEN, password: "clave-nueva-1" });
     expect(pedidos("/auth/activar")[0][1].headers["X-CSRF-Protection"]).toBe("1");
     expect(pedidos("/auth/login")).toHaveLength(0); // no inicia sesión
     expect(screen.queryByLabelText("Contraseña nueva")).toBeNull();
@@ -127,7 +127,7 @@ describe("aislamiento entre enlaces", () => {
     montar(`/activar#token=${TOKEN}`);
     await elegir();
     await userEvent.click(screen.getByRole("button", { name: "Mostrar contraseñas" }));
-    expect(screen.getByLabelText("Contraseña nueva")).toHaveValue("clave-nueva");
+    expect(screen.getByLabelText("Contraseña nueva")).toHaveValue("clave-nueva-1");
     await act(async () => ubicacion.navegar(`/activar#token=${OTRO}`));
     expect(await screen.findByLabelText("Contraseña nueva")).toHaveValue("");
     expect(screen.getByLabelText("Repetí la contraseña")).toHaveValue("");
@@ -145,7 +145,7 @@ describe("aislamiento entre enlaces", () => {
     await act(async () => ubicacion.navegar(`/activar#token=${OTRO}`));
     expect(await screen.findByRole("button", { name: "Activar cuenta" })).toBeEnabled();
     respuestas["/auth/activar"] = () => Response.json({ success: true, message: "Cuenta activada." });
-    await elegir("otra-clave");
+    await elegir("otra-clave-larga");
     await enviar();
     expect(await screen.findByText("Tu cuenta quedó activada.")).toBeVisible();
     expect(cuerpo("/auth/activar", 1).token).toBe(OTRO);
@@ -205,17 +205,17 @@ describe("aislamiento entre enlaces", () => {
 describe("el formulario", () => {
   it("contraseñas distintas o cortas no se envían", async () => {
     montar(`/activar#token=${TOKEN}`);
-    await elegir("clave-nueva", "otra-clave");
+    await elegir("clave-nueva-1", "otra-clave");
     await enviar();
     expect(screen.getByRole("alert")).toHaveTextContent("Las contraseñas no coinciden.");
     await userEvent.clear(screen.getByLabelText("Contraseña nueva"));
     await userEvent.clear(screen.getByLabelText("Repetí la contraseña"));
     await elegir("abc");
     await enviar();
-    expect(screen.getByRole("alert")).toHaveTextContent("al menos 6 caracteres");
+    expect(screen.getByRole("alert")).toHaveTextContent("al menos 12 caracteres");
     expect(pedidos("/auth/activar")).toHaveLength(0);
     expect(screen.getByLabelText("Contraseña nueva")).toHaveAttribute("autocomplete", "new-password");
-    expect(screen.getByText("Entre 6 y 128 caracteres.")).toBeVisible();
+    expect(screen.getByText(/^Entre 12 y 128 caracteres\./)).toBeVisible();
   });
 
   it("la recuperación confirma que se cerraron las sesiones", async () => {
@@ -225,7 +225,7 @@ describe("el formulario", () => {
     await enviar("Guardar contraseña");
     expect(await screen.findByText("Tu contraseña se actualizó.")).toBeVisible();
     expect(screen.getByText(/se cerraron todas las sesiones/)).toBeVisible();
-    expect(cuerpo("/auth/recuperar")).toEqual({ token: TOKEN, password: "clave-nueva" });
+    expect(cuerpo("/auth/recuperar")).toEqual({ token: TOKEN, password: "clave-nueva-1" });
   });
 
   it("un enlace usado, vencido o revocado da un único mensaje y descarta la credencial", async () => {
@@ -251,7 +251,7 @@ describe("el formulario", () => {
   it.each([
     ["un error de conexión", () => Promise.reject(new TypeError("Failed to fetch")), "No se pudo conectar"],
     ["un error del servidor", () => Response.json({}, { status: 500 }), "no pudo completar"],
-    ["una contraseña rechazada por la política", () => Response.json({ code: "VALIDATION_ERROR", errors: [{ field: "password", message: "La contraseña debe tener al menos 6 caracteres" }] }, { status: 400 }), "al menos 6 caracteres"],
+    ["una contraseña rechazada por la política", () => Response.json({ code: "VALIDATION_ERROR", errors: [{ field: "password", message: "La contraseña debe tener al menos 12 caracteres" }] }, { status: 400 }), "al menos 12 caracteres"],
   ])("ante %s conserva la credencial para reintentar", async (_caso, falla, mensaje) => {
     respuestas["/auth/activar"] = falla;
     montar(`/activar#token=${TOKEN}`);

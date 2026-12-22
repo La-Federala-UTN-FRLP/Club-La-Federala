@@ -114,3 +114,24 @@ describe("Layout — error al eliminar un lote", () => {
     expect(toastEstable.success).not.toHaveBeenCalled();
   });
 });
+
+// D4.3C.5: Mi cuenta es una página (/mi-cuenta). El modal anterior (User.jsx) ya no existe.
+describe("Layout — Mi cuenta", () => {
+  it("el menú de perfil lleva a la página, sin abrir un modal", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/lotes"]}>
+        <Routes>
+          <Route element={<Layout />}>
+            <Route path="/lotes" element={<HijoDePrueba />} />
+            <Route path="/mi-cuenta" element={<p>Página de Mi cuenta</p>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+    await user.click(screen.getByRole("button", { name: /Perfil de/ }));
+    await user.click(screen.getByRole("link", { name: /Mi cuenta/ }));
+    expect(await screen.findByText("Página de Mi cuenta")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

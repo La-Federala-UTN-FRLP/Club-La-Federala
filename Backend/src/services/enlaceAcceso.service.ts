@@ -44,13 +44,42 @@ async function retenerCuenta(tx: Prisma.TransactionClient, id: number, inmobilia
 // ─── Emisión ─────────────────────────────────────────────────────────────────
 
 /**
+ * Quién figura en la emisión. En la administración son el mismo operador: el que emite (createdById) y el
+ * actor de la auditoría. En la inicialización del primer administrador no hay operador: el actor es null y
+ * createdById, obligatorio, es la propia cuenta, solo como referencia técnica.
+ */
+type ContextoEmision = { creadoPorId: number; actor: UsuarioActor | null; detalles?: Prisma.InputJsonObject };
+
+/**
  * Crea el enlace e invalida el anterior del mismo tipo, si había. Llamar con el lock de administración
  * tomado y la autorización resuelta. Que no puedan quedar dos abiertos lo garantiza además el índice
  * "EnlaceAcceso_abierto_key".
  */
-export async function crearEnlace(
+export function crearEnlace(
     tx: Prisma.TransactionClient,
     actor: UsuarioActor,
+    objetivo: { id: number; inmobiliariaId: number | null },
+    tipo: TipoEnlaceAcceso,
+): Promise<EnlaceEmitido> {
+    return emitir(tx, { creadoPorId: actor.id, actor }, objetivo, tipo);
+}
+
+/**
+ * Enlace de activación del primer administrador (scripts/inicializar-administrador). Solo lo usa ese
+ * comando interno, que corre como Job con acceso directo a la base: no hay ruta HTTP que llegue acá (lo
+ * comprueba tests/unit/architecture/inicializacion.guard.test.ts). Llamar con el lock de administración
+ * tomado y la elegibilidad resuelta. La auditoría queda sin actor y con origen INICIALIZACION.
+ */
+export function crearEnlaceDeInicializacion(
+    tx: Prisma.TransactionClient,
+    cuenta: { id: number; inmobiliariaId: null },
+): Promise<EnlaceEmitido> {
+    return emitir(tx, { creadoPorId: cuenta.id, actor: null, detalles: { origen: 'INICIALIZACION' } }, cuenta, 'ACTIVACION');
+}
+
+async function emitir(
+    tx: Prisma.TransactionClient,
+    { creadoPorId, actor, detalles }: ContextoEmision,
     objetivo: { id: number; inmobiliariaId: number | null },
     tipo: TipoEnlaceAcceso,
 ): Promise<EnlaceEmitido> {
@@ -68,13 +97,13 @@ export async function crearEnlace(
             userId: cuenta.id,
             tipo,
             tokenHash: hashCredencial(token),
-            createdById: actor.id,
+            createdById: creadoPorId,
             createdAt: ahora,
             expiresAt: new Date(ahora.getTime() + ENLACES[tipo].duracionMs),
         },
         select: { id: true, expiresAt: true },
     });
-    await registrarEvento(tx, actor, cuenta.id, 'EMISION_ENLACE', { tipo, enlaceId, reemplazaAnterior: anteriores.count > 0 });
+    await registrarEvento(tx, actor, cuenta.id, 'EMISION_ENLACE', { tipo, enlaceId, reemplazaAnterior: anteriores.count > 0, ...detalles });
     return { token, tipo, expiresAt };
 }
 

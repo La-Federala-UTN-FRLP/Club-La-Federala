@@ -10,6 +10,7 @@ import { requestLogFields } from '../utils/structuredLog';
 import { SESION_INVALIDA, sendAuthError } from '../middlewares/auth.middleware';
 import { marcarEnlaceConsultado, sendEnlaceRateLimited } from '../middlewares/enlaceRateLimit.middleware';
 import { esCredencial } from '../utils/credencial';
+import { etiquetaDispositivo } from '../utils/dispositivo';
 import { sendLoginRateLimited } from '../middlewares/loginRateLimit.middleware';
 
 export const login: RequestHandler = async (req, res, next) => {
@@ -20,6 +21,7 @@ export const login: RequestHandler = async (req, res, next) => {
   try {
     const { user, credencial } = await loginService(datos, {
       credencialAnterior: readSessionCookie(req),
+      dispositivo: etiquetaDispositivo(req.get('User-Agent')),
       camposLog: requestLogFields(res),
     });
     reserva.exito();

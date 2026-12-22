@@ -1,14 +1,15 @@
 // Perfil del usuario, al pie del Sidebar: reúne Mi Cuenta y Cerrar sesión.
-// Mi Cuenta abre el modal de siempre (User.jsx); Cerrar sesión es el LogoutButton de D4.2, con su manejo de
+// Mi Cuenta lleva a la página /mi-cuenta; Cerrar sesión es el LogoutButton de D4.2, con su manejo de
 // errores. Dropdown de react-bootstrap: teclado, Escape y clic afuera ya resueltos. El menú se abre a la
 // derecha del ícono y crece hacia arriba; tiene el mismo aspecto que las tarjetas del Sidebar (HoverCard).
 import { Dropdown } from "react-bootstrap";
+import { Link } from "react-router-dom";
 import LogoutButton from "./LogoutButton";
 import { iniciales, rolLabel } from "../utils/usuarios";
 import "./sidebar/HoverCard.css";
 import "./PerfilMenu.css";
 
-export default function PerfilMenu({ user, onMiCuenta }) {
+export default function PerfilMenu({ user }) {
   const nombre = user?.username || user?.email?.split("@")[0] || "Usuario";
   const inmobiliaria = user?.role === "INMOBILIARIA" ? user?.inmobiliariaNombre : null;
 
@@ -26,7 +27,7 @@ export default function PerfilMenu({ user, onMiCuenta }) {
         </div>
         <hr className="hover-card__separator" />
         <div className="hover-card__list">
-          <Dropdown.Item as="button" type="button" className="hover-card__item" onClick={onMiCuenta}>
+          <Dropdown.Item as={Link} to="/mi-cuenta" className="hover-card__item">
             <i className="bi bi-person" aria-hidden /> Mi cuenta
           </Dropdown.Item>
           <Dropdown.Item

@@ -105,11 +105,13 @@ src/
       applyLoteFilters.js     # filtros en front 
   pages/
     Dashboard.jsx             # tablero de lotes, pestaña principal
+    MiCuenta.jsx              # la cuenta de la sesión: perfil, contraseña y sesiones
     ...                       # (Ventas, Inmobiliarias, Reservas, Personas, Reportes)
   components/
     Layout.jsx                # shell + rutas anidadas
     ModulePills.jsx           # accesos a módulos
-    User.jsx / Header.jsx / SidePanel.jsx ...
+    MiCuenta/                 # secciones de Mi cuenta
+    Header.jsx / SidePanel.jsx ...
 ```
 
 ---

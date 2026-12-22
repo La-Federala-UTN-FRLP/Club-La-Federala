@@ -28,6 +28,8 @@ import { hasTrustedLoginOrigin, loginClientKey } from './loginRateLimit.middlewa
 const MINUTO = 60 * 1000;
 export const ENLACE_RECHAZOS_POR_ORIGEN = 50;
 export const ENLACE_RECHAZOS_GENERAL = 600;
+export const ENLACE_DEMASIADAS_SOLICITUDES =
+    'Demasiadas solicitudes. Esperá unos minutos y volvé a intentar. Si mientras tanto el enlace venció, pedí uno nuevo a la administración.';
 
 /** La pone el controller antes de usar un token con forma de credencial: el rechazo consultó la base. */
 export function marcarEnlaceConsultado(res: Response): void {
@@ -35,14 +37,17 @@ export function marcarEnlaceConsultado(res: Response): void {
 }
 const consultoLaBase = (res: Response) => res.locals.enlaceConsultado === true;
 
-/** 429 de las rutas de enlaces. El motivo queda solo en el log, sin IP ni credencial. */
+/**
+ * 429 de las rutas de enlaces. El motivo queda solo en el log, sin IP ni credencial. El límite no gasta el
+ * enlace, pero puede vencer mientras se espera: el mensaje no promete que siga sirviendo.
+ */
 export function sendEnlaceRateLimited(req: Request, res: Response, motivo: 'origen' | 'general' | 'capacidad', retryAfterSeconds?: number): void {
     writeLog({ severity: 'WARNING', message: `[RATE_LIMIT] 429 POST ${req.baseUrl}${req.route.path}`, motivo, ...requestLogFields(res) });
     if (retryAfterSeconds !== undefined) res.setHeader('Retry-After', String(retryAfterSeconds));
     res.status(429).json({
         success: false,
         code: 'TOO_MANY_REQUESTS',
-        message: 'Demasiadas solicitudes. Esperá unos minutos y volvé a intentar con el mismo enlace.',
+        message: ENLACE_DEMASIADAS_SOLICITUDES,
     });
 }
 

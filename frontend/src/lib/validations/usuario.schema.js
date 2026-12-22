@@ -2,9 +2,12 @@ import { z } from "zod";
 
 // Mismas reglas que el backend (usuario.validation.ts). La contraseña no existe en el alta ni en la
 // edición: la elige el titular con un enlace.
+// Nombre visible: el mismo en la administración y en Mi cuenta (PATCH /cuenta/perfil usa la misma regla).
+export const usernameSchema = z.string().trim().min(1, "El nombre es obligatorio").max(30, "El nombre no puede exceder los 30 caracteres");
+
 export const usuarioSchema = z
   .object({
-    username: z.string().trim().min(1, "El nombre es obligatorio").max(30, "El nombre no puede exceder los 30 caracteres"),
+    username: usernameSchema,
     email: z.string().trim().min(1, "El email es obligatorio").email("El email no es válido").max(100, "El email no puede exceder los 100 caracteres"),
     rol: z.enum(["ADMINISTRADOR", "GESTOR", "TECNICO", "INMOBILIARIA"], { error: "Elegí un rol" }),
     inmobiliariaId: z.string().optional(),

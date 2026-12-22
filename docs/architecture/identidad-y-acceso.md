@@ -1,6 +1,6 @@
 # Identidad y acceso (D4)
 
-Decisiones del rediseño de identidades, roles y autenticación (#402, #403, #404, #406, #407) y qué parte está implementada. D4.1 y D4.2 están completas en el código; D4.2 todavía no se desplegó. De D4.3 están implementados el backend de activación y recuperación (D4.3A, #402 y #405) y sus pantallas, con la administración de Usuarios (D4.3B); faltan el cambio de la propia contraseña y el alta del primer administrador (D4.3C). El detalle de cada request autenticado está en [backend.md](backend.md#seguridad); las reglas funcionales, en [RN-010](../domain/reglas-negocio.md).
+Decisiones del rediseño de identidades, roles y autenticación (#402, #403, #404, #406, #407) y qué parte está implementada. D4.1 y D4.2 están completas en el código; D4.2 todavía no se desplegó. De D4.3 están implementados el backend de activación y recuperación (D4.3A, #402 y #405), sus pantallas con la administración de Usuarios (D4.3B), y la cuenta propia: nombre, contraseña con la política definitiva y sesiones abiertas, con su backend y la pantalla Mi cuenta (D4.3C, #404 y #405). El alta del primer administrador tiene comando y runbook, pero todavía no se ejecutó en producción (#403). El detalle de cada request autenticado está en [backend.md](backend.md#seguridad); las reglas funcionales, en [RN-010](../domain/reglas-negocio.md).
 
 ## Decisiones generales aprobadas
 
@@ -125,6 +125,7 @@ La credencial es un valor aleatorio de 256 bits que solo viaja en la cookie `__s
 | `createdAt`, `expiresAt` | Vencimiento absoluto a las **12 horas**. La actividad no lo extiende. |
 | `lastActivityAt` | Última actividad registrada. La sesión vence con **30 minutos** de inactividad. |
 | `revokedAt` | Cuándo se cerró. Nada lo vuelve a `null`. |
+| `dispositivo` | Desde D4.3C, etiqueta orientativa como "Chrome · Windows" para que el titular reconozca la sesión ([detalle](#dispositivo)). Nula en las sesiones anteriores. |
 
 Una cuenta puede tener varias sesiones a la vez y cada una se cierra por separado. Ni el rol ni la inmobiliaria se copian a la sesión: se leen de la cuenta en cada request.
 
@@ -152,7 +153,8 @@ Una cuenta puede tener varias sesiones a la vez y cada una se cierra por separad
 | Cambio | Sesiones que cierra |
 |---|---|
 | Logout | Solo la actual |
-| Desactivar la cuenta, cambiar su rol, email o inmobiliaria, o recuperarla con un enlace | Todas las de la cuenta |
+| Su titular cierra una sesión, o todas las demás ([D4.3C](#sesiones-propias)) | Esa, o todas menos la actual |
+| Desactivar la cuenta, cambiar su rol, email o inmobiliaria, recuperarla con un enlace o que su titular cambie la contraseña | Todas las de la cuenta |
 | Dar de baja la inmobiliaria | Todas las de sus cuentas |
 | Cambiar el nombre visible, o guardar sin cambios | Ninguna |
 
@@ -200,7 +202,7 @@ Todos responden el mismo `429`, sin indicar cuál actuó; el motivo queda en el 
 
 ### Auditoría y logs
 
-`AuditoriaUsuario` suma dos acciones: `CAMBIO_PASSWORD`, sin detalles (retirada en D4.3A), y `REVOCACION_SESIONES`, con los motivos y la cantidad de sesiones cerradas (solo si había alguna). Los inicios de sesión correctos y rechazados y los `429` van al log estructurado, con `userId` cuando la cuenta existe y sin el email escrito. Nunca se registran contraseñas, hashes, credenciales ni las cabeceras `Cookie` y `Set-Cookie`.
+`AuditoriaUsuario` suma dos acciones: `CAMBIO_PASSWORD` (retirada en D4.3A y usada de nuevo en [D4.3C](#auditoría-del-cambio-de-contraseña), cuando la cambia su titular) y `REVOCACION_SESIONES`, con los motivos y la cantidad de sesiones cerradas (solo si había alguna). Los inicios de sesión correctos y rechazados y los `429` van al log estructurado, con `userId` cuando la cuenta existe y sin el email escrito. Nunca se registran contraseñas, hashes, credenciales ni las cabeceras `Cookie` y `Set-Cookie`.
 
 ### Limpieza
 
@@ -257,7 +259,7 @@ JavaScript no tiene la credencial ni guarda al usuario. Al cargar, `AuthProvider
 - **Respuestas atrasadas.** Cada cambio de sesión crea un objeto nuevo (`lib/auth/session.js`). Toda solicitud recuerda con cuál salió; si al volver cambió, la respuesta se descarta, sea cual sea su status. Un `401` de la cuenta anterior no cierra la sesión de la nueva.
 - **Cambio de cuenta.** Al cambiar la identidad, la aplicación se monta de nuevo: no queda en memoria ningún dato de la anterior.
 - **Logout.** La sesión local se cierra cuando el backend confirma. Si falla, se informa y sigue abierta.
-- **Varias pestañas.** Un `BroadcastChannel` avisa `logout` o `changed`, sin datos. El primero cierra las demás pestañas; el segundo las hace consultar `/auth/me`. Si el navegador no lo soporta, cada pestaña se entera con el `401` de su próxima solicitud.
+- **Varias pestañas.** Un `BroadcastChannel` avisa `logout` o `changed`, sin datos (D4.3C agregó `perfil` y `password`, ver [Mi cuenta](#implementado-en-d43c-frontend-mi-cuenta)). El primero cierra las demás pestañas; el segundo las hace consultar `/auth/me`. Si el navegador no lo soporta, cada pestaña se entera con el `401` de su próxima solicitud.
 
 ### Actividad y vencimiento
 
@@ -295,7 +297,7 @@ Cada cuenta tiene como mucho un enlace sin usar de cada tipo. Generar otro inval
 |---|---|
 | `userId`, `tipo` | De quién es y si es `ACTIVACION` o `RECUPERACION`. |
 | `tokenHash` | SHA-256 de la credencial; único. |
-| `createdById` | Operador que lo generó. |
+| `createdById` | Operador que lo generó. Desde D4.3C, `ON DELETE RESTRICT`: borrar al operador no borra sus enlaces ([migración](#migración-de-d43c)). |
 | `createdAt`, `expiresAt` | Emisión y vencimiento. |
 | `consumedAt`, `revokedAt` | Cuándo se usó o se revocó. Si las dos son `null` y no venció, está vigente. |
 
@@ -322,7 +324,7 @@ También permite `AuditoriaUsuario.actorId` nulo (ver [Auditoría](#auditoría-d
 - **`400 VALIDATION_ERROR`** indica que la contraseña no cumple la política. No gasta el enlace.
 - No hay una consulta previa para saber si un enlace sirve: se sabe al usarlo.
 
-Un administrador puede generar un enlace para su propia cuenta. Es la única forma de cambiar su contraseña hasta que exista ese flujo (D4.3C).
+Un administrador puede generar un enlace para su propia cuenta. Desde D4.3C cualquier cuenta puede además [cambiar su contraseña](#cambio-de-la-propia-contraseña) sabiendo la actual.
 
 ### Concurrencia
 
@@ -356,6 +358,8 @@ No protegen la credencial, que no se puede adivinar: acotan las consultas que pr
 - viven en la memoria del proceso, como [los del login](#límites-del-login), y en Cloud Run el límite por origen tampoco actúa;
 - un ataque sostenido que supere el límite general puede demorar las activaciones y recuperaciones mientras dure, y el enlace de recuperación vence a los 30 minutos. Se resuelve del todo cuando el límite por cliente funcione en Cloud Run ([#407](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/issues/407)).
 
+El `429` no gasta el enlace, pero como puede vencer mientras se espera, desde D4.3C su mensaje no promete que siga sirviendo: "Esperá unos minutos y volvé a intentar. Si mientras tanto el enlace venció, pedí uno nuevo a la administración." La pantalla ya lo aclaraba.
+
 ### Auditoría de los enlaces
 
 | Acción | Actor | Detalles |
@@ -364,7 +368,7 @@ No protegen la credencial, que no se puede adivinar: acotan las consultas que pr
 | `REVOCACION_ENLACES` | Operador | Motivos y cantidad. Solo si había alguno vigente |
 | `ACTIVACION`, `RECUPERACION` | `null` | Id del enlace y `emitidoPor`, el id del operador que lo generó |
 
-El actor nulo significa que lo hizo quien presentó el enlace, sin una sesión que lo identifique: atribuirlo al operador o al titular sería suponer. El cierre de sesiones por una recuperación también queda sin actor. Ningún evento guarda la credencial, su hash ni una URL. `CAMBIO_PASSWORD` ya no se registra; queda en los eventos anteriores.
+El actor nulo significa que lo hizo quien presentó el enlace, sin una sesión que lo identifique: atribuirlo al operador o al titular sería suponer. El cierre de sesiones por una recuperación también queda sin actor. Ningún evento guarda la credencial, su hash ni una URL. `CAMBIO_PASSWORD` dejó de registrarse para las contraseñas fijadas por la administración; desde D4.3C lo registra el cambio que hace el propio titular.
 
 ### Limpieza de enlaces
 
@@ -401,7 +405,7 @@ Los seeds de desarrollo, QA y demo siguen creando cuentas activas con contraseñ
 
 ### Pantallas públicas `/activar` y `/recuperar`
 
-Fuera del Layout y sin sesión. Comparten con el Login la foto, el logo y la tarjeta (`components/Acceso/PantallaAcceso`), y un formulario con contraseña, confirmación y visibilidad (`autocomplete="new-password"`, sin medidor de fortaleza). Muestran la política vigente (6 a 128 caracteres, provisoria) desde `lib/validations/password.js`. La confirmación no se envía.
+Fuera del Layout y sin sesión. Comparten con el Login la foto, el logo y la tarjeta (`components/Acceso/PantallaAcceso`), y un formulario con contraseña, confirmación y visibilidad (`autocomplete="new-password"`, sin medidor de fortaleza). Muestran la [política vigente](#política-de-contraseñas) desde `lib/validations/password.js`. La confirmación no se envía.
 
 - **Fragmento:** se lee una vez, queda en memoria y se quita de la URL con `replace` de React Router. Antes de leerlo se espera a que `AuthProvider` termine de comprobar la sesión, que vuelve a montar la aplicación. StrictMode no lo pierde. Al recargar ya no está, y se pide volver a abrir el enlace original. Otro enlace en la misma pestaña, o el paso entre `/activar` y `/recuperar`, abre un ciclo nuevo: se limpian contraseña, confirmación, visibilidad, errores y esperas, y una respuesta tardía del enlace anterior no modifica el actual.
 - **Uso:** solo al enviar, por `POST` con `{ token, password }` (`apiFetch`: un `401` acá no cierra ninguna sesión). Un token sin forma de credencial no se envía. El éxito exige el `200` del contrato (`success: true` y `message`). Un 2xx ilegible no se muestra como éxito ni afirma que el enlace sigue disponible.
@@ -417,7 +421,146 @@ Fuera del Layout y sin sesión. Comparten con el Login la foto, el logo y la tar
 
 - Si durante el uso de un enlace cambia la sesión del navegador (por ejemplo, un logout en otra pestaña), la aplicación se vuelve a montar y la credencial en memoria se pierde: hay que volver a abrir el enlace.
 - El contador del límite de intentos de los enlaces es por proceso y por origen, como el del login.
-- La política de contraseñas sigue siendo [provisoria](#política-de-contraseñas-a-confirmar-con-el-club).
+- La [política de contraseñas](#política-de-contraseñas) tiene una copia en el frontend (`lib/validations/password.js`) que hay que mantener igual a la del backend. La lista de contraseñas débiles es solo del backend.
+
+## Implementado en D4.3C (backend): la cuenta propia
+
+Cualquier rol puede cambiar su nombre visible y su contraseña, y ver y cerrar sus sesiones abiertas. La cuenta es siempre la de la sesión: ningún endpoint recibe el id de otra cuenta, y email, rol, inmobiliaria y estado siguen siendo de la administración. La pantalla es [Mi cuenta](#implementado-en-d43c-frontend-mi-cuenta).
+
+### Contrato HTTP de la cuenta
+
+| Endpoint | Éxito | Errores |
+|---|---|---|
+| `PATCH /api/cuenta/perfil` `{ username }` | `200` `{ success, data: { user } }`, el mismo `user` de `/auth/me` | `400` si el nombre no es válido o llega otro campo, `401`, `403` CSRF |
+| `POST /api/cuenta/password` `{ passwordActual, passwordNueva }` | `200` `{ success, message }` y borra la cookie | Ver abajo |
+| `GET /api/cuenta/sesiones` | `200` `{ success, data: { sesiones } }` | `401` |
+| `PATCH /api/cuenta/sesiones/:id/revocar` | `200` `{ success, data: { revocada } }` | `400` id inválido, `401`, `403` CSRF, `404`, `409 SESION_ACTUAL` |
+| `PATCH /api/cuenta/sesiones/revocar-otras` | `200` `{ success, data: { revocadas } }` | `401`, `403` CSRF |
+
+- **Cambiar el nombre** no cierra sesiones, no revoca enlaces ni se audita (AI-070). Si la administración lo cambia a la vez, queda el último.
+- **Los dos bodies son estrictos:** un campo de más responde `400 VALIDATION_ERROR` en vez de ignorarse. La confirmación de la contraseña nueva la controla el cliente y no se envía.
+
+### Cambio de la propia contraseña
+
+| Respuesta | Cuándo | La sesión |
+|---|---|---|
+| `200` | Cambió la contraseña | Cerrada, con todas las demás de la cuenta. La cookie se borra |
+| `400 VALIDATION_ERROR` | La nueva no cumple la [política](#política-de-contraseñas) o es idéntica a la actual (se comparan los dos textos recibidos, sin Argon2id) | Sigue abierta |
+| `400 PASSWORD_ACTUAL_INCORRECTA` | La actual no coincide. No es `401`, que para el frontend significa sesión cerrada | Sigue abierta |
+| `401` | La sesión ya no vale: otro cambio, una recuperación, un logout o una desactivación la cerró, también mientras se procesaba el pedido | No se cambió nada |
+| `409 CONFLICT` | La contraseña guardada cambió entre la verificación y la escritura sin cerrar esta sesión. Por la API no pasa (todo cambio de contraseña cierra las sesiones); cubre una escritura directa en la base | No se cambió nada |
+| `429` con `Retry-After` | Límite de intentos o falta de capacidad para Argon2id | Sigue abierta |
+
+**Concurrencia.** Igual que el login y el uso de un enlace: verifica la actual y calcula el hash nuevo sin transacción ni locks. Después, en una transacción corta, bloquea la cuenta con `bloquearCuentaParaCambio` (el mismo lock que la recuperación y la desactivación), vuelve a leerla y exige que siga operativa, que la sesión del pedido siga vigente y que el hash sea el que se verificó. Si algo cambió, no escribe nada. Recién entonces guarda la contraseña, registra el evento y revoca enlaces y sesiones, todo en la misma transacción. No toma el lock de administración: no cambia rol ni estado. El orden de locks sigue siendo inmobiliaria → usuario → enlaces → sesiones.
+
+| A la vez | Resultado |
+|---|---|
+| Login con la contraseña anterior | Si el cambio confirma primero, el login responde `401`. Si el login confirma primero, el cambio espera y cierra también esa sesión nueva |
+| Otro cambio desde otra sesión de la cuenta | Se aplica uno; el otro encuentra su sesión cerrada y responde `401` |
+| Recuperación con un enlace | Si la recuperación confirma primero, el cambio responde `401`. Si el cambio confirma primero, el enlace ya está revocado y la recuperación responde `ENLACE_INVALIDO` |
+| Desactivación administrativa | Si la desactivación confirma primero, el cambio responde `401`. Si el cambio tiene la cuenta bloqueada, la desactivación espera y se aplica sobre la contraseña nueva |
+
+**Resultado incierto.** Si no llega la respuesta, `GET /auth/me` lo resuelve: un cambio confirmado siempre cierra la sesión del pedido, así que un `200` significa que no se aplicó y se puede reintentar.
+
+**Límites.** Una contraseña actual incorrecta cuenta como fallo, con los mismos topes del login por cuenta y generales (10 cada 15 minutos por cuenta, 60 por minuto en total), en contadores propios con la clave del id de la cuenta: equivocarse acá no bloquea el login, y una sesión robada no sirve para adivinar la contraseña sin límite. Los demás rechazos no consumen el cupo y un cambio correcto lo vacía. Verificar y calcular el hash usan el tope de capacidad de Argon2id compartido con el login y los enlaces. Como los del login, los contadores viven en la memoria del proceso.
+
+### Auditoría del cambio de contraseña
+
+| Acción | Actor | Detalles |
+|---|---|---|
+| `CAMBIO_PASSWORD` | La propia cuenta | `{ origen: 'TITULAR' }` |
+| `REVOCACION_ENLACES`, `REVOCACION_SESIONES` | La propia cuenta | Motivo `CAMBIO_PASSWORD` y cantidad, solo si había |
+
+Ni el evento ni el log guardan contraseñas, hashes ni credenciales. El log registra el cambio y los rechazos con el `userId`.
+
+### Sesiones propias
+
+`GET /api/cuenta/sesiones` lista las sesiones **vigentes** de la cuenta (ni cerradas ni vencidas), la de actividad más reciente primero. Cada una trae `id`, `createdAt`, `lastActivityAt`, `expiresAt`, `venceAt`, `dispositivo` y `actual`:
+
+- **`actual`** marca la sesión de la cookie del pedido. Se compara el hash de la credencial dentro del servicio; el hash nunca sale en la respuesta.
+- **`venceAt`** es cuándo vence si no hay más actividad: lo primero entre `expiresAt` y `lastActivityAt` + 30 minutos. Como la actividad se registra como mucho una vez por minuto, puede adelantarse hasta un minuto.
+- Si la sesión del pedido se cerró entre `authenticate` y la consulta, responde `401` en lugar de una lista sin la actual.
+
+**Cerrar una sesión** (`PATCH /api/cuenta/sesiones/:id/revocar`):
+
+| Respuesta | Cuándo |
+|---|---|
+| `200` `revocada: true` | Era una sesión vigente de la cuenta, distinta de la del pedido. Desde el request siguiente, quien la use recibe `401` |
+| `200` `revocada: false` | Era de la cuenta pero ya estaba cerrada o vencida: idempotente, no escribe ni audita |
+| `404` | No existe o es de otra cuenta. Se responde igual, para no revelar que existe |
+| `409 SESION_ACTUAL` | Es la del pedido. Se cierra con `POST /auth/logout`, que además borra la cookie y avisa a las demás pestañas |
+| `401` | La sesión del pedido ya no vale. No se cerró nada |
+
+**Cerrar todas las demás** (`PATCH /api/cuenta/sesiones/revocar-otras`) cierra las vigentes menos la del pedido, que sigue abierta, y devuelve cuántas cerró; con ninguna responde `revocadas: 0`. Una vencida no cuenta: ya no servía.
+
+Ninguna de las dos toca la cookie ni los enlaces de la cuenta.
+
+**Concurrencia.** Las dos escrituras usan la misma transacción del titular que el cambio de contraseña: `bloquearCuentaParaCambio`, relectura de la cuenta y comprobación de que la sesión del pedido sigue vigente. Si no sigue vigente, responden `401` sin escribir. El cierre es un `UPDATE` condicional sobre las sesiones vigentes, así que dos pedidos simultáneos no cierran ni auditan dos veces.
+
+| A la vez | Resultado |
+|---|---|
+| Login de la misma cuenta | El `FOR SHARE` del login choca con el lock. Si el login confirma primero, "cerrar las demás" también cierra esa sesión nueva. Si "cerrar las demás" confirma primero, el login espera y su sesión queda abierta |
+| Cambio de contraseña o recuperación | Si confirman primero, cierran todas las sesiones y el cierre del titular responde `401`. Si el cierre confirma primero, el cambio desde una sesión ya cerrada responde `401`, y la recuperación se aplica después y cierra también la actual |
+| Logout de la sesión a cerrar | El logout no toma el lock de la cuenta. Si ya la cerró, el cierre responde `revocada: false` y no audita |
+| Logout de la sesión del pedido, después de comprobarla | El cierre de las demás se aplica igual y el logout queda después: es lo mismo que haberlos pedido en ese orden |
+| Dos pedidos desde dos sesiones | Se ordenan por el lock. Dos "cerrar las demás": el primero cierra la sesión del segundo, que responde `401`. Dos cierres de la misma sesión: uno la cierra y el otro responde `revocada: false` |
+
+**Auditoría.** Solo los cierres efectivos, con la acción existente `REVOCACION_SESIONES`, actor = la propia cuenta y `{ motivos: ['CIERRE_POR_TITULAR'] }` o `['CIERRE_OTRAS_POR_TITULAR']`, más la cantidad. El log estructurado registra el `userId` y el id de la sesión cerrada, nunca la credencial. Si falla el registro del evento, no se cierra nada.
+
+### Dispositivo
+
+Al iniciar sesión, el backend deriva del `User-Agent` una etiqueta como "Chrome · Windows", "Safari · iOS" o solo una de las dos partes, y guarda **solo esa etiqueta** en `Sesion.dispositivo` (hasta 80 caracteres; nula si no reconoce nada). Las etiquetas salen de una lista cerrada de familias de navegador y sistema (`src/utils/dispositivo.ts`), así que no copian versiones, modelos ni ningún texto del encabezado. No se guardan el `User-Agent`, la IP ni la ubicación.
+
+Es orientativa: el cliente declara el `User-Agent` y puede falsearlo, así que no participa de ninguna decisión de seguridad. Chromium además lo reduce a la familia. Que Firebase Hosting reenvíe el `User-Agent` al backend se confirma en D4.4; si no lo reenvía, las sesiones quedan con dispositivo nulo, que la pantalla mostrará como "Dispositivo desconocido".
+
+### Migración de D4.3C
+
+`20261221120000_sesion_dispositivo_enlace_restrict`, posterior a la de la seña (`20261220120000`):
+
+```sql
+ALTER TABLE "EnlaceAcceso" DROP CONSTRAINT "EnlaceAcceso_createdById_fkey";
+ALTER TABLE "EnlaceAcceso" ADD CONSTRAINT "EnlaceAcceso_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "Sesion" ADD COLUMN "dispositivo" VARCHAR(80);
+```
+
+- **Datos:** no borra ni modifica filas. Las sesiones existentes conservan su vigencia y quedan con `dispositivo` nulo, sin completado. El CHECK y el índice único parcial de `EnlaceAcceso` no se tocan.
+- **`createdById` con `Restrict`:** borrar al operador que emitió un enlace ya no borra el enlace. En la práctica no cambia nada, porque la auditoría (también `Restrict`) ya impedía borrar a quien emitió alguno, y ningún backend borra usuarios. `SEED_RESET` de `seed.users_inmobiliarias.ts` ahora borra los enlaces antes que los usuarios. La relación con el destinatario (`userId`) sigue en `Cascade`.
+- **Backend anterior:** compatible sin excepciones. No conoce la columna nueva y sus sesiones quedan con dispositivo nulo. No hace falta revertir la migración para volver a él.
+- **CD:** `check-migrations.sh` la clasifica como aditiva (no tiene ninguno de sus patrones), así que no va en `migraciones-aprobadas.txt`. No necesita permisos nuevos: los de tabla de `Sesion` y `EnlaceAcceso` cubren la columna.
+- **Bloqueos (medidos en PostgreSQL 17):** Prisma aplica el script en una sola transacción, así que el enlace nunca queda sin restricción y un error no deja cambios a medias. Quitar la restricción anterior bloquea por completo `EnlaceAcceso` y también `User`, porque borra sus triggers de integridad; la columna nueva bloquea por completo `Sesion`. Mientras dura, ni siquiera se leen: los requests autenticados esperan. Dura un instante porque no reescribe tablas y validar la restricción nueva recorre solo `EnlaceAcceso`. Antes de empezar espera que terminen las transacciones en curso sobre esas tablas, y mientras tanto los requests nuevos esperan detrás: no conviene aplicarla con una consulta larga en curso. No usa `lock_timeout`: si se agotara, la migración quedaría marcada como fallida en `_prisma_migrations` y habría que resolverla a mano, y ese procedimiento no está documentado.
+
+## Implementado en D4.3C (frontend): Mi cuenta
+
+Página `/mi-cuenta` dentro del Layout, para los cuatro roles (`ProtectedRoute` y `ACCOUNT_ACCESS`), a la que se llega con "Mi cuenta" del menú de perfil. Reemplaza al modal de solo lectura (`User.jsx`, eliminado). Cabecera de identidad y tres pestañas: Mi perfil, Seguridad y Sesiones, con la activa en `?seccion=`. Las operaciones están en `lib/api/cuenta.js`, que usa solo `http()`: un `401` cierra la sesión local por el camino de siempre, y la respuesta de una sesión que cambió se descarta (`withCurrentSession`).
+
+- **Nombre.** Solo se edita el nombre; email, rol, inmobiliaria y fecha de alta se muestran como datos. Después de guardar, `AuthProvider.profileChanged()` relee la identidad con `refresh()` (sin desmontar nada) y avisa `perfil` a las demás pestañas, que también llaman a `refresh()`. Un formulario abierto en otra pestaña conserva lo escrito: el campo del nombre solo toma el nombre nuevo si no se estaba editando.
+- **Contraseña.** Las tres contraseñas viven solo en el estado del formulario y se borran al terminar; la confirmación no se envía. `PASSWORD_ACTUAL_INCORRECTA` y los errores de la política van junto a su campo y la sesión sigue abierta. El `429` muestra una cuenta regresiva calculada con el reloj desde `Retry-After`, que no se atrasa si la pestaña queda en segundo plano.
+- **Cambio confirmado.** `AuthProvider.passwordChanged()` cierra la sesión local sin pedir un logout (el backend ya la cerró y borró la cookie) y avisa `password` a las demás pestañas. Todas van al login con `endReason: "password"`: "Contraseña actualizada correctamente. Iniciá sesión con la nueva contraseña."
+- **Resultado incierto.** Sin respuesta, un `5xx` (puede venir de un proxy con el cambio ya aplicado) o un `2xx` ilegible. El cambio nunca se reintenta solo. La pantalla consulta `/auth/me` con `refresh()`: si la sesión sigue abierta, avisa que por ahora no cambió pero que el pedido anterior podría seguir procesándose; si ya no vale, va al login con `endReason: "password-uncertain"`, que no afirma que la contraseña cambió.
+- **Sesiones.** Se piden al abrir la pestaña, con la actual primero y luego el orden del backend. La actual no tiene botón propio: se cierra con el logout. Cada cierre se confirma; `revocada: false` y el `404` se informan como "ya estaba cerrada o venció" y "ya no existe", y después se vuelve a pedir la lista sin mostrar "Cargando…". "Cerrar las demás" solo aparece si hay otras e informa las `revocadas` que devuelve el backend. Salir de la pestaña cancela la consulta en curso.
+- **Envíos duplicados.** Cada operación ignora un segundo envío mientras la primera sigue en curso.
+
+Los avisos entre pestañas siguen siendo solo el tipo de evento (`logout`, `changed`, `perfil`, `password`): nunca llevan datos ni contraseñas.
+
+## Implementado en D4.3C (backend): inicialización del primer administrador
+
+Comando interno `src/scripts/inicializar-administrador` para una base sin administradores operativos (#403). No hay endpoint: corre como Cloud Run Job sobre la imagen `api`, con acceso directo a la base. El procedimiento está en [docs/cloud/inicializacion-administrador.md](../cloud/inicializacion-administrador.md).
+
+- **No fija ninguna contraseña.** Crea una cuenta ADMINISTRADOR `PENDIENTE_ACTIVACION`, sin inmobiliaria, y emite un enlace de ACTIVACION con las reglas de siempre (48 horas, uso único, solo el hash en la base, el anterior revocado). El titular elige la contraseña en `/activar`, con la política vigente.
+- **Entrada** por variables de entorno (`BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_NOMBRE`, `BOOTSTRAP_CONFIRMAR` y `BOOTSTRAP_PUBLIC_KEY`), con las validaciones de Usuarios. El rol no es configurable y se rechaza cualquier otra `BOOTSTRAP_*`.
+- **Guardas:** `--target=local` (PostgreSQL local y descartable) o `--target=produccion` (solo el Job `federala-prod-admin-bootstrap` del proyecto `cclf-produccion`), y `--expect-db` igual a `current_database()`.
+- **Elegibilidad:**
+  - rechaza si hay un administrador operativo, si hay varios pendientes, si hay un pendiente con otro email o si el email es de otra cuenta (no eleva privilegios ni reactiva);
+  - con el mismo email de un pendiente, reemite su enlace;
+  - los administradores inactivos no cuentan.
+- **Concurrencia:** una sola transacción.
+  1. Toma `bloquearAdministracionUsuarios`, que serializa con otra inicialización y con toda la administración de cuentas.
+  2. Toma la fila de cada administrador pendiente con `bloquearCuentaParaCambio`. El uso de un enlace no toma el lock de administración, pero sí esa fila: así una activación simultánea queda ordenada con la inicialización.
+  3. Recién entonces lee y decide.
+- **Atomicidad:** cuenta, auditoría, enlace y sobre se preparan en esa transacción, y el sobre se imprime después de confirmar. Si se confirma y se pierde la salida, se vuelve a ejecutar con el mismo email: se reemite.
+- **Auditoría:** `CREACION` y `EMISION_ENLACE` sin actor y con `origen: 'INICIALIZACION'`. Una reemisión no repite `CREACION`. `EnlaceAcceso.createdById`, obligatorio, es la propia cuenta: es una referencia técnica, no un operador. Por eso el `ACTIVACION` posterior muestra `emitidoPor` igual a la propia cuenta.
+- **Emisión separada de la administrativa:** la emisión va por `crearEnlaceDeInicializacion`, separada de `crearEnlace`. Un test de arquitectura comprueba que ninguna ruta, controller ni servicio de la app la importa.
+- **Sobre:** el enlace sale en un sobre RSA-OAEP-SHA256 + AES-256-GCM (`src/scripts/sobre/sobreCifrado.ts`, compartido con el seed de staging, con el mismo formato v1). Contiene solo la cuenta, el email, el token y el vencimiento. Se abre en local con `abrir`, que arma `/activar#token=…` sobre el origen que indica quien lo abre y guarda el enlace en un archivo fuera del repositorio.
 
 ## Transición desde JWT y bcrypt
 
@@ -490,15 +633,27 @@ La API y el frontend nuevos se publican juntos: ninguno funciona con la versión
 ## Pendiente
 
 - **Validar D4.2 en staging** ([qué falta comprobar](#firebase-hosting-qué-falta-comprobar)). Hasta entonces #407 sigue abierto.
-- **D4.3C:** cambio de la propia contraseña, rediseño de Mi Cuenta, gestión visual de sesiones y comando productivo para crear el primer administrador (#403). También la relación `createdById` de `EnlaceAcceso` y las observaciones pendientes de la revisión de #451.
+- **Primer administrador en producción (#403):** el comando y el [runbook](../cloud/inicializacion-administrador.md) están listos. Falta aprobar y declarar la identidad `federala-prod-admin-bootstrap`, y ejecutar el procedimiento.
 - **Despliegue de identidad:** D4.1 a D4.3 se despliegan juntas al completar D4.3C y validar D4.4 (permisos efectivos de PostgreSQL y límites en Cloud Run).
 - Límite de intentos por origen en Cloud Run: requiere validar la IP del cliente en la topología definitiva.
 
 MFA y correo transaccional quedan fuera y no tienen una decisión registrada.
 
-## Política de contraseñas: a confirmar con el Club
+## Política de contraseñas
 
-La API acepta entre 6 y 128 caracteres y no exige composición. El mínimo de 6 es el que ya existía y **es transitorio**: hay que acordar la política definitiva con el Club antes de la salida a producción. El máximo es una protección técnica, para no calcular hashes de textos arbitrariamente largos. Solo se aplica al fijar una contraseña: el login acepta cualquiera de hasta 128 caracteres, así que subir el mínimo no deja afuera a las cuentas que ya existen. La contraseña se usa exacta: no se recorta, normaliza ni trunca.
+Aprobada para D4.3C. Rige al fijar una contraseña: activación, recuperación y cambio de la propia contraseña. Está en un solo lugar del backend (`passwordSchema`, `src/validations/password.validation.ts`); el frontend tiene una copia para avisar antes de enviar.
+
+| Regla | Valor |
+|---|---|
+| Largo | De 12 a 128 caracteres Unicode (puntos de código): un emoji cuenta uno, en el backend y en el frontend. El máximo protege a Argon2id de textos arbitrariamente largos |
+| Composición | Ninguna: no exige mayúsculas, números ni símbolos. Admite espacios, frases y gestores de contraseñas |
+| Vencimiento | Ninguno: no hay cambios periódicos obligatorios |
+| Contraseñas débiles | Lista local (`src/validations/passwordsDebiles.ts`), solo en el backend. Coincidencia exacta con la contraseña completa, sin distinguir mayúsculas: no se rechaza por contener una palabra |
+| Forma | Se usa exacta: no se recorta, normaliza ni trunca |
+
+**Contraseñas anteriores.** El login y la contraseña actual del cambio no pasan por la política, solo por el máximo, así que las cuentas con contraseñas más cortas siguen entrando y pueden cambiarla. Los seeds de desarrollo, QA y demo escriben directo en la base y tampoco la aplican.
+
+**Mantener la lista.** Agregar entradas en minúsculas, de 12 caracteres o más y sin repetir; `tests/unit/validations/password.validation.test.ts` lo comprueba. Si cambia el mínimo, cambiar también `PASSWORD_MIN` en `frontend/src/lib/validations/password.js`.
 
 ## Firebase Hosting: qué falta comprobar
 

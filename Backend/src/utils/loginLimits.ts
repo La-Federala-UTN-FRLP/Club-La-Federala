@@ -81,3 +81,8 @@ export function createLoginLimits({ ahora = Date.now }: { ahora?: () => number }
 }
 
 export const loginLimits = createLoginLimits();
+
+// Contraseña actual incorrecta en POST /api/cuenta/password (D4.3C), con los mismos topes y la clave
+// `user:<id>`. Es otra instancia: equivocarse acá no bloquea el login de la cuenta, y quien tiene una sesión
+// robada tampoco puede usar este endpoint para adivinar la contraseña sin límite.
+export const cambioPasswordLimits = createLoginLimits();

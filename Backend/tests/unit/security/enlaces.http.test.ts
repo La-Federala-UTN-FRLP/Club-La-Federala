@@ -5,7 +5,7 @@ jest.mock('../../../src/services/usuario.service', () => ({ emitirEnlace: jest.f
 jest.mock('../../../src/services/auth.service', () => ({ login: jest.fn() }));
 
 import request from 'supertest';
-import { ENLACE_RECHAZOS_GENERAL, ENLACE_RECHAZOS_POR_ORIGEN } from '../../../src/middlewares/enlaceRateLimit.middleware';
+import { ENLACE_DEMASIADAS_SOLICITUDES, ENLACE_RECHAZOS_GENERAL, ENLACE_RECHAZOS_POR_ORIGEN } from '../../../src/middlewares/enlaceRateLimit.middleware';
 import { authHeader, CSRF, INVALID_PATH_IDS, useTestWebEnv } from '../../support/http';
 
 useTestWebEnv();
@@ -99,6 +99,9 @@ describe.each([['activar', 'ACTIVACION'], ['recuperar', 'RECUPERACION']] as cons
         const res = await usar(ruta);
         expect([res.status, res.body.code, res.headers['retry-after']]).toEqual([429, 'TOO_MANY_REQUESTS', '5']);
         expect(logs()).toContain(`429 POST /api/auth/${ruta}`);
+        // No promete que el enlace siga sirviendo: puede vencer mientras se espera.
+        expect(res.body.message).toBe(ENLACE_DEMASIADAS_SOLICITUDES);
+        expect(res.body.message).not.toMatch(/mismo enlace/);
     });
 
     test('un error interno no expone ni registra la credencial ni la contraseña', async () => {
@@ -129,7 +132,7 @@ describe('límite de intentos', () => {
 
         for (const ruta of ['activar', 'recuperar'] as const) {
             const res = await usar(ruta);
-            expect([res.status, res.body.code]).toEqual([429, 'TOO_MANY_REQUESTS']);
+            expect([res.status, res.body.code, res.body.message]).toEqual([429, 'TOO_MANY_REQUESTS', ENLACE_DEMASIADAS_SOLICITUDES]);
             expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
         }
         expect(m.consumirEnlace).not.toHaveBeenCalled();

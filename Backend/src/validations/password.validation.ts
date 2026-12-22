@@ -1,12 +1,38 @@
 import { z } from 'zod';
+import { esPasswordDebil } from './passwordsDebiles';
 
-// Política TRANSITORIA, a resolver con el Club antes del go-live (docs/architecture/identidad-y-acceso.md).
-// El máximo acota el trabajo por solicitud; una contraseña más larga se rechaza, nunca se trunca.
-export const PASSWORD_MIN = 6;
+// Política de contraseñas de La Federala (D4.3C, docs/architecture/identidad-y-acceso.md). Solo se aplica
+// al fijar una contraseña: activación, recuperación y cambio voluntario. El login no la usa, así que las
+// contraseñas que ya existían siguen entrando aunque sean más cortas.
+//
+// Sin reglas de composición ni vencimiento. La contraseña se usa exacta: sin trim, cambio de mayúsculas ni
+// normalización Unicode, porque cualquier transformación dejaría de coincidir con hashes ya guardados.
+export const PASSWORD_MIN = 12;
 export const PASSWORD_MAX = 128;
 
-// Para fijar una contraseña nueva; el login no la usa, porque solo compara con la guardada.
-// Secuencia exacta: sin trim, cambio de mayúsculas ni normalización Unicode.
-export const passwordSchema = z.string()
-    .min(PASSWORD_MIN, `La contraseña debe tener al menos ${PASSWORD_MIN} caracteres`)
-    .max(PASSWORD_MAX, `La contraseña no puede exceder los ${PASSWORD_MAX} caracteres`);
+// Se cuentan caracteres Unicode (puntos de código), no unidades UTF-16: un emoji cuenta uno, igual que en
+// el frontend (frontend/src/lib/validations/password.js).
+export const largoPassword = (password: string): number => [...password].length;
+
+// Un texto de más de 2 × PASSWORD_MAX unidades UTF-16 tiene más de PASSWORD_MAX puntos de código: se
+// descarta sin recorrerlo. El máximo acota el trabajo de Argon2id por solicitud; nunca se trunca.
+export const excedeMaximo = (password: string): boolean =>
+    password.length > PASSWORD_MAX * 2 || largoPassword(password) > PASSWORD_MAX;
+
+const MENSAJE_MAXIMO = `La contraseña no puede exceder los ${PASSWORD_MAX} caracteres`;
+
+// Una contraseña que la persona ya tiene (login, contraseña actual): sin la política, solo el máximo.
+export const passwordIngresadaSchema = z.string()
+    .min(1, 'La contraseña es obligatoria')
+    .refine((password) => !excedeMaximo(password), MENSAJE_MAXIMO);
+
+// Una contraseña nueva. Informa un solo problema a la vez, como el formulario del frontend.
+export const passwordSchema = z.string().superRefine((password, ctx) => {
+    if (excedeMaximo(password)) {
+        ctx.addIssue({ code: 'custom', message: MENSAJE_MAXIMO });
+    } else if (largoPassword(password) < PASSWORD_MIN) {
+        ctx.addIssue({ code: 'custom', message: `La contraseña debe tener al menos ${PASSWORD_MIN} caracteres` });
+    } else if (esPasswordDebil(password)) {
+        ctx.addIssue({ code: 'custom', message: 'Esa contraseña es demasiado común. Elegí otra.' });
+    }
+});

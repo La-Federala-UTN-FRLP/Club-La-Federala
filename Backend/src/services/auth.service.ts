@@ -32,6 +32,8 @@ const sinCambios = (a: Cuenta, b: Cuenta) =>
 export type OpcionesLogin = {
   /** Credencial que el navegador ya tenía: se cierra al crear la nueva, que la reemplaza en la cookie. */
   credencialAnterior?: string | null;
+  /** Etiqueta orientativa del dispositivo (utils/dispositivo.ts), para la lista de sesiones del titular. */
+  dispositivo?: string | null;
   /** requestId y traza, para cruzar el evento con el log HTTP. */
   camposLog?: Record<string, unknown>;
 };
@@ -64,7 +66,7 @@ export async function login(data: LoginRequest, opciones: OpcionesLogin = {}): P
     const vigente = await tx.user.findUnique({ where: { id: leida.id }, select: SELECT_CUENTA });
     if (!vigente || !sinCambios(leida, vigente) || !esIdentidadOperativa(vigente)) return null;
 
-    const nueva = await crearSesion(tx, leida.id);
+    const nueva = await crearSesion(tx, leida.id, { dispositivo: opciones.dispositivo });
     if (opciones.credencialAnterior) await revocarSesion(opciones.credencialAnterior, tx);
     return nueva;
   });

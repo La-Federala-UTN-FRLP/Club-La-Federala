@@ -65,7 +65,7 @@ const MODULES_META = {
 // Orden correcto de módulos (de arriba hacia abajo en el sidebar)
 const MODULES_ORDER = ['prioridades', 'reservas', 'ventas', 'inmobiliarias', 'personas', 'usuarios', 'reportes'];
 
-export default function Sidebar({ onMiCuenta }) {
+export default function Sidebar() {
   const { user } = useAuth();
   const { pathname } = useLocation();
   const [searchParams] = useSearchParams();
@@ -151,7 +151,7 @@ export default function Sidebar({ onMiCuenta }) {
       })}
 
       {/* Perfil al pie: Mi Cuenta y Cerrar sesión */}
-      <PerfilMenu user={user} onMiCuenta={onMiCuenta} />
+      <PerfilMenu user={user} />
     </nav>
   );
 }

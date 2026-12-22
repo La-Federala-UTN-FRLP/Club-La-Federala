@@ -92,8 +92,10 @@ async function main() {
   if (shouldReset) {
     console.log("\n⚠️  SEED_RESET=1 detectado. Se borrarán User e Inmobiliaria antes de recrear.\n");
     
-    // Borrar en orden correcto por FK: auditoría → User → Inmobiliaria
+    // Borrar en orden correcto por FK: auditoría y enlaces (su emisor es RESTRICT, D4.3C) → User → Inmobiliaria.
+    // Las sesiones caen en cascada con su usuario.
     await prisma.auditoriaUsuario.deleteMany({});
+    await prisma.enlaceAcceso.deleteMany({});
     await prisma.user.deleteMany({});
     await prisma.inmobiliaria.deleteMany({});
     
