@@ -63,7 +63,7 @@ locals {
   # Digests iniciales. Vacío: el recurso no se crea y no se despliega ninguna imagen.
   # El primer digest real se escribe aquí y se commitea. Terraform ignora la imagen
   # después de crearla: GitHub Actions actualiza los digests sin pelearse con este stack.
-  migrate_image = ""
+  migrate_image = "southamerica-east1-docker.pkg.dev/cclf-produccion/federala-backend/migrate@sha256:1cd0eeb7796c55012187b0d16e1e1fa3e9f8d19e850ace5fa4eaff287c3eb973"
   api_image     = ""
   # Origen del frontend productivo: sitio de Firebase Hosting cclf-produccion. Es el único
   # origen CORS de la API (FRONTEND_URL) y del bucket de documentos. Solo web.app:
