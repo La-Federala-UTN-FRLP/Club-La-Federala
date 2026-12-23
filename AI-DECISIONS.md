@@ -6141,3 +6141,62 @@ Pendiente: aprobar y declarar la identidad del Job y ejecutar la inicialización
 - D4.3C.6, tests nuevos: `tests/unit/scripts/inicializar-administrador.test.ts`, `tests/unit/architecture/inicializacion.guard.test.ts`, `tests/integration/inicializacion.int.test.ts` y `inicializacion.concurrencia.int.test.ts`.
 - D4.3C.6, validación local: typecheck de la app y de los tests; 142 suites unitarias y 5.181 tests (incluye staging-seed y el guard de arquitectura); integración completa sobre PostgreSQL 17 descartable (`db-test`): 43 suites y 711 tests, incluidas las dos de la inicialización (19 casos: activación y login reales, reemisión, rechazos sin cambios, atomicidad, el CLI con ts-node y cuatro carreras forzadas con pausas y locks); `prisma validate`; `tsc` y copia del cliente generado (el `prisma generate` del build no pudo reemplazar el motor, bloqueado por el servidor de desarrollo abierto); imagen `runtime` construida en local: incluye `dist/scripts/inicializar-administrador`, corre como `node` con `NODE_ENV=production`, y las guardas rechazan `target=local` contra una base remota y `target=produccion` fuera de GCP; recorrido del CLI compilado sobre la base descartable (verificar, crear, reemitir y abrir los dos sobres). No se ejecutó nada en GCP.
 - D4.3C.7, validación local: backend con typecheck, 142 suites unitarias y 5.181 tests, integración completa sobre PostgreSQL 17 descartable (43 suites y 711 tests), `prisma validate`, cadena completa de migraciones aplicada desde cero y `migrate diff` sin diferencias (desde las migraciones y desde la base migrada), y build completo dentro de la imagen `runtime` (con `prisma generate`); frontend con Vitest (71 archivos y 762 tests), `lint:baseline` sin errores nuevos, `test:preparation` 9/9, `build`, `build:hosting` y un build con `NODE_ENV=development` sin restos del prototipo; revisión en Chrome de Mi cuenta (menú, nombre largo, teclado, errores, sesiones y 6 resoluciones). `federala_dev` no se modificó salvo por las cuentas descartables de QA. Nada se verificó en GCP.
+
+### AI-082 — D1: preparación del primer despliegue productivo; identidad del bootstrap del administrador y consolidación de facturación
+
+**Fecha:** 2026-12-22
+**Área:** Cloud / Infraestructura como código / Operación / Costos
+**Herramientas:** Claude Code (Opus 5.5)
+
+#### Problema
+
+Con los PR #453, #455, #460 y #461 en `main` y staging actualizado (Staging CD #7, ejecución 51222132152, sobre `faaa562`: 13 jobs aprobados, Trivy sin bloqueantes en las dos imágenes, 78 migraciones aplicadas), faltaba preparar el primer despliegue productivo interno, sin datos reales ni entrega al Club. Había dos huecos:
+
+- **El primer administrador no se podía crear en producción:** el comando de #403 exige un Job que corra con la identidad `federala-prod-admin-bootstrap`, aprobada en AI-081 pero no declarada en Terraform.
+- **La consolidación de facturación del 22/12/2026 no estaba registrada:** el traslado de staging, los presupuestos de los dos proyectos y el retiro de los permisos temporales.
+
+#### Prompt / intención
+
+Declarar en Terraform la identidad exclusiva del Job de inicialización, sin roles, permisos permanentes, claves ni Job, y documentar el procedimiento temporal y las operaciones de facturación del 22/12/2026. Sin `plan`, `apply`, comandos que modifiquen GCP, cambios de facturación por Terraform, ni cambios en el backend, el frontend, Prisma, los workflows, WIF, Cloud SQL, la red, la política de Trivy o los digests.
+
+#### Propuesta generada por IA
+
+- **Identidad:** una entrada más en `local.service_accounts`. Por revisión estática, el único recurso que recorre ese mapa es `google_service_account.workload`, más el output `service_account_emails`. `secret_accessors` y `deployer_act_as` son listas explícitas, y ningún recurso del stack otorga `roles/cloudsql.client`. Declararla agrega una cuenta y ningún vínculo IAM. La decisión técnica (identidad exclusiva, separada de `federala-prod-pg-bootstrap`, con acceso temporal solo a `database-url-app`) es la de AI-081 y no se repite acá.
+- **Acceso temporal fuera de Terraform:** los vínculos de `secrets.tf` son aditivos (`google_secret_manager_secret_iam_member`), así que el vínculo temporal no aparece en un `plan` ni lo quita un `apply`. Por eso el runbook incluye retirarlo a mano y comprobarlo.
+- **Documentación:** el README productivo y el runbook distinguen lo declarado en código de lo aprovisionado y no afirman que la cuenta, el Job o el administrador existan en GCP.
+
+#### Validación humana
+
+El responsable definió el alcance de D1, el nombre de la identidad y sus restricciones. También hizo por consola, con su propia identidad, las operaciones de facturación del 22/12/2026:
+
+- Staging y producción siguen siendo proyectos independientes. Staging se trasladó a la cuenta de facturación del Club, que pasó a pago por uso.
+- Habilitó MFA en la cuenta administrativa de producción.
+- Verificó la continuidad de staging: Cloud SQL `RUNNABLE`, Cloud Run y sus Jobs en `Ready`, health check y Firebase Hosting con HTTP 200.
+- Configuró presupuestos mensuales de USD 50 (staging), USD 55 (producción) y USD 105 (global, limitado a los dos proyectos), sin créditos.
+- Retiró los permisos temporales `billing.user` y `billing.viewer` que usó para el traslado.
+
+La IA no accedió a Cloud Billing ni a GCP: registra estas operaciones según lo informado por el responsable.
+
+#### Decisión adoptada
+
+- **Operativa:** la facturación de staging queda en la cuenta del Club y se administra fuera de Terraform. Los presupuestos **excluyen créditos** para observar el consumo bruto y **no son límites**: solo avisan, GCP no corta servicios al superarlos.
+- **Identidad:** `federala-prod-admin-bootstrap` queda declarada sin roles y se crea con el próximo `apply` del operador. El Job y el acceso temporal a `database-url-app` se crean y se retiran en cada ejecución del runbook.
+
+#### Validaciones realizadas
+
+- **Local (asistida por IA), sobre la raíz productiva:** `terraform fmt -check -recursive`, `terraform init -backend=false -lockfile=readonly` con un `TF_DATA_DIR` aislado (sin tocar el `.terraform` del operador), `terraform validate` y `git diff --check`.
+- **Revisión estática de la ausencia de vínculos IAM nuevos:** referencias a `google_service_account.workload` y a `local.service_accounts` en todos los `.tf`.
+- **Sin `plan` contra producción.** El plan esperado (1 recurso a crear: `google_service_account.workload["federala-prod-admin-bootstrap"]`; 0 a modificar y 0 a destruir) lo debe confirmar el operador con un plan real.
+
+#### Pendientes
+
+- `plan` y `apply` del operador, y la comprobación de que la cuenta existe sin roles ni claves.
+- La inicialización del primer administrador según el runbook, con la API y el frontend productivos desplegados.
+- Actualizar en el README productivo el inventario de recursos y la cantidad del estado, que siguen en el estado anterior a T8-T11.
+
+#### Evidencia / archivos relacionados
+
+- `infra/terraform/environments/prod/locals.tf`.
+- `infra/terraform/environments/prod/README.md`: secciones *Inicialización del primer administrador*, *Matriz IAM*, *Procedimiento del próximo apply* y *Facturación y presupuestos (fuera de Terraform)*.
+- `docs/cloud/inicializacion-administrador.md`: secciones 3, 5, 6 y 14.
+- AI-076 (infraestructura productiva) y AI-081 (identidad del Job de inicialización).

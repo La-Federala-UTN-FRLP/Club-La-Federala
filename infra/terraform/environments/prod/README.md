@@ -4,8 +4,12 @@ Tareas T3-T7 (issues #314 y #418). Configuración raíz del entorno productivo e
 
 | Etapa | Contenido | Estado |
 |---|---|---|
-| T3-T7 | Red, Cloud SQL, bucket, secretos, Artifact Registry, WIF e IAM | Aprovisionado (39 recursos, incluida la API de Cloud Run y `federala-prod-pg-bootstrap`) |
-| T8-T9 | API, Job de migraciones, Job de vencimientos, Scheduler e IAM | Código listo. Sin imágenes: el próximo `apply` no crea esos servicios |
+| T3-T7 | Red, Cloud SQL, bucket, secretos, Artifact Registry, WIF e IAM | Aprovisionado. Al cierre de esa etapa el estado tenía 39 recursos, incluidas la API de Cloud Run y `federala-prod-pg-bootstrap` |
+| T8-T9 | API de Cloud Scheduler y permisos IAM que no dependen de una imagen (`serviceAccountUser` del deployer y `serviceAccountTokenCreator` del agente de Scheduler) | Aprovisionado (AI-076) |
+| T8-T9 | API, Job de migraciones, Job de vencimientos, Scheduler e IAM de esos recursos | Código listo. Sin digests: no existen en GCP |
+| T10 | Firebase Hosting: APIs `firebase` y `firebasehosting`, CORS del bucket y `roles/firebasehosting.admin` del deployer | Aprovisionado (AI-076). El frontend no está publicado |
+| T11 | Canal email, dashboard y las 4 alertas de Cloud SQL | Aprovisionado (AI-076). Las alertas de la API, los Jobs, el Scheduler y el uptime check no existen |
+| T4 — Ampliación de IAM para la inicialización del administrador productivo (D4.4, #403) | Cuenta `federala-prod-admin-bootstrap`, sin roles ([primer administrador](#inicialización-del-primer-administrador)) | **Declarada en código, no aplicada.** No existe en GCP hasta que el operador aplique |
 
 **No crea** Firebase ni Vertex AI. Los usuarios de PostgreSQL y las versiones de secretos siguen fuera de Terraform. Vertex permanece deshabilitado: no se habilita `aiplatform` ni se otorgan permisos de predicción.
 
@@ -34,22 +38,25 @@ Los dos stacks tienen estados y bloqueos separados en el mismo bucket. Los prefi
 
 | Archivo | Recurso | Nombre | Cantidad |
 |---|---|---|---|
-| `apis.tf` | `google_project_service.apis` | Ver [APIs](#apis) | 11 ya aplicadas |
+| `apis.tf` | `google_project_service.apis` | Ver [APIs](#apis) | 15 aplicadas: 11 en T3-T7, `cloudscheduler` en T8-T9, `firebase` y `firebasehosting` en T10, `monitoring` en T11 |
 | `network.tf` | VPC, subred, rango PSA y conexión PSA | `federala-prod-vpc`, `federala-prod-subnet`, `federala-prod-psa-range` | 4 |
-| `iam.tf` | Cuentas de servicio | `federala-prod-*` | 6 |
+| `iam.tf` | Cuentas de servicio | `federala-prod-*` | 7 declaradas: 6 aprovisionadas y `federala-prod-admin-bootstrap` pendiente de `apply` |
 | `iam.tf` | Rol personalizado y su vínculo | `federalaUrlSigner` | 2 |
+| `iam.tf` | `roles/firebasehosting.admin` del deployer, sobre el proyecto | `federala-prod-deployer` | 1, aplicado en T10 |
 | `database.tf` | Instancia y base de datos | `federala-prod-db`, `federala_production` | 2 |
 | `storage.tf` | Bucket y su vínculo IAM | `federala-prod-files-915515912600` | 2 |
 | `secrets.tf` | Contenedores y vínculos IAM | `database-url-app`, `database-url-migrate`, `jwt-secret` | 3 + 3 (`jwt-secret` sin vínculos) |
 | `registry.tf` | Repositorio y su vínculo IAM | `federala-backend` | 2 |
 | `wif.tf` | Pool, provider y vínculo | `github-actions`, `federala-production` | 3 |
-| `run.tf` | `serviceAccountUser` del deployer y `serviceAccountTokenCreator` del agente de Scheduler | Cuentas web, migrate, expirations y scheduler | 4, en el próximo `apply` |
-| `apis.tf` | `cloudscheduler.googleapis.com` | Scheduler | 1, en el próximo `apply` |
-| `monitoring.tf` | Canal email, dashboard, políticas de alerta y uptime check | `Federala Prod - *`, `La Federala - Producción` | Ver [Cloud Monitoring](#cloud-monitoring-t11) |
+| `run.tf` | `serviceAccountUser` del deployer y `serviceAccountTokenCreator` del agente de Scheduler | Cuentas web, migrate, expirations y scheduler | 4, aplicados en T8-T9 |
+| `monitoring.tf` | Canal email, dashboard y políticas de alerta de Cloud SQL | `Federala Prod - *`, `La Federala - Producción` | 6, aplicados en T11 |
+| `monitoring.tf` | Políticas de la API, del Job de vencimientos y del Scheduler; uptime check y su política | Ver [Cloud Monitoring](#cloud-monitoring-t11) | 0 hasta que exista la API |
 | `run.tf` | Job de migraciones y su `run.developer` | `federala-prod-migrate` | 0 hasta el digest `migrate` |
 | `run.tf` | API, Job de vencimientos, Scheduler pausado e IAM de esos recursos | `federala-prod-api`, `federala-prod-expirations`, `federala-prod-expirations-daily` | 0 hasta el digest `api` y el origen |
 
-El estado actual tiene **39 recursos**. El próximo `apply`, con los digests vacíos, debe proponer **5 a crear** (la API de Scheduler y 4 vínculos IAM) y ninguno a modificar ni destruir.
+**Auditoría A3.3.2 (22/12/2026), según la evidencia del responsable:** el estado del bootstrap tiene **1 recurso** y el de producción **53**. Los aplicados de esta tabla suman 53. Los 39 recursos y el plan de 5 incorporaciones (la API de Scheduler y 4 vínculos IAM) que figuraban aquí corresponden a la etapa T3-T7, antes de aplicar T8-T11.
+
+El próximo plan esperado es de **1 a crear, 0 a modificar y 0 a destruir** ([Procedimiento del próximo apply](#procedimiento-del-próximo-apply)), sujeto a la verificación con un plan real.
 
 ## APIs
 
@@ -113,6 +120,36 @@ Los scripts y el procedimiento están en [`infra/postgres`](../../../postgres/RE
 - **Cloud Run Job temporal:** usa Direct VPC egress en `federala-prod-subnet` y `verify-ca` contra la IP privada. Se elimina al terminar, junto con la credencial administrativa temporal.
 
 La inicialización de roles terminó correctamente: `federala_app` y `federala_migrate` existen, autenticaron con TLS y quedaron con límites de 30 y 3 conexiones. La verificación posterior a Prisma (`verify-post`) sigue pendiente. El Job administrativo temporal sigue existiendo fuera de Terraform hasta esa verificación y su limpieza, descripta en ese README.
+
+## Inicialización del primer administrador
+
+El runbook completo está en [docs/cloud/inicializacion-administrador.md](../../../../docs/cloud/inicializacion-administrador.md) (#403, AI-081). Este stack solo declara la identidad del Job.
+
+| Pieza | Dónde | Estado |
+|---|---|---|
+| Cuenta `federala-prod-admin-bootstrap` | `locals.tf` (`service_accounts`), creada por `google_service_account.workload` | **Declarada en código, no aplicada.** Hasta el `apply` del operador no existe en GCP |
+| Cloud Run Job `federala-prod-admin-bootstrap` | Fuera de Terraform, lo crea el operador con `gcloud` | No creado. Se borra al terminar |
+| `secretAccessor` de la cuenta sobre `database-url-app` | Fuera de Terraform, lo otorga el operador | No otorgado. Se retira al terminar |
+| Primer administrador | Base `federala_production` | No creado |
+
+**La cuenta no tiene permisos permanentes.** No figura en `secret_accessors` ni en `deployer_act_as` y ningún otro recurso la referencia: el único que recorre `local.service_accounts` es `google_service_account.workload`, más el output `service_account_emails`. Por eso declararla no agrega vínculos IAM. Tampoco tiene:
+
+- claves de cuenta de servicio;
+- roles a nivel de proyecto, `roles/cloudsql.client` (se conecta por IP privada, sin el conector) ni Workload Identity Federation;
+- acceso a `database-url-migrate`, `pg-bootstrap-admin` ni `jwt-secret`.
+
+**Acceso temporal.** Durante el procedimiento, el operador le da `roles/secretmanager.secretAccessor` solo sobre `database-url-app` y lo retira en la limpieza. Los vínculos de `secrets.tf` son aditivos (`google_secret_manager_secret_iam_member`): Terraform no muestra ni quita un vínculo creado fuera de este stack. Por eso el retiro es manual y se verifica con `gcloud secrets get-iam-policy database-url-app`, que al terminar debe listar solo `federala-prod-web` y `federala-prod-expirations`.
+
+**Separada de `federala-prod-pg-bootstrap`.** Son dos procedimientos distintos, con identidades distintas:
+
+| | `federala-prod-pg-bootstrap` | `federala-prod-admin-bootstrap` |
+|---|---|---|
+| Procedimiento | Roles de PostgreSQL ([infra/postgres](../../../postgres/README.md)) | Primera cuenta ADMINISTRADOR de la aplicación |
+| Conecta como | `postgres`, con `pg-bootstrap-admin` | `federala_app`, con `database-url-app` |
+| Acceso temporal | `pg-bootstrap-admin`; `database-url-app` y `database-url-migrate` en dos modos | Solo `database-url-app` |
+| Imagen | Paquete propio de `infra/postgres` | La imagen `api` desplegada |
+
+Compartir una identidad mezclaría los permisos temporales de los dos procedimientos y haría ambiguo, en Cloud Audit Logs, quién leyó cada secreto. Las dos cuentas quedan declaradas sin roles después de su limpieza, para una reverificación o una reemisión futura.
 
 ## Cloud Storage
 
@@ -230,8 +267,11 @@ Diferencia con staging: allí solo `publish` declara el environment. En producci
 | `federala-prod-scheduler` | Job `federala-prod-expirations` | `roles/run.invoker` | Disparar ese Job y ningún otro |
 | Agente `service-915515912600@gcp-sa-cloudscheduler` | Cuenta `federala-prod-scheduler` | `roles/iam.serviceAccountTokenCreator` | Firmar el token con el que Scheduler llama al Job |
 | Repositorio de GitHub (`principalSet`) | Cuenta `federala-prod-deployer` | `roles/iam.workloadIdentityUser` | CD sin claves, solo en el contexto de la condición |
+| `federala-prod-pg-bootstrap` | Ninguno | Ninguno permanente | Acceso temporal fuera de Terraform ([infra/postgres](../../../postgres/README.md)) |
+| `federala-prod-admin-bootstrap` | Ninguno | Ninguno permanente | Acceso temporal a `database-url-app` fuera de Terraform ([primer administrador](#inicialización-del-primer-administrador)) |
 
-- Todos los vínculos son aditivos (`*_iam_member`): no reemplazan permisos existentes. No hay roles a nivel de proyecto, ni Owner, Editor o roles administrativos.
+- Todos los vínculos son aditivos (`*_iam_member`): no reemplazan permisos existentes. No hay Owner, Editor ni roles administrativos del proyecto.
+- **Se priorizan los permisos sobre cada recurso.** La excepción justificada es `roles/firebasehosting.admin` del deployer **sobre el proyecto** (`iam.tf`, T10): Firebase Hosting no admite IAM por sitio, y ese rol solo incluye permisos de Hosting. Cualquier otra excepción requiere la misma justificación.
 - Firebase Hosting sigue para T12.
 
 ## Cloud Run, Jobs y Scheduler
@@ -552,7 +592,7 @@ Quedan **pendientes las validaciones productivas**, que Infra CI no ejecuta: aut
 
 ## Procedimiento del próximo apply
 
-T3-T7 ya están aplicados. Con `migrate_image`, `api_image` y `frontend_origin` vacíos:
+Lo que T3-T11, I1.2 e I1.4.1 permiten crear sin digests ya está aplicado (AI-076, AI-077). Con `migrate_image`, `api_image` y `frontend_origin` vacíos:
 
 ```bash
 cd infra/terraform/environments/prod
@@ -560,7 +600,9 @@ terraform fmt -check
 terraform plan -out=prod.tfplan
 ```
 
-El plan debe proponer **5 recursos a crear, 0 a modificar y 0 a destruir**: `cloudscheduler.googleapis.com`, tres `roles/iam.serviceAccountUser` y el `serviceAccountTokenCreator` del agente de Scheduler. No debe aparecer ninguna imagen ni un servicio Cloud Run.
+**Plan esperado (T4), respecto de la auditoría A3.3.2 (53 recursos):** **1 a crear, 0 a modificar y 0 a destruir**, que es `google_service_account.workload["federala-prod-admin-bootstrap"]`. También cambia el output `service_account_emails`, que agrega esa cuenta: no es un recurso. No debe aparecer ningún vínculo IAM, imagen, servicio ni Job de Cloud Run.
+
+Es una expectativa por revisión estática del código, sin ningún `plan` ejecutado contra producción. Si el plan real propone algo más, se detiene y se revisa la diferencia antes de aplicar: puede haber cambios fuera de Terraform posteriores a la última auditoría.
 
 **Si el `apply` termina parcialmente.** Los recursos ya creados quedan registrados en el estado y los demás no. Nunca hay que reaplicar el plan guardado. Antes de reintentar:
 
@@ -593,6 +635,29 @@ Este bloque **agrega costo recurrente desde el aprovisionamiento**, aunque todav
 
 Cloud Run con mínimo 0 no reserva instancias. El Scheduler pausado no dispara el Job. El costo de esas piezas aparece cuando haya tráfico, cuando el Job de migraciones se ejecute o cuando se active el Scheduler.
 
+## Facturación y presupuestos (fuera de Terraform)
+
+La facturación no la administra este stack ni ningún otro: no hay recursos `google_billing_*` y no se agregan. Lo que sigue se hizo por consola y se registra como evidencia operativa (AI-082). No incluye identificadores de cuentas de facturación ni datos de pago.
+
+**Consolidación del 22/12/2026:**
+
+- Staging (`la-federala-staging-utn`) y producción (`cclf-produccion`) **siguen siendo proyectos independientes**, con sus propios recursos, identidades y estados.
+- Staging se trasladó a la cuenta de facturación del Club, que pasó a pago por uso.
+- Se habilitó MFA en la cuenta administrativa de producción.
+- Se retiraron los permisos temporales `billing.user` y `billing.viewer` que se usaron para el traslado.
+- Continuidad de staging verificada después del traslado: Cloud SQL `RUNNABLE`, Cloud Run y sus Jobs en `Ready`, health check y Firebase Hosting con HTTP 200.
+
+**Presupuestos mensuales:**
+
+| Presupuesto | Alcance | Monto |
+|---|---|---|
+| Staging | Proyecto de staging | USD 50 |
+| Producción | `cclf-produccion` | USD 55 |
+| Global | Solo los dos proyectos | USD 105 |
+
+- **Excluyen los créditos,** para ver el consumo bruto aunque haya créditos que lo cubran.
+- **No son límites.** Un presupuesto solo avisa: GCP no corta servicios ni deja de facturar al superarlo.
+
 ## Pendientes antes del Go-Live
 
 - Verificación posterior a Prisma (`verify-post`) y limpieza del Job administrativo temporal.
@@ -602,7 +667,7 @@ Cloud Run con mínimo 0 no reserva instancias. El Scheduler pausado no dispara e
 - Firebase Hosting (T12).
 - Política de retención de imágenes, compatible con el rollback y los tags inmutables.
 - Probar una restauración de backup y un PITR en una instancia temporal.
-- **Primer administrador (#403).** Sin él nadie puede iniciar sesión. El comando productivo todavía no existe en el backend; es un bloqueante del Go-Live.
+- **Primer administrador (#403).** Sin él nadie puede iniciar sesión; es un bloqueante del Go-Live. El comando ya está en el backend (#460) y la identidad del Job está declarada en código (T4, D4.4). Falta aplicarla y seguir el [runbook](../../../../docs/cloud/inicializacion-administrador.md), con la API y el frontend desplegados.
 - Aceptación formal del riesgo de `db-g1-small` sin SLA.
 - **IA.** Desactivar el resumen generativo requiere un flag explícito en el backend, que hoy no existe. Mientras tanto queda inutilizable por falta de configuración (`502 AI_UNAVAILABLE`); ver la nota de IA del CD.
 - **Rate limiting del login.** `LOGIN_CLIENT_IP_MODE` queda en `legacy`, el default del código y el de staging. Limitaciones actuales:

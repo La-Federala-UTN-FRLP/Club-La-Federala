@@ -63,9 +63,9 @@ El backend no se despliega si el paso 6 falla.
 
 ## Recursos necesarios
 
-### Terraform (propuesta, no aplicada)
+### Terraform (aplicado)
 
-Dos cambios en `infra/terraform/environments/prod/locals.tf` que hay que revisar en un PR antes del primer uso. El plan esperado es de **2 recursos a crear**:
+Dos cambios en `infra/terraform/environments/prod/locals.tf`, que se aplicaron antes de la fase A. Según la auditoría A3.3.2 (22/12/2026), la cuenta `federala-prod-pg-bootstrap` y la API de Cloud Run están aprovisionadas. Lo temporal (Job, secreto administrativo y permisos) sigue fuera de Terraform, y la [fase B](#7-migraciones-posteriores-y-fase-b) está pendiente. Ese plan era de **2 recursos a crear**:
 
 ```hcl
 # services: la API de Cloud Run hace falta para el Job temporal (y para T8).

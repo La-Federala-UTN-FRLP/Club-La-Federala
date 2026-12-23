@@ -5,8 +5,9 @@ Procedimiento para crear la primera cuenta ADMINISTRADOR en una base que no tien
 | Parte | Estado |
 |---|---|
 | Comando `src/scripts/inicializar-administrador` y sobre cifrado | **Implementado y probado en local**, sobre PostgreSQL 17 descartable |
-| Job de Cloud Run, identidad y permisos | **Diseñado en este documento.** No se creó ningún recurso ni permiso |
-| Ejecución en producción | **No realizada.** Las secciones de producción son operaciones futuras: ninguna verificación productiva de este documento se hizo |
+| Cuenta de servicio `federala-prod-admin-bootstrap` | **Declarada en Terraform** (`infra/terraform/environments/prod/locals.tf`, D1), sin roles. **No aplicada:** no existe en GCP hasta que el operador aplique el stack |
+| Job de Cloud Run y acceso temporal a `database-url-app` | **Diseñados en este documento,** fuera de Terraform. No se creó el Job ni se otorgó ningún permiso |
+| Primer administrador | **No creado.** Las secciones de producción son operaciones futuras: ninguna verificación productiva de este documento se hizo |
 
 Las reglas y la concurrencia están en [identidad-y-acceso.md](../architecture/identidad-y-acceso.md#implementado-en-d43c-backend-inicialización-del-primer-administrador). La decisión, en AI-081 de [AI-DECISIONS.md](../../AI-DECISIONS.md).
 
@@ -85,6 +86,7 @@ El token y el enlace nunca se imprimen.
 ## 3. Precondiciones
 
 - Migraciones aplicadas (Job `federala-prod-migrate`) y roles de PostgreSQL verificados ([infra/postgres](../../infra/postgres/README.md), fase B).
+- La cuenta `federala-prod-admin-bootstrap` aplicada por Terraform y verificada sin permisos (sección 5). Declararla en el código no la crea.
 - La API y el frontend de producción desplegados y accesibles (`https://cclf-produccion.web.app`): sin ellos no se puede usar el enlace.
 - La imagen `api` publicada en `federala-backend` incluye `dist/scripts/inicializar-administrador/cli.js` (cualquier imagen construida desde un commit que tenga este comando).
 - La persona titular está identificada, tiene un email personal del Club y está disponible para activar dentro de las 48 horas.
@@ -128,9 +130,29 @@ npx jest tests/unit/scripts/inicializar-administrador.test.ts tests/unit/archite
 npx jest -c jest.integration.config.js --runInBand tests/integration/inicializacion   # con TEST_DATABASE_URL
 ```
 
-## 5. Producción: identidad y permisos (aprobados, no aplicados)
+## 5. Producción: identidad y permisos (declarada en código, no aplicada)
 
-**Identidad aprobada: una cuenta de servicio exclusiva, `federala-prod-admin-bootstrap`, sin roles permanentes.** Se declara en `infra/terraform/environments/prod/locals.tf` junto a `federala-prod-pg-bootstrap`, en un PR de infraestructura revisado. No se creó todavía y nada de esta sección se verificó en GCP.
+**Identidad: una cuenta de servicio exclusiva, `federala-prod-admin-bootstrap`, sin roles permanentes** (aprobada en D4.3C.7, AI-081). Está declarada en `local.service_accounts` de `infra/terraform/environments/prod/locals.tf`, junto a `federala-prod-pg-bootstrap` (D1). La crea `google_service_account.workload` en el próximo `apply` del operador. **Hasta entonces no existe en GCP,** y nada de esta sección se verificó ahí.
+
+| Qué | Dónde se declara | Vida |
+|---|---|---|
+| Cuenta de servicio | Terraform (`locals.tf`) | Permanente, sin roles: queda para una reemisión futura |
+| Cloud Run Job `federala-prod-admin-bootstrap` | Fuera de Terraform (sección 6) | Desde la configuración hasta la limpieza (sección 14) |
+| `secretAccessor` sobre `database-url-app` | Fuera de Terraform (sección 6) | Ídem |
+
+**Lo que la cuenta no tiene ni debe recibir:** claves de cuenta de servicio, roles a nivel de proyecto, `roles/cloudsql.client`, Workload Identity Federation, permisos permanentes sobre secretos (no figura en `secret_accessors`) ni que el deployer actúe como ella (no figura en `deployer_act_as`). Tampoco accede nunca a `database-url-migrate`, `pg-bootstrap-admin` ni `jwt-secret`. El Job no se declara en Terraform: es temporal y su configuración incluye los datos del titular.
+
+**Antes de la sección 6, comprobar la cuenta** (futuro, solo lectura):
+
+```powershell
+$P = 'cclf-produccion'; $SA = "federala-prod-admin-bootstrap@$P.iam.gserviceaccount.com"
+gcloud iam service-accounts describe $SA --project=$P --format="value(email,disabled)"
+gcloud iam service-accounts keys list --iam-account=$SA --project=$P --managed-by=user   # sin claves
+gcloud projects get-iam-policy $P --flatten="bindings[].members" --filter="bindings.members:serviceAccount:$SA" --format="value(bindings.role)"   # vacío
+gcloud secrets get-iam-policy database-url-app --project=$P --format=json   # todavía sin la cuenta
+```
+
+**Bootstrap de PostgreSQL y bootstrap de identidad son procedimientos separados.** `federala-prod-pg-bootstrap` ([infra/postgres](../../infra/postgres/README.md)) crea y verifica los roles de PostgreSQL conectándose como `postgres`. `federala-prod-admin-bootstrap` crea la primera cuenta de la aplicación conectándose como `federala_app`. Tienen identidades, Jobs, imágenes y permisos temporales distintos, y uno no reemplaza al otro.
 
 | Alternativa descartada | Motivo |
 |---|---|
@@ -187,6 +209,7 @@ gcloud run jobs create $J --project=$P --region=$R --image=$IMG --service-accoun
   --set-env-vars="NODE_ENV=production,BOOTSTRAP_ADMIN_EMAIL=$EMAIL,BOOTSTRAP_ADMIN_NOMBRE=$NOMBRE,BOOTSTRAP_CONFIRMAR=$EMAIL,BOOTSTRAP_PUBLIC_KEY=$PUB"
 ```
 
+- **Acceso temporal, fuera de Terraform:** el `add-iam-policy-binding` es el único permiso que recibe la cuenta, y se retira en la sección 14. Los vínculos de Terraform sobre `database-url-app` son aditivos (`google_secret_manager_secret_iam_member`), así que un `plan` no muestra este vínculo ni un `apply` lo quita: si no se retira a mano, queda.
 - **Primero `verificar`:** el Job se crea con ese comando. Una ejecución sin efectos confirma la red, la identidad, el secreto y el destino.
 - **Valores con comas:** la clave pública (base64) no tiene comas. Si el nombre tiene, usá `--env-vars-file` con un YAML local fuera del repositorio.
 - **Versión del secreto:** `database-url-app:1` es la versión que usan los recursos de Terraform. Si se rotó, fijá la vigente.
@@ -310,7 +333,16 @@ gcloud secrets remove-iam-policy-binding database-url-app --project=$P --member=
 Remove-Item "$EVID\privada.pem", "$EVID\enlace.txt", "$EVID\sobre.txt" -ErrorAction SilentlyContinue
 ```
 
-La cuenta de servicio sin roles puede quedar declarada para una futura reemisión, igual que `federala-prod-pg-bootstrap`. Los logs con el sobre se borran solos al vencer su retención.
+**Comprobar la limpieza** (futuro, solo lectura):
+
+```powershell
+gcloud run jobs list --project=$P --region=$R --filter="metadata.name=$J" --format="value(metadata.name)"   # vacío
+gcloud secrets get-iam-policy database-url-app --project=$P --format=json   # solo federala-prod-web y federala-prod-expirations
+gcloud iam service-accounts keys list --iam-account=$SA --project=$P --managed-by=user   # sin claves
+```
+
+- **La cuenta de servicio no se borra:** queda declarada en Terraform y sin roles para una futura reemisión, igual que `federala-prod-pg-bootstrap`. Borrarla a mano haría que el próximo `plan` la vuelva a crear.
+- **Los logs con el sobre** se borran solos al vencer su retención.
 
 **Evidencia para conservar, sin secretos:**
 

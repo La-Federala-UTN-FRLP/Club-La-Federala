@@ -99,5 +99,12 @@ locals {
       display_name = "Federala prod - Bootstrap PostgreSQL"
       description  = "Identidad del Cloud Run Job temporal que inicializa y verifica los roles de PostgreSQL de producción."
     }
+    # Sin roles permanentes ni acceso a secretos: no figura en secret_accessors ni en
+    # deployer_act_as. Solo recibe acceso temporal a database-url-app durante el
+    # procedimiento de docs/cloud/inicializacion-administrador.md. El Job no lo crea Terraform.
+    "federala-prod-admin-bootstrap" = {
+      display_name = "Federala prod - Bootstrap administrador"
+      description  = "Identidad del Cloud Run Job temporal que inicializa el primer administrador de la aplicación en producción."
+    }
   }
 }
