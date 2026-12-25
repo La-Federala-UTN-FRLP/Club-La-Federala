@@ -6200,3 +6200,67 @@ La IA no accedió a Cloud Billing ni a GCP: registra estas operaciones según lo
 - `infra/terraform/environments/prod/README.md`: secciones *Inicialización del primer administrador*, *Matriz IAM*, *Procedimiento del próximo apply* y *Facturación y presupuestos (fuera de Terraform)*.
 - `docs/cloud/inicializacion-administrador.md`: secciones 3, 5, 6 y 14.
 - AI-076 (infraestructura productiva) y AI-081 (identidad del Job de inicialización).
+
+### AI-083 — T11.5.A: habilitación en código del uptime check productivo y consolidación documental de observabilidad
+
+**Fecha:** 2026-12-25
+**Área:** Cloud / Infraestructura como código / Observabilidad
+**Herramientas:** Cursor (Grok 4.7)
+
+#### Problema
+
+La API productiva ya respondía `/health` con HTTP 200 y las pruebas controladas T11.1 a T11.4 habían cerrado el canal, el mecanismo equivalente de HTTP y el de Jobs. El uptime check seguía desactivado en Terraform (`local.api_health_path = ""`). El README productivo todavía describía T11 como canal, dashboard y cuatro alertas de Cloud SQL, y las políticas como configuradas y sin probar.
+
+#### Prompt / intención
+
+Habilitar el uptime check reutilizando los recursos ya declarados, consolidar en el README productivo las evidencias de T11 del 25/12/2026 y registrar esta decisión. Sin `plan`, `apply`, acceso a GCP, cambios de Backend/Frontend, Jobs, Scheduler, commits ni PR.
+
+#### Propuesta generada por IA
+
+- Completar `local.api_health_path = "/health"` para que `local.create_uptime` cree `google_monitoring_uptime_check_config.api[0]` y `google_monitoring_alert_policy.uptime[0]`. No se duplican recursos.
+- Conservar período 300 s, timeout 10 s, HTTPS con validación de certificado, GET, 2xx, regiones `SOUTH_AMERICA` / `USA_VIRGINIA` / `EUROPE`, host derivado de la URI de Cloud Run, canal existente, severidad CRITICAL y la condición con `ALIGN_NEXT_OLDER`, `REDUCE_COUNT_FALSE`, umbral `> 1` y duración 60 s.
+- Documentar tres estados del uptime: declarado en código, aprovisionado en GCP y validado operativamente. En esta tarea solo se completa el primero.
+- Distinguir las pruebas con políticas temporales equivalentes del disparo real de las políticas permanentes.
+
+#### Validación humana
+
+El responsable definió el alcance T11.5.A, aportó el contexto operativo (proyecto `cclf-produccion`, 68 recursos en el último apply verificado, URLs de frontend y API, Scheduler pausado) y las evidencias de T11.1 a T11.4.B. La IA no accedió a GCP ni reprodujo esas pruebas.
+
+#### Decisión adoptada
+
+- El uptime check productivo queda habilitado **solo en código**. El `plan`, el `apply` y la validación operativa quedan a cargo del responsable.
+- Las nueve políticas permanentes no se modifican.
+- `docs/cloud/g5/observabilidad-finops.md` se conserva como documento de staging G5.3; la consolidación productiva de T11 vive en el README del stack y en esta entrada.
+
+#### Validaciones realizadas
+
+**Revisión estática (asistida por IA):**
+
+- `GET /health` sigue montado en `Backend/src/app.ts` como liveness público (`200 {"status":"ok"}`, `no-store`).
+- La configuración existente del chequeo y de su política se revisó contra la documentación pública de Cloud Monitoring. No se cambió: el patrón de alineación 1200 s / `ALIGN_NEXT_OLDER` / `REDUCE_COUNT_FALSE` es el de las políticas de ejemplo de Google. La condición cuenta series de checkers en falso, no regiones como unidad; el recuento real de series `checker_location` se confirma después del `apply`.
+- Validaciones locales: `terraform fmt -check -recursive`, `terraform init -backend=false -lockfile=readonly`, `terraform validate` y `git diff --check` sobre el stack productivo. Sin `plan` ni `apply`.
+
+**Evidencias operativas aportadas por el responsable (25/12/2026), no verificadas de nuevo por la IA:**
+
+- **T11.1:** nueve políticas activas, canal de correo, dashboard `La Federala - Producción` y series de Cloud Run y Cloud SQL (CPU, memoria, latencia, solicitudes, conexiones y almacenamiento). La ausencia de series de errores o de Jobs sin ejecuciones recientes no se trata como falla.
+- **T11.2:** recepción efectiva de notificaciones de Cloud Monitoring en el correo de infraestructura del Club. No se provocaron fallos de Cloud SQL.
+- **T11.3:** política temporal equivalente a HTTP 5xx con 4xx; ocho solicitudes sin autenticación, todas HTTP 401; umbral superado; notificación a las 18:49 hora argentina; política temporal eliminada. No se provocaron 5xx ni se disparó la política permanente HTTP 5xx.
+- **T11.4:** Job temporal `federala-prod-alerttest-fail`, cuenta `federala-prod-alerttest` sin roles, comando `node -e "process.exit(1)"`; ejecución `federala-prod-alerttest-fail-l8bzq` con exit 1; la política temporal detectó `completed_execution_count` con `result = failed`; notificación a las 19:02 hora argentina. No se ejecutó el Job de vencimientos ni se activó Scheduler.
+- **T11.4.B:** limpieza de políticas temporales, Job y cuenta de prueba. Inventario posterior: 9 políticas permanentes, 0 temporales, Jobs `federala-prod-migrate` y `federala-prod-expirations`, sin identidad temporal residual.
+- Último apply verificado: 68 recursos. `/health` productivo con HTTP 200.
+
+No se proporcionaron IDs de incidente; no se inventaron.
+
+#### Pendientes
+
+- `plan` y `apply` del operador. Plan esperado: 2 a crear (`google_monitoring_uptime_check_config.api[0]` y `google_monitoring_alert_policy.uptime[0]`), 0 a modificar y 0 a destruir. Tras el apply: 70 recursos, 10 políticas permanentes y 1 uptime check, a confirmar con el plan real.
+- Validación operativa del uptime: recurso creado, series `check_passed` y política presente. No forzar una caída de la API.
+- Validación de la alerta de Scheduler cuando se autorice activarlo.
+- Cloud SQL, latencia y memoria siguen sin disparo intencional.
+
+#### Evidencia / archivos relacionados
+
+- `infra/terraform/environments/prod/monitoring.tf`
+- `infra/terraform/environments/prod/README.md` (secciones *Cloud Monitoring (T11)*, *Procedimiento del próximo apply* y *Pendientes antes del Go-Live*)
+- `Backend/src/app.ts` (`GET /health`)
+- AI-076 (T11 original)
