@@ -633,7 +633,7 @@ La API y el frontend nuevos se publican juntos: ninguno funciona con la versión
 ## Pendiente
 
 - **Validar D4.2 en staging** ([qué falta comprobar](#firebase-hosting-qué-falta-comprobar)). Hasta entonces #407 sigue abierto.
-- **Primer administrador en producción (#403):** el comando y el [runbook](../cloud/inicializacion-administrador.md) están listos. Falta aprobar y declarar la identidad `federala-prod-admin-bootstrap`, y ejecutar el procedimiento.
+- **Primer administrador en producción (#403):** el comando y el [runbook](../cloud/inicializacion-administrador.md) están listos. La identidad `federala-prod-admin-bootstrap` está declarada en Terraform y aprovisionada, según la evidencia del responsable. Falta ejecutar el procedimiento.
 - **Despliegue de identidad:** D4.1 a D4.3 se despliegan juntas al completar D4.3C y validar D4.4 (permisos efectivos de PostgreSQL y límites en Cloud Run).
 - Límite de intentos por origen en Cloud Run: requiere validar la IP del cliente en la topología definitiva.
 

@@ -14,9 +14,10 @@ locals {
   mon_migrate_job     = "federala-prod-migrate"
   mon_scheduler_job   = "federala-prod-expirations-daily"
 
-  # Ruta del health check para el uptime check. Vacía: no se crea. Completarla solo cuando la
-  # API exista y la ruta se haya confirmado contra la API desplegada (staging expone /health).
-  api_health_path = ""
+  # Ruta del health check para el uptime check. GET /health es liveness público del backend
+  # (Backend/src/app.ts) y el responsable confirmó HTTP 200 contra la API productiva.
+  # Vacía: no se crea el chequeo ni su política.
+  api_health_path = "/health"
   create_uptime   = local.create_api && local.api_health_path != ""
 
   # 80 % del límite de crecimiento automático del disco, en bytes. Cloud SQL informa la
@@ -247,9 +248,10 @@ resource "google_monitoring_alert_policy" "scheduler_attempt" {
   depends_on = [google_project_service.apis]
 }
 
-# Uptime check de la API: preparado y desactivado hasta completar local.api_health_path.
-# Antes de activarlo, revisar la ventana de evaluación de su política (alineación de 1200 s
-# con ALIGN_NEXT_OLDER, duración de 60 s) frente al período de 300 s del chequeo.
+# Uptime check de la API: habilitado en código (T11.5.A) con local.api_health_path = "/health".
+# El apply y la validación operativa quedan pendientes: este cambio no aprovisiona GCP.
+# Ventana de la política: alineación de 1200 s con ALIGN_NEXT_OLDER y duración de 60 s,
+# frente al período de 300 s del chequeo (patrón recomendado por Google para check_passed).
 # Tres regiones (el mínimo) cada 5 minutos: unas 26 000 ejecuciones al mes.
 resource "google_monitoring_uptime_check_config" "api" {
   count = local.create_uptime ? 1 : 0
