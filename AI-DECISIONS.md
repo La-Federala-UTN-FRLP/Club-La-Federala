@@ -6253,7 +6253,7 @@ No se proporcionaron IDs de incidente; no se inventaron.
 
 #### Pendientes
 
-- `plan` y `apply` del operador. Plan esperado: 2 a crear (`google_monitoring_uptime_check_config.api[0]` y `google_monitoring_alert_policy.uptime[0]`), 0 a modificar y 0 a destruir. Tras el apply: 70 recursos, 10 políticas permanentes y 1 uptime check, a confirmar con el plan real.
+- `plan` y `apply` del operador. Plan esperado: 2 a crear (`google_monitoring_uptime_check_config.api[0]` y `google_monitoring_alert_policy.uptime[0]`), 0 a modificar y 0 a destruir. Tras el apply: 70 recursos, 10 políticas permanentes y 1 uptime check, a confirmar con el plan real. Antes, verificar `alert_email` y la posible diferencia en el nombre de la revisión de la API (README, *Procedimiento del próximo apply*).
 - Validación operativa del uptime: recurso creado, series `check_passed` y política presente. No forzar una caída de la API.
 - Validación de la alerta de Scheduler cuando se autorice activarlo.
 - Cloud SQL, latencia y memoria siguen sin disparo intencional.
@@ -6262,5 +6262,8 @@ No se proporcionaron IDs de incidente; no se inventaron.
 
 - `infra/terraform/environments/prod/monitoring.tf`
 - `infra/terraform/environments/prod/README.md` (secciones *Cloud Monitoring (T11)*, *Procedimiento del próximo apply* y *Pendientes antes del Go-Live*)
+- `docs/cloud/inicializacion-administrador.md` y `docs/architecture/identidad-y-acceso.md` (estado de `federala-prod-admin-bootstrap`)
 - `Backend/src/app.ts` (`GET /health`)
 - AI-076 (T11 original)
+
+**Ajustes de la revisión de la PR #466 (26/12/2026), asistidos por Claude Code (Opus 5.6):** estado de los recursos ya aplicados, límites y tiempos del uptime check, costo de las políticas y controles previos al `plan`. Solo documentación, sin acceso a GCP.

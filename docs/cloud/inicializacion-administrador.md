@@ -5,7 +5,7 @@ Procedimiento para crear la primera cuenta ADMINISTRADOR en una base que no tien
 | Parte | Estado |
 |---|---|
 | Comando `src/scripts/inicializar-administrador` y sobre cifrado | **Implementado y probado en local**, sobre PostgreSQL 17 descartable |
-| Cuenta de servicio `federala-prod-admin-bootstrap` | **Declarada en Terraform** (`infra/terraform/environments/prod/locals.tf`, D1), sin roles. **No aplicada:** no existe en GCP hasta que el operador aplique el stack |
+| Cuenta de servicio `federala-prod-admin-bootstrap` | **Declarada en Terraform** (`infra/terraform/environments/prod/locals.tf`, D1), sin roles. Aprovisionada: incluida en los 68 recursos del último `apply` (evidencia del responsable). Falta comprobarla con la sección 5 |
 | Job de Cloud Run y acceso temporal a `database-url-app` | **Diseñados en este documento,** fuera de Terraform. No se creó el Job ni se otorgó ningún permiso |
 | Primer administrador | **No creado.** Las secciones de producción son operaciones futuras: ninguna verificación productiva de este documento se hizo |
 
@@ -130,9 +130,9 @@ npx jest tests/unit/scripts/inicializar-administrador.test.ts tests/unit/archite
 npx jest -c jest.integration.config.js --runInBand tests/integration/inicializacion   # con TEST_DATABASE_URL
 ```
 
-## 5. Producción: identidad y permisos (declarada en código, no aplicada)
+## 5. Producción: identidad y permisos
 
-**Identidad: una cuenta de servicio exclusiva, `federala-prod-admin-bootstrap`, sin roles permanentes** (aprobada en D4.3C.7, AI-081). Está declarada en `local.service_accounts` de `infra/terraform/environments/prod/locals.tf`, junto a `federala-prod-pg-bootstrap` (D1). La crea `google_service_account.workload` en el próximo `apply` del operador. **Hasta entonces no existe en GCP,** y nada de esta sección se verificó ahí.
+**Identidad: una cuenta de servicio exclusiva, `federala-prod-admin-bootstrap`, sin roles permanentes** (aprobada en D4.3C.7, AI-081). Está declarada en `local.service_accounts` de `infra/terraform/environments/prod/locals.tf`, junto a `federala-prod-pg-bootstrap` (D1). La crea `google_service_account.workload` y está incluida en los 68 recursos del último `apply` (evidencia del responsable). **Las comprobaciones de esta sección todavía no se registraron:** hacerlas antes de seguir.
 
 | Qué | Dónde se declara | Vida |
 |---|---|---|

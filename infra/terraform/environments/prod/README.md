@@ -6,10 +6,10 @@ Tareas T3-T7 (issues #314 y #418). Configuración raíz del entorno productivo e
 |---|---|---|
 | T3-T7 | Red, Cloud SQL, bucket, secretos, Artifact Registry, WIF e IAM | Aprovisionado. Al cierre de esa etapa el estado tenía 39 recursos, incluidas la API de Cloud Run y `federala-prod-pg-bootstrap` |
 | T8-T9 | API de Cloud Scheduler y permisos IAM que no dependen de una imagen (`serviceAccountUser` del deployer y `serviceAccountTokenCreator` del agente de Scheduler) | Aprovisionado (AI-076) |
-| T8-T9 | API, Job de migraciones, Job de vencimientos, Scheduler e IAM de esos recursos | Código listo. Sin digests: no existen en GCP |
-| T10 | Firebase Hosting: APIs `firebase` y `firebasehosting`, CORS del bucket y `roles/firebasehosting.admin` del deployer | Aprovisionado (AI-076). El frontend no está publicado |
+| T8-T9 | API, Job de migraciones, Job de vencimientos, Scheduler e IAM de esos recursos | Aprovisionado: incluido en los 68 recursos del último `apply` (evidencia del responsable). El Scheduler está pausado |
+| T10 | Firebase Hosting: APIs `firebase` y `firebasehosting`, CORS del bucket y `roles/firebasehosting.admin` del deployer | Aprovisionado (AI-076). Frontend publicado el 25/12/2026 con la operación `hosting` de Production CD ([run 51833611122](https://github.com/La-Federala-UTN-FRLP/Club-La-Federala/actions/runs/51833611122)) |
 | T11 | Canal email, dashboard, 9 políticas permanentes de alerta y uptime check | Canal, dashboard y las 9 políticas permanentes están aprovisionados (evidencia del responsable, 25/12/2026). El uptime check y su política quedan **declarados en código** (T11.5.A, AI-083); el `plan`, el `apply` y la validación operativa están pendientes |
-| T4 — Ampliación de IAM para la inicialización del administrador productivo (D4.4, #403) | Cuenta `federala-prod-admin-bootstrap`, sin roles ([primer administrador](#inicialización-del-primer-administrador)) | **Declarada en código, no aplicada.** No existe en GCP hasta que el operador aplique |
+| T4 — Ampliación de IAM para la inicialización del administrador productivo (D4.4, #403) | Cuenta `federala-prod-admin-bootstrap`, sin roles ([primer administrador](#inicialización-del-primer-administrador)) | Aprovisionada: incluida en los 68 recursos del último `apply` (evidencia del responsable). El Job y el primer administrador siguen pendientes |
 
 **No crea** Firebase ni Vertex AI. Los usuarios de PostgreSQL y las versiones de secretos siguen fuera de Terraform. Vertex permanece deshabilitado: no se habilita `aiplatform` ni se otorgan permisos de predicción.
 
@@ -40,7 +40,7 @@ Los dos stacks tienen estados y bloqueos separados en el mismo bucket. Los prefi
 |---|---|---|---|
 | `apis.tf` | `google_project_service.apis` | Ver [APIs](#apis) | 15 aplicadas: 11 en T3-T7, `cloudscheduler` en T8-T9, `firebase` y `firebasehosting` en T10, `monitoring` en T11 |
 | `network.tf` | VPC, subred, rango PSA y conexión PSA | `federala-prod-vpc`, `federala-prod-subnet`, `federala-prod-psa-range` | 4 |
-| `iam.tf` | Cuentas de servicio | `federala-prod-*` | 7 declaradas: 6 aprovisionadas y `federala-prod-admin-bootstrap` pendiente de `apply` |
+| `iam.tf` | Cuentas de servicio | `federala-prod-*` | 7, aplicadas (incluye `federala-prod-admin-bootstrap`) |
 | `iam.tf` | Rol personalizado y su vínculo | `federalaUrlSigner` | 2 |
 | `iam.tf` | `roles/firebasehosting.admin` del deployer, sobre el proyecto | `federala-prod-deployer` | 1, aplicado en T10 |
 | `database.tf` | Instancia y base de datos | `federala-prod-db`, `federala_production` | 2 |
@@ -51,8 +51,8 @@ Los dos stacks tienen estados y bloqueos separados en el mismo bucket. Los prefi
 | `run.tf` | `serviceAccountUser` del deployer y `serviceAccountTokenCreator` del agente de Scheduler | Cuentas web, migrate, expirations y scheduler | 4, aplicados en T8-T9 |
 | `monitoring.tf` | Canal email, dashboard y 9 políticas permanentes de alerta | `Federala Prod - *`, `La Federala - Producción` | 11 aplicados: canal, dashboard, 4 de Cloud SQL, 3 de la API, Job de vencimientos y Scheduler |
 | `monitoring.tf` | Uptime check de la API y su política | `Federala Prod - API health`, `Federala Prod - API - Uptime check` | 2 declarados en código (T11.5.A). No existen en GCP hasta el `apply` |
-| `run.tf` | Job de migraciones y su `run.developer` | `federala-prod-migrate` | 0 hasta el digest `migrate` |
-| `run.tf` | API, Job de vencimientos, Scheduler pausado e IAM de esos recursos | `federala-prod-api`, `federala-prod-expirations`, `federala-prod-expirations-daily` | 0 hasta el digest `api` y el origen |
+| `run.tf` | Job de migraciones y su `run.developer` | `federala-prod-migrate` | 2, aplicados en T9 |
+| `run.tf` | API, Job de vencimientos, Scheduler pausado e IAM de esos recursos | `federala-prod-api`, `federala-prod-expirations`, `federala-prod-expirations-daily` | 7, aplicados en T8-T9: API, Job, Scheduler y 4 vínculos IAM |
 
 **Auditoría A3.3.2 (22/12/2026), según la evidencia del responsable:** el estado del bootstrap tiene **1 recurso** y el de producción **53**. Los 39 recursos y el plan de 5 incorporaciones (la API de Scheduler y 4 vínculos IAM) que figuraban aquí corresponden a la etapa T3-T7, antes de aplicar T8-T11.
 
@@ -127,7 +127,7 @@ El runbook completo está en [docs/cloud/inicializacion-administrador.md](../../
 
 | Pieza | Dónde | Estado |
 |---|---|---|
-| Cuenta `federala-prod-admin-bootstrap` | `locals.tf` (`service_accounts`), creada por `google_service_account.workload` | **Declarada en código, no aplicada.** Hasta el `apply` del operador no existe en GCP |
+| Cuenta `federala-prod-admin-bootstrap` | `locals.tf` (`service_accounts`), creada por `google_service_account.workload` | Aprovisionada: incluida en los 68 recursos del último `apply` (evidencia del responsable). Antes de usarla, comprobarla con la sección 5 del runbook |
 | Cloud Run Job `federala-prod-admin-bootstrap` | Fuera de Terraform, lo crea el operador con `gcloud` | No creado. Se borra al terminar |
 | `secretAccessor` de la cuenta sobre `database-url-app` | Fuera de Terraform, lo otorga el operador | No otorgado. Se retira al terminar |
 | Primer administrador | Base `federala_production` | No creado |
@@ -500,7 +500,7 @@ Decisiones:
 
 - **Conexiones.** El umbral no se compara con cada muestra, sino con la media por minuto (`ALIGN_MEAN`, 60 s) de cada base, sumada entre bases. Con muestras enteras de un minuto, `> 34,5` equivale en la práctica a `≥ 35`; si llegara más de una muestra por período, la media podría quedar por debajo de un pico real. `num_backends` informa una serie por base: la suma incluye `postgres` y `cloudsqladmin`, que también ocupan `max_connections` (50).
 - **Disco.** `disk/utilization` se mide contra el tamaño aprovisionado en ese momento. Con crecimiento automático, el disco puede ampliarse y la utilización bajar, sin que eso avise del techo de 40 GB. Por eso se agrega una segunda política sobre los bytes usados frente a `disk_autoresize_limit`, que se toma de `database.tf`.
-- **Latencia.** El p95 se calcula sobre ventanas de 5 minutos para que pocas solicitudes no produzcan picos aislados. Con mínimo 0 instancias, los arranques en frío entran en la medición. Si generan alertas sin falla real, subir el umbral o la ventana.
+- **Latencia.** El p95 se calcula sobre ventanas de 5 minutos para que pocas solicitudes no produzcan picos aislados. Con mínimo 0 instancias, los arranques en frío entran en la medición. Si generan alertas sin falla real, subir el umbral o la ventana. El uptime check suma unas 3 solicitudes rápidas a `/health` cada 5 minutos: con poco tráfico pueden bajar el p95 y ocultar lentitud en otras rutas.
 - **Job.** Solo se alerta el Job de vencimientos. El de migraciones lo ejecuta `production-cd.yml`, que ya falla de forma visible. Ambos aparecen en el dashboard.
 - **Scheduler.** Mismo filtro de log que staging. El Scheduler está pausado, así que no hay intentos ni alertas hasta activarlo. La validación operativa de esa política queda pendiente de esa autorización.
 - **Uptime.** La condición cuenta series de checkers en falso, no “regiones” como unidad. Con `SOUTH_AMERICA`, `USA_VIRGINIA` y `EUROPE`, la documentación vigente de Google describe un checker por cada una de esas regiones; `USA` sí agrupa tres. Tras el `apply` hay que confirmar en Metrics Explorer cuántas series `checker_location` aparecen. El umbral `> 1` exige al menos dos series en falso.
@@ -536,6 +536,8 @@ T11.5.A deja el chequeo **declarado en código**: `local.api_health_path = "/hea
 
 `GET /health` es liveness público del backend (`Backend/src/app.ts`: `200 {"status":"ok"}`, `Cache-Control: no-store`). El responsable confirmó HTTP 200 contra la API productiva. El chequeo usa HTTPS, valida el certificado, método GET, acepta 2xx, timeout de 10 s y período de 300 s. El host sale de la URI de `federala-prod-api`. Regiones: `SOUTH_AMERICA`, `USA_VIRGINIA` y `EUROPE` (el mínimo de tres checkers según la documentación vigente). Unas 26 000 ejecuciones al mes si se confirman tres checkers.
 
+**Qué no detecta.** `/health` no consulta la base ni otros servicios: si Cloud SQL se cae, sigue respondiendo 200 y este chequeo no avisa. Ese caso se ve en los errores 5xx de la API, si hay tráfico, y en el estado de la instancia.
+
 Revisión de la política (sin cambiarla en T11.5.A):
 
 - Período del chequeo 300 s y `alignment_period` 1200 s: la ventana de 20 min cubre varios ciclos y el desfase entre checkers. Es el patrón de las políticas de ejemplo de Google para `check_passed`.
@@ -544,6 +546,9 @@ Revisión de la política (sin cambiarla en T11.5.A):
 - Umbral `COMPARISON_GT` 1: hacen falta al menos dos series en falso. Duración 60 s.
 - Sin `evaluation_missing_data`: la ausencia de métricas no abre incidente. Tras el `apply` puede haber un intervalo sin series hasta el primer ciclo de checkers.
 - Cada región seleccionada no equivale necesariamente a una única serie: la métrica se etiqueta por `checker_location`. Confirmar el recuento real después del aprovisionamiento.
+- **Tiempo de aviso estimado: entre 5 y 14 minutos** desde la caída. Son hasta 5 min para que fallen dos checkers, 1 min de duración, unos 2 min de demora de la métrica y hasta 5,5 min de cálculo de la alerta, más la entrega del correo. El cierre tarda un tiempo similar desde la recuperación. Es una estimación según la documentación de Google, sin medir.
+- La alineación de 1200 s no retrasa el aviso: se usa el resultado más reciente de cada checker. Solo influye si un checker deja de informar, porque su último resultado cuenta hasta 20 minutos.
+- Arranque en frío: con mínimo 0 instancias, un arranque de más de 10 s hace fallar ese chequeo. Para abrir un incidente tendría que afectar a dos checkers en la misma ronda.
 
 ### Configuradas frente a probadas
 
@@ -568,7 +573,7 @@ No se registran IDs de incidente: no fueron proporcionados. Las políticas tempo
 |---|---|
 | Métricas de sistema (Cloud Run, Cloud SQL, uptime) | Sin cargo |
 | Dashboard y canal email | Sin cargo |
-| Políticas de alerta | Hoy sin cargo. Google anunció que empezará a cobrar no antes del 1 de septiembre de 2027: USD 0,35 por mes por referencia a métrica, más USD 0,50 por millón de puntos devueltos. Hoy hay 9 referencias permanentes; con la política de uptime serán 10, unos USD 3,50 por mes desde esa fecha. Las condiciones de log no devuelven puntos |
+| Políticas de alerta | Hoy sin cargo. Google anunció que empezará a cobrar no antes del 1 de septiembre de 2027: USD 0,35 por mes por referencia a métrica, más USD 0,50 por millón de puntos devueltos. Son 8 referencias (4 de Cloud SQL, 3 de la API y la del Job de vencimientos), unos USD 2,80 por mes desde esa fecha, más los puntos. La política de uptime no suma: Google no cobra las que usan métricas de Uptime. La del Scheduler es una condición de log, sin referencia a métrica ni puntos |
 | Uptime check (declarado; pendiente de `apply`) | 1 millón de ejecuciones gratis por proyecto; unas 26 000 al mes si hay tres checkers. Costo indirecto: cada chequeo es una solicitud a Cloud Run (puede despertar una instancia) y una entrada en el log de solicitudes |
 | Logs | Se usan los que ya se ingieren (Scheduler y Cloud Run). No se agregan sinks ni retención extra |
 
@@ -610,6 +615,8 @@ Quedan **pendientes las validaciones productivas**, que Infra CI no ejecuta: aut
 
 El último estado operativo conocido, según el responsable, tiene **68 recursos**. T11.5.A solo habilita en código el uptime check y su política.
 
+**Antes del plan, verificar que `terraform.tfvars` tenga `alert_email` con la dirección del canal actual.** Ese archivo está fuera de Git y la variable tiene default vacío. Si falta, el plan destruye el canal, modifica las 9 políticas permanentes y crea la de uptime sin canal (2 a crear, 9 a modificar y 1 a destruir): no aplicarlo.
+
 ```bash
 cd infra/terraform/environments/prod
 terraform fmt -check
@@ -622,6 +629,8 @@ terraform plan -out=prod.tfplan
 - `google_monitoring_alert_policy.uptime[0]`
 
 Tras un `apply` satisfactorio se esperan **70 recursos**, **10 políticas permanentes** de Monitoring y **1 uptime check**. Es una expectativa por revisión estática y por el último estado informado, sin ningún `plan` ejecutado en esta tarea. Si el plan real propone algo más, se detiene y se revisa la diferencia antes de aplicar.
+
+**Diferencia posible en la API.** El CD despliega con `gcloud run deploy`, que puede fijar el nombre de la revisión en la plantilla del servicio. `run.tf` no declara ese campo (`template[0].revision`) ni lo ignora. Si no hubo un `apply` después del último `deploy` (25/12/2026), el plan puede mostrar 1 modificación en `google_cloud_run_v2_service.api[0]` que quita ese nombre. Aplicarla crearía una revisión nueva sin tráfico. También en ese caso hay que detenerse y revisar que sea el único cambio antes de decidir.
 
 **Si el `apply` termina parcialmente.** Los recursos ya creados quedan registrados en el estado y los demás no. Nunca hay que reaplicar el plan guardado. Antes de reintentar:
 
@@ -652,7 +661,7 @@ Este bloque **agrega costo recurrente desde el aprovisionamiento**, aunque todav
 | Secret Manager | Por versión activa y por accesos |
 | VPC, PSA, WIF, IAM, roles y cuentas de servicio | Sin costo directo |
 
-Cloud Run con mínimo 0 no reserva instancias. El Scheduler pausado no dispara el Job. El costo de esas piezas aparece cuando haya tráfico, cuando el Job de migraciones se ejecute o cuando se active el Scheduler.
+Cloud Run con mínimo 0 no reserva instancias. El Scheduler pausado no dispara el Job. El costo de esas piezas aparece cuando haya tráfico, cuando el Job de migraciones se ejecute o cuando se active el Scheduler. Con el uptime check aplicado, la API recibe tráfico constante (unas 26 000 solicitudes al mes) y es probable que casi siempre haya una instancia activa.
 
 ## Facturación y presupuestos (fuera de Terraform)
 
@@ -686,7 +695,7 @@ La facturación no la administra este stack ni ningún otro: no hay recursos `go
 - Firebase Hosting (T12).
 - Política de retención de imágenes, compatible con el rollback y los tags inmutables.
 - Probar una restauración de backup y un PITR en una instancia temporal.
-- **Primer administrador (#403).** Sin él nadie puede iniciar sesión; es un bloqueante del Go-Live. El comando ya está en el backend (#460) y la identidad del Job está declarada en código (T4, D4.4). Falta aplicarla y seguir el [runbook](../../../../docs/cloud/inicializacion-administrador.md), con la API y el frontend desplegados.
+- **Primer administrador (#403).** Sin él nadie puede iniciar sesión; es un bloqueante del Go-Live. El comando ya está en el backend (#460) y la identidad del Job está aprovisionada (T4, D4.4; evidencia del responsable). Falta seguir el [runbook](../../../../docs/cloud/inicializacion-administrador.md), con la API y el frontend desplegados.
 - Aceptación formal del riesgo de `db-g1-small` sin SLA.
 - **IA.** Desactivar el resumen generativo requiere un flag explícito en el backend, que hoy no existe. Mientras tanto queda inutilizable por falta de configuración (`502 AI_UNAVAILABLE`); ver la nota de IA del CD.
 - **Rate limiting del login.** `LOGIN_CLIENT_IP_MODE` queda en `legacy`, el default del código y el de staging. Limitaciones actuales:
