@@ -196,8 +196,14 @@ export function getVentas({ desde, hasta, fraccion } = {}) {
  *     cuotaId: number, ventaId: number, ventaNumero: string, loteId: number,
  *     loteNumero: number|null, fraccion: number, numeroCuota: number, cantidadCuotas: number, fechaVencimiento: string,
  *     diasAtraso: number, tramo: "1-30"|"31-60"|"+60", saldoPendiente: string, enlace: string
+ *   }>,
+ *   ventasEnRevision: Array<{
+ *     ventaId: number, ventaNumero: string, loteId: number, loteNumero: number|null,
+ *     fraccion: number, causa: string, enlace: string
  *   }>
- * }>}
+ * }>} `ventasEnRevision` son las ventas que quedaron fuera del saldo, los tramos y las filas porque
+ *   su financiación requiere revisión: vienen sin importes y con la `causa` como código (ver
+ *   utils/causaRevision.js). Vacío si no hay.
  */
 export function getCuotasVencidas({ moneda, fraccion } = {}) {
   return getReporte(
