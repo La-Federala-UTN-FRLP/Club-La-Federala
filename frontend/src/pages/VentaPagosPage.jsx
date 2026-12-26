@@ -16,6 +16,7 @@ import Can from "../components/Can";
 import { PERMISSIONS } from "../lib/auth/rbac";
 import { fmtMonto, fmtMontoSinMoneda } from "../utils/pagoUtils";
 import { senaEnOtraMoneda } from "../utils/ventaState";
+import { CAUSA_REVISION_TEXTO } from "../utils/causaRevision";
 import NiceSelect from "../components/Base/NiceSelect";
 import "../components/Cards/Base/cards.css";
 import "../styles/venta-pagos.css";
@@ -42,21 +43,6 @@ const ORIGEN_PLAN_LABEL = {
 export const TEXTO_OPERACION_HISTORICA = "Operación histórica — motivo no registrado";
 /** Importe que el servidor no puede determinar (más de un plan vigente, AI-063). */
 export const TEXTO_NO_DETERMINABLE = "No determinable";
-
-/** Causa de la revisión que informa el servidor (#315, AI-063). */
-const CAUSA_REVISION_TEXTO = {
-  MULTIPLES_PLANES_VIGENTES:
-    "hay más de un plan de pago marcado como vigente y no se puede determinar cuál rige la deuda",
-  CADENA_FINANCIACION_INCOMPLETA:
-    "falta una versión en su historial de planes de pago (no está la versión inicial o hay un salto entre versiones)",
-  PLAN_INICIAL_NO_COINCIDE: "el plan inicial no coincide con el monto de la venta menos la seña de la reserva",
-  CORRECCION_MONTO_INCONSISTENTE:
-    "una corrección de monto registrada no coincide con sus planes o con el monto actual de la venta",
-  REEMPLAZO_NO_CONSERVA_SALDO:
-    "una versión del plan no coincide con el saldo que quedaba en la versión anterior (cuotas y recargos menos pagos)",
-  CUOTAS_NO_COINCIDEN_CON_PLAN: "las cuotas de una versión del plan no suman el importe de ese plan (sin contar recargos)",
-  MONEDA_PLANES_DISTINTAS: "las versiones del plan de pago no están todas en la misma moneda",
-};
 
 // Comprador: nombre + apellido o razón social
 const getCompradorLabel = (comprador) => {
