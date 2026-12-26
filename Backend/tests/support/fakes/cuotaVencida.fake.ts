@@ -1,8 +1,10 @@
 /**
- * Fake del delegate `cuotaPlanPago` de Prisma para el reporte de cuotas vencidas (CCLF-55).
+ * Fake de Prisma para el reporte de cuotas vencidas (CCLF-55, #436).
  *
  * Evalúa sobre un set en memoria (cuotas → plan → venta → lote → fracción) el `where`, el `select` y
- * el `orderBy` que arma el service, para comparar los totales con un conteo manual del set.
+ * el `orderBy` que arma el service, para comparar los totales con un conteo manual del set. También da
+ * los delegates de la evaluación de la financiación por lote (`evaluarBasesFinanciacion`) y la transacción
+ * REPEATABLE READ de solo lectura en la que corre todo: fuera de ella no se puede consultar.
  *
  * Soporta solo la forma de consulta del reporte y falla ante cualquier otra: si el service cambia o
  * quita un filtro, el test lo nota en vez de ignorarlo.
@@ -18,14 +20,29 @@ export interface VentaCuotasFixture {
     loteId: number;
     estado: EstadoVenta;
     estadoOperativo: EstadoOperativo;
+    monto: string;
+    moneda: Moneda;
 }
 
+/**
+ * El set solo lista las cuotas que ejercitan el filtro del reporte, así que los importes del plan van
+ * declarados y no se derivan de ellas: un test puede cargar un subconjunto de cuotas sin volver
+ * incoherente la financiación.
+ */
 export interface PlanCuotasFixture {
     id: number;
     ventaId: number;
+    version: number;
     estadoPlan: EstadoPlanPago;
+    esVigente: boolean;
     moneda: Moneda;
     cantidadCuotas: number;
+    /** Importe del plan (sin anticipo ni recargos). */
+    total: string;
+    /** Σ montoOriginal de todas las cuotas del plan (= exigible: el set no tiene recargos). */
+    capitalCuotas: string;
+    /** Σ pagos imputados al plan. */
+    pagado: string;
 }
 
 export interface CuotaFixture {
@@ -59,6 +76,8 @@ const SELECT_ESPERADO = {
                 select: {
                     id: true,
                     numero: true,
+                    monto: true,
+                    moneda: true,
                     loteId: true,
                     lote: { select: { numero: true, fraccion: { select: { numero: true } } } },
                 },
@@ -86,6 +105,15 @@ function soloClaves(obj: unknown, obligatorias: string[], opcionales: string[] =
 
 const escalar = (v: unknown, que: string): string => (typeof v === 'string' ? v : noSoportado(`${que} no escalar`));
 
+/** Verifica que la consulta sea exactamente la esperada, salvo los ids de venta, y los devuelve. */
+function idsDeVenta(que: string, args: unknown, esperada: (ventaId: unknown) => unknown): Set<number> {
+    const { where } = args as { where: { ventaId?: { in?: number[] }; planPago?: { ventaId?: { in?: number[] } } } };
+    const ids = where.ventaId?.in ?? where.planPago?.ventaId?.in;
+    if (!Array.isArray(ids)) return noSoportado(`${que}: where ${JSON.stringify(where)}`);
+    if (JSON.stringify(args) !== JSON.stringify(esperada({ in: ids }))) noSoportado(`${que}: ${JSON.stringify(args)}`);
+    return new Set(ids);
+}
+
 export function crearPrismaCuotasFake() {
     let datos: DatosCuotas = { fracciones: [], lotes: [], ventas: [], planes: [], cuotas: [] };
 
@@ -103,8 +131,9 @@ export function crearPrismaCuotasFake() {
         if (Date.parse(c.fechaVencimiento) >= (venc.lt as Date).getTime()) return false;
 
         const plan = buscar(datos.planes, c.planId, 'Plan');
-        const wPlan = soloClaves(w.planPago, ['estadoPlan', 'moneda', 'venta']);
-        if (plan.estadoPlan !== escalar(wPlan.estadoPlan, 'estadoPlan')) return false;
+        const wPlan = soloClaves(w.planPago, ['esVigente', 'moneda', 'venta']);
+        if (wPlan.esVigente !== true) noSoportado('esVigente distinto de true');
+        if (!plan.esVigente) return false;
         if (plan.moneda !== escalar(wPlan.moneda, 'moneda')) return false;
 
         const venta = buscar(datos.ventas, plan.ventaId, 'Venta');
@@ -145,6 +174,8 @@ export function crearPrismaCuotasFake() {
                             venta: {
                                 id: venta.id,
                                 numero: venta.numero,
+                                monto: new Prisma.Decimal(venta.monto),
+                                moneda: venta.moneda,
                                 loteId: venta.loteId,
                                 lote: { numero: lote.numero, fraccion: { numero: fraccion.numero } },
                             },
@@ -152,10 +183,94 @@ export function crearPrismaCuotasFake() {
                     };
                 });
         }),
+        groupBy: jest.fn(async (args: unknown) => {
+            const ids = idsDeVenta('cuotaPlanPago.groupBy', args, (ventaId) => ({
+                by: ['planPagoId'], where: { planPago: { ventaId } }, _sum: { montoTotalExigible: true, montoOriginal: true },
+            }));
+            return datos.planes.filter((p) => ids.has(p.ventaId)).map((p) => ({
+                planPagoId: p.id,
+                _sum: { montoTotalExigible: new Prisma.Decimal(p.capitalCuotas), montoOriginal: new Prisma.Decimal(p.capitalCuotas) },
+            }));
+        }),
     };
 
+    const planPago = {
+        findMany: jest.fn(async (args: unknown) => {
+            const ids = idsDeVenta('planPago.findMany', args, (ventaId) => ({
+                where: { ventaId },
+                select: {
+                    id: true, version: true, montoTotalPlanificado: true, montoAnticipo: true, tipoFinanciacion: true,
+                    moneda: true, origen: true, esVigente: true, ventaId: true,
+                },
+            }));
+            return datos.planes.filter((p) => ids.has(p.ventaId)).map((p) => ({
+                id: p.id,
+                version: p.version,
+                montoTotalPlanificado: new Prisma.Decimal(p.total),
+                montoAnticipo: new Prisma.Decimal(0),
+                tipoFinanciacion: 'CUOTAS_FIJAS',
+                moneda: p.moneda,
+                origen: p.version === 1 ? 'INICIAL' : 'REFINANCIACION',
+                esVigente: p.esVigente,
+                ventaId: p.ventaId,
+            }));
+        }),
+    };
+
+    const pagoRegistrado = {
+        groupBy: jest.fn(async (args: unknown) => {
+            const ids = idsDeVenta('pagoRegistrado.groupBy', args, (ventaId) => ({
+                by: ['ventaId', 'planPagoId'], where: { ventaId }, _sum: { monto: true },
+            }));
+            return datos.planes
+                .filter((p) => ids.has(p.ventaId) && Number(p.pagado) > 0)
+                .map((p) => ({ ventaId: p.ventaId, planPagoId: p.id, _sum: { monto: new Prisma.Decimal(p.pagado) } }));
+        }),
+    };
+
+    // El set no tiene correcciones de monto ni reservas consumidas.
+    const correccionMontoVenta = {
+        findMany: jest.fn(async (args: unknown) => {
+            idsDeVenta('correccionMontoVenta.findMany', args, (ventaId) => ({
+                where: { ventaId },
+                orderBy: { versionNueva: 'asc' },
+                select: {
+                    montoAnterior: true, montoNuevo: true, senaConsiderada: true, moneda: true,
+                    versionAnterior: true, versionNueva: true, ventaId: true,
+                },
+            }));
+            return [];
+        }),
+    };
+    const reserva = {
+        findMany: jest.fn(async (args: unknown) => {
+            idsDeVenta('reserva.findMany', args, (ventaId) => ({ where: { ventaId }, select: { sena: true, monedaSena: true, ventaId: true } }));
+            return [];
+        }),
+    };
+
+    const $transaction = jest.fn(async (operacion: (tx: unknown) => Promise<unknown>, opciones: unknown) => {
+        if (JSON.stringify(opciones) !== JSON.stringify({ isolationLevel: 'RepeatableRead' })) {
+            noSoportado(`$transaction: opciones ${JSON.stringify(opciones)}`);
+        }
+        let soloLectura = false;
+        const $executeRaw = async (sql: TemplateStringsArray) => {
+            if (sql.join('?') !== 'SET TRANSACTION READ ONLY') noSoportado(`$executeRaw: ${sql.join('?')}`);
+            soloLectura = true;
+            return 0;
+        };
+        const resultado = await operacion({ $executeRaw, cuotaPlanPago, planPago, pagoRegistrado, correccionMontoVenta, reserva });
+        if (!soloLectura) noSoportado('$transaction sin SET TRANSACTION READ ONLY');
+        return resultado;
+    });
+
     return {
+        $transaction,
         cuotaPlanPago,
+        planPago,
+        pagoRegistrado,
+        correccionMontoVenta,
+        reserva,
         /** Reemplaza el set de datos de la "base". */
         cargar(nuevos: DatosCuotas) {
             datos = structuredClone(nuevos);
@@ -191,20 +306,32 @@ export const venceFront = (fecha: string) => `${fecha}T12:00:00.000Z`;
 /** Vencimiento cargado por la API con "YYYY-MM-DD": medianoche UTC (21:00 del día anterior en Buenos Aires). */
 export const venceApi = (fecha: string) => `${fecha}T00:00:00.000Z`;
 
-const venta = (id: number, loteId: number, estado: EstadoVenta, estadoOperativo: EstadoOperativo = 'OPERATIVO'): VentaCuotasFixture => ({
+const venta = (
+    id: number, loteId: number, estado: EstadoVenta, monto: string, moneda: Moneda = 'USD', estadoOperativo: EstadoOperativo = 'OPERATIVO',
+): VentaCuotasFixture => ({
     id,
     numero: `CCLF-2026-${id}`,
     loteId,
     estado,
     estadoOperativo,
+    monto,
+    moneda,
 });
 
-const plan = (id: number, ventaId: number, estadoPlan: EstadoPlanPago, moneda: Moneda, cantidadCuotas = 12): PlanCuotasFixture => ({
+/** Plan cuyas cuotas suman su total; `esVigente` acompaña a estadoPlan, como en las escrituras de la app. */
+const plan = (
+    id: number, ventaId: number, version: number, estadoPlan: EstadoPlanPago, moneda: Moneda, total: string, pagado = '0', cantidadCuotas = 12,
+): PlanCuotasFixture => ({
     id,
     ventaId,
+    version,
     estadoPlan,
+    esVigente: estadoPlan === 'VIGENTE',
     moneda,
     cantidadCuotas,
+    total,
+    capitalCuotas: total,
+    pagado,
 });
 
 const cuota = (id: number, planId: number, numeroCuota: number, fechaVencimiento: string, saldoPendiente: string): CuotaFixture => ({
@@ -226,24 +353,27 @@ const cuota = (id: number, planId: number, numeroCuota: number, fechaVencimiento
  * | 804   | 504  | VB       | INICIADA   | ELIMINADO | 85 VIGENTE USD                          |
  * | 805   | 505  | VA       | INICIADA   | OPERATIVO | 86 VIGENTE ARS                          |
  * | 806   | 504  | VB       | ESCRITURADO| OPERATIVO | 87 CANCELADO USD                        |
+ *
+ * Todas son coherentes (M3): el monto es el total de la versión 1 (sin seña), las cuotas de cada plan
+ * suman su total y la versión 2 de la 802 financia el saldo de la 1 (6.000 − 1.000 pagados = 5.000).
  */
 export const VENTAS_CUOTAS: VentaCuotasFixture[] = [
-    venta(801, 501, 'INICIADA'),
-    venta(802, 503, 'CON_BOLETO'),
-    venta(803, 502, 'CANCELADA'),
-    venta(804, 504, 'INICIADA', 'ELIMINADO'),
-    venta(805, 505, 'INICIADA'),
-    venta(806, 504, 'ESCRITURADO'),
+    venta(801, 501, 'INICIADA', '24000'),
+    venta(802, 503, 'CON_BOLETO', '6000'),
+    venta(803, 502, 'CANCELADA', '7000'),
+    venta(804, 504, 'INICIADA', '8000', 'USD', 'ELIMINADO'),
+    venta(805, 505, 'INICIADA', '36000000', 'ARS'),
+    venta(806, 504, 'ESCRITURADO', '900'),
 ];
 
 export const PLANES_CUOTAS: PlanCuotasFixture[] = [
-    plan(81, 801, 'VIGENTE', 'USD', 12),
-    plan(82, 802, 'REEMPLAZADO', 'USD', 6),
-    plan(83, 802, 'VIGENTE', 'USD', 4),
-    plan(84, 803, 'VIGENTE', 'USD'),
-    plan(85, 804, 'VIGENTE', 'USD'),
-    plan(86, 805, 'VIGENTE', 'ARS', 24),
-    plan(87, 806, 'CANCELADO', 'USD'),
+    plan(81, 801, 1, 'VIGENTE', 'USD', '24000', '11249.24', 12),
+    plan(82, 802, 1, 'REEMPLAZADO', 'USD', '6000', '1000', 6),
+    plan(83, 802, 2, 'VIGENTE', 'USD', '5000', '949.67', 4),
+    plan(84, 803, 1, 'VIGENTE', 'USD', '7000'),
+    plan(85, 804, 1, 'VIGENTE', 'USD', '8000'),
+    plan(86, 805, 1, 'VIGENTE', 'ARS', '36000000', '1249999.50', 24),
+    plan(87, 806, 1, 'CANCELADO', 'USD', '900'),
 ];
 
 /**
@@ -297,4 +427,29 @@ export const DATOS_CUOTAS: DatosCuotas = {
     ventas: VENTAS_CUOTAS,
     planes: PLANES_CUOTAS,
     cuotas: CUOTAS,
+};
+
+/**
+ * DATOS_CUOTAS más dos ventas en USD con la financiación en revisión (#436). Los totales del reporte son
+ * los mismos que sin ellas:
+ * - 807 (lote 505, VA, sin número): planes 88 y 89 vigentes a la vez, con una cuota vencida cada uno
+ *   (4.000 y 5.000) → MULTIPLES_PLANES_VIGENTES.
+ * - 808 (lote 503, VB): solo tiene la versión 2, con la cuota más atrasada del set (600) →
+ *   CADENA_FINANCIACION_INCOMPLETA.
+ */
+export const DATOS_CUOTAS_EN_REVISION: DatosCuotas = {
+    ...DATOS_CUOTAS,
+    ventas: [...VENTAS_CUOTAS, venta(807, 505, 'INICIADA', '4000'), venta(808, 503, 'INICIADA', '600')],
+    planes: [
+        ...PLANES_CUOTAS,
+        plan(88, 807, 1, 'VIGENTE', 'USD', '4000'),
+        plan(89, 807, 2, 'VIGENTE', 'USD', '5000'),
+        plan(90, 808, 2, 'VIGENTE', 'USD', '600'),
+    ],
+    cuotas: [
+        ...CUOTAS,
+        cuota(920, 88, 1, venceFront('2026-10-01'), '4000'),
+        cuota(921, 89, 1, venceFront('2026-11-01'), '5000'),
+        cuota(922, 90, 1, venceFront('2026-02-01'), '600'),
+    ],
 };

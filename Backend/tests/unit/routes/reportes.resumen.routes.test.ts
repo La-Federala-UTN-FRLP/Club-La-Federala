@@ -14,7 +14,7 @@ jest.mock('../../../src/config/prisma', () => {
     const cuotas = require('../../support/fakes/cuotaVencida.fake').crearPrismaCuotasFake();
     return {
         __esModule: true,
-        default: { lote: inventario.lote, venta: ventas.venta, cuotaPlanPago: cuotas.cuotaPlanPago, fakes: { inventario, ventas, cuotas } },
+        default: { lote: inventario.lote, venta: ventas.venta, $transaction: cuotas.$transaction, fakes: { inventario, ventas, cuotas } },
     };
 });
 
@@ -25,7 +25,7 @@ import prisma from '../../../src/config/prisma';
 import { authHeader, CSRF, useTestWebEnv } from '../../support/http';
 import { DATOS_INVENTARIO, type PrismaInventarioFake } from '../../support/fakes/loteInventario.fake';
 import { DATOS_VENTAS, PERIODO_NOVIEMBRE, type PrismaVentasFake } from '../../support/fakes/ventaReporte.fake';
-import { AHORA_CORTE, DATOS_CUOTAS, fijarAhora, type PrismaCuotasFake } from '../../support/fakes/cuotaVencida.fake';
+import { AHORA_CORTE, DATOS_CUOTAS, DATOS_CUOTAS_EN_REVISION, fijarAhora, type PrismaCuotasFake } from '../../support/fakes/cuotaVencida.fake';
 import { AI_SUMMARY_TIMEOUT_MS, resetAiSummaryServiceForTests, type ResumenEntrada } from '../../../src/services/aiSummary.service';
 import { AI_UNAVAILABLE_MESSAGE } from '../../../src/services/aiSummary.errors';
 import { cifrasDeEntrada, contarCifrasAjenas } from '../../../src/services/reporteResumen.salida';
@@ -207,7 +207,7 @@ describe('REP-A6 — resumen con IA sobre el set ficticio', () => {
                 canceladas: { cantidad: 1 },
             }],
             // Conteo manual del set (cuotaVencida.fake.ts): USD 4051.09, fracción 2 → 902–906 y fracción 1 → 909.
-            cuotasVencidas: { moneda: 'USD', saldo: c.saldoVencido, cuotas: c.cuotas, porFraccion: { '1': '300.33', '2': '3750.76' } },
+            cuotasVencidas: { moneda: 'USD', saldo: c.saldoVencido, cuotas: c.cuotas, porFraccion: { '1': '300.33', '2': '3750.76' }, ventasEnRevision: 0 },
         });
         expect(c.saldoVencido).toBe('4051.09');
     });
@@ -216,7 +216,25 @@ describe('REP-A6 — resumen con IA sobre el set ficticio', () => {
         modeloQueResume();
         const res = await request(app).post(URL).set(authHeader('ADMINISTRADOR')).send({ ...BODY, fraccion: 20 });
         expect(res.status).toBe(200);
-        expect(entradaEnviada().cuotasVencidas).toEqual({ moneda: 'USD', saldo: '300.33', cuotas: 1, porFraccion: { '1': '300.33' } });
+        expect(entradaEnviada().cuotasVencidas).toEqual({ moneda: 'USD', saldo: '300.33', cuotas: 1, porFraccion: { '1': '300.33' }, ventasEnRevision: 0 });
+    });
+
+    test('ventas en revisión: el modelo recibe el saldo sin ellas y solo la cantidad', async () => {
+        fakes.cuotas.cargar(DATOS_CUOTAS_EN_REVISION);
+        // La cantidad es una cifra de la entrada: el validador la acepta en el texto.
+        modeloQueResume((s) => ({ ...s, texto: `${s.texto} Hay 2 ventas en revisión que no están incluidas en el saldo.` }));
+        const res = await request(app).post(URL).set(authHeader('ADMINISTRADOR')).send(BODY);
+        expect(res.status).toBe(200);
+        expect(res.body.data.texto).toContain('2 ventas en revisión');
+
+        expect(entradaEnviada().cuotasVencidas).toEqual({
+            moneda: 'USD', saldo: '4051.09', cuotas: 6, porFraccion: { '1': '300.33', '2': '3750.76' }, ventasEnRevision: 2,
+        });
+        // Nada que las identifique: ni número, ni id, ni causa, ni enlace.
+        const entrada = JSON.stringify(entradaEnviada());
+        for (const dato of ['807', '808', 'PLANES', 'CADENA', '/pagos', 'causa']) expect(entrada).not.toContain(dato);
+        const logs = JSON.stringify([logSpy.mock.calls, errorSpy.mock.calls, warnSpy.mock.calls]);
+        for (const dato of ['evisi', 'ventasEnRevision', '4051.09']) expect(logs).not.toContain(dato);
     });
 
     test('log: una línea INFO con tokens, latencias y resultado, sin entrada ni salida', async () => {

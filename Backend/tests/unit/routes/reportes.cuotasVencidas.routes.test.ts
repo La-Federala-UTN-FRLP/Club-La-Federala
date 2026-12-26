@@ -10,7 +10,7 @@ import request from 'supertest';
 import app from '../../../src/app';
 import prisma from '../../../src/config/prisma';
 import { authHeader, sessionHeader, useTestWebEnv } from '../../support/http';
-import { AHORA_CORTE, DATOS_CUOTAS, PrismaCuotasFake, fijarAhora } from '../../support/fakes/cuotaVencida.fake';
+import { AHORA_CORTE, DATOS_CUOTAS, DATOS_CUOTAS_EN_REVISION, PrismaCuotasFake, fijarAhora } from '../../support/fakes/cuotaVencida.fake';
 
 const db = prisma as unknown as PrismaCuotasFake;
 
@@ -44,7 +44,8 @@ describe('GET /api/reportes/cuotas-vencidas — contrato con datos', () => {
         expect(res.body.success).toBe(true);
 
         const { data } = res.body;
-        expectClaves(data, ['corte', 'moneda', 'saldoVencido', 'cuotas', 'ventas', 'tramos', 'filas']);
+        expectClaves(data, ['corte', 'moneda', 'saldoVencido', 'cuotas', 'ventas', 'tramos', 'filas', 'ventasEnRevision']);
+        expect(data.ventasEnRevision).toEqual([]);
         expect(data.corte).toBe('2026-11-24');
         expect(data.moneda).toBe('USD');
         expect(data.saldoVencido).toMatch(DECIMAL_2);
@@ -113,7 +114,29 @@ describe('GET /api/reportes/cuotas-vencidas — contrato con datos', () => {
                     },
                     fila(902, 2, '2026-11-23', 1, '1-30', '1000.00'),
                 ],
+                ventasEnRevision: [],
             },
+        });
+    });
+
+    test('ventas en revisión: van aparte, sin importes, y el resto de la respuesta no cambia', async () => {
+        const url = '/api/reportes/cuotas-vencidas?moneda=USD';
+        const sinRevision = (await request(app).get(url).set(ADMIN)).body.data;
+        db.cargar(DATOS_CUOTAS_EN_REVISION);
+        const res = await request(app).get(url).set(ADMIN);
+        expect(res.status).toBe(200);
+        expect(res.body.data).toEqual({
+            ...sinRevision,
+            ventasEnRevision: [
+                {
+                    ventaId: 807, ventaNumero: 'CCLF-2026-807', loteId: 505, loteNumero: null, fraccion: 2,
+                    causa: 'MULTIPLES_PLANES_VIGENTES', enlace: '/ventas/807/pagos',
+                },
+                {
+                    ventaId: 808, ventaNumero: 'CCLF-2026-808', loteId: 503, loteNumero: 1, fraccion: 1,
+                    causa: 'CADENA_FINANCIACION_INCOMPLETA', enlace: '/ventas/808/pagos',
+                },
+            ],
         });
     });
 

@@ -3083,12 +3083,19 @@ paths:
       summary: Reporte de cuotas vencidas
       description: >-
         Saldo vencido al corte en una sola moneda (`moneda` obligatoria; ARS y USD no se mezclan ni se
-        convierten). Cuenta las cuotas de planes VIGENTE en esa moneda con saldo pendiente > 0 y
+        convierten). Cuenta las cuotas del plan vigente (`esVigente`) en esa moneda con saldo pendiente > 0 y
         vencimiento anterior al día de corte (America/Argentina/Buenos_Aires): una cuota que vence el
         día de corte no está vencida. Se excluyen las ventas canceladas y las dadas de baja lógica. El
         saldo incluye los recargos aplicados y descuenta los pagos parciales. Tramos por días de
         atraso: 1-30, 31-60 y +60. A diferencia del inventario y de ventas, la fila no trae
         `fraccionId`: solo `fraccion` (el número visible).
+
+
+        Una venta cuya financiación requiere revisión (la misma regla de `planificacion.requiereRevision`
+        en el contexto de pagos, sobre todos sus planes en cualquier moneda) no aporta a `saldoVencido`,
+        `cuotas`, `ventas`, `tramos` ni `filas`: se lista en `ventasEnRevision` si tiene alguna cuota
+        que habría entrado con estos filtros. No se informa ningún importe de ella porque su deuda no es
+        determinable.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ sesion: [] }]
       parameters:
@@ -3117,6 +3124,8 @@ paths:
                     - { cuotaId: 922, ventaId: 287, ventaNumero: CCLF-2026-287, loteId: 133, loteNumero: 50, fraccion: 2, numeroCuota: 5, cantidadCuotas: 24, fechaVencimiento: '2026-10-10', diasAtraso: 45, tramo: '31-60', saldoPendiente: '1650.00', enlace: /ventas/287/pagos }
                     - { cuotaId: 901, ventaId: 302, ventaNumero: CCLF-2026-302, loteId: 128, loteNumero: 45, fraccion: 2, numeroCuota: 3, cantidadCuotas: 36, fechaVencimiento: '2026-10-29', diasAtraso: 26, tramo: '1-30', saldoPendiente: '1278.00', enlace: /ventas/302/pagos }
                     - { cuotaId: 923, ventaId: 287, ventaNumero: CCLF-2026-287, loteId: 133, loteNumero: 50, fraccion: 2, numeroCuota: 6, cantidadCuotas: 24, fechaVencimiento: '2026-11-10', diasAtraso: 14, tramo: '1-30', saldoPendiente: '825.40', enlace: /ventas/287/pagos }
+                  ventasEnRevision:
+                    - { ventaId: 295, ventaNumero: CCLF-2026-295, loteId: 140, loteNumero: 57, fraccion: 3, causa: MULTIPLES_PLANES_VIGENTES, enlace: /ventas/295/pagos }
         '400': { $ref: '#/components/responses/ReporteCuotasVencidasBadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -3130,7 +3139,8 @@ paths:
         Mismos parámetros, validaciones y filas que `GET /reportes/cuotas-vencidas`. Hojas: "Cuotas
         vencidas" (ID de cuota, N.º de venta, Fracción, N.º de lote, N.º de cuota, Cantidad de cuotas,
         Vencimiento, Días de atraso, Tramo, Saldo (incluye recargos) en la moneda pedida), "Totales"
-        (saldo vencido, cuotas, ventas afectadas y los 3 tramos) y "Parámetros". Archivo
+        (saldo vencido, cuotas, ventas afectadas, los 3 tramos y, solo si hay, "Ventas en revisión (no
+        incluidas en el saldo)" con N.º de venta, Fracción, N.º de lote y Motivo) y "Parámetros". Archivo
         `reporte-cuotas-vencidas_<MONEDA>_corte-YYYY-MM-DD.xlsx` (ejemplo `cuotasVencidas` del header
         `Content-Disposition`).
       x-roles: [ADMINISTRADOR, GESTOR]
@@ -5283,6 +5293,30 @@ components:
           allOf: [{ $ref: '#/components/schemas/Decimal' }]
           description: Saldo pendiente de la cuota (monto exigible con recargos menos lo pagado).
         enlace: { type: string, example: '/ventas/802/pagos', description: Ruta del frontend que abre los pagos de la venta. }
+    # Las mismas causas que `planificacion.causaRevision` (contexto de pagos), que además admite null.
+    CausaRevisionFinanciacion:
+      type: string
+      description: Primera causa encontrada, en el orden del enum.
+      enum:
+        - MULTIPLES_PLANES_VIGENTES
+        - CADENA_FINANCIACION_INCOMPLETA
+        - MONEDA_PLANES_DISTINTAS
+        - PLAN_INICIAL_NO_COINCIDE
+        - CORRECCION_MONTO_INCONSISTENTE
+        - REEMPLAZO_NO_CONSERVA_SALDO
+        - CUOTAS_NO_COINCIDEN_CON_PLAN
+    VentaEnRevision:
+      type: object
+      description: Venta con cuotas vencidas excluida del reporte porque su financiación requiere revisión. Sin importes.
+      required: [ventaId, ventaNumero, loteId, loteNumero, fraccion, causa, enlace]
+      properties:
+        ventaId: { type: integer }
+        ventaNumero: { type: string, description: Número de la venta (Venta.numero). }
+        loteId: { type: integer }
+        loteNumero: { type: integer, nullable: true, description: Lote.numero (opcional en el schema). }
+        fraccion: { type: integer, description: Número visible de la fracción (Fraccion.numero). }
+        causa: { $ref: '#/components/schemas/CausaRevisionFinanciacion' }
+        enlace: { type: string, example: '/ventas/807/pagos', description: Ruta del frontend que abre los pagos de la venta. }
     ReporteCuotasVencidasResponse:
       type: object
       required: [success, data]
@@ -5290,15 +5324,15 @@ components:
         success: { type: boolean, enum: [true] }
         data:
           type: object
-          required: [corte, moneda, saldoVencido, cuotas, ventas, tramos, filas]
+          required: [corte, moneda, saldoVencido, cuotas, ventas, tramos, filas, ventasEnRevision]
           properties:
             corte: { $ref: '#/components/schemas/FechaCorte' }
             moneda: { $ref: '#/components/schemas/Moneda' }
             saldoVencido:
               allOf: [{ $ref: '#/components/schemas/Decimal' }]
-              description: Suma de saldoPendiente de las cuotas vencidas, en `moneda` (incluye recargos).
-            cuotas: { type: integer, description: Cantidad de cuotas vencidas. }
-            ventas: { type: integer, description: Cantidad de ventas distintas con alguna cuota vencida. }
+              description: Suma de saldoPendiente de las cuotas vencidas, en `moneda` (incluye recargos). Sin las ventas en revisión.
+            cuotas: { type: integer, description: Cantidad de cuotas vencidas. Sin las de ventas en revisión. }
+            ventas: { type: integer, description: Cantidad de ventas distintas con alguna cuota vencida. Sin las ventas en revisión. }
             tramos:
               type: array
               description: Siempre los 3 tramos, en orden (1-30, 31-60, +60), aunque alguno quede en cero.
@@ -5307,6 +5341,12 @@ components:
               type: array
               description: Cuotas vencidas, más atrasadas primero (a igual atraso, por cuotaId).
               items: { $ref: '#/components/schemas/CuotaVencidaFila' }
+            ventasEnRevision:
+              type: array
+              description: >-
+                Ventas con cuotas vencidas para estos filtros, excluidas de los totales y de `filas` porque
+                su financiación requiere revisión. Por ventaId; vacío si no hay.
+              items: { $ref: '#/components/schemas/VentaEnRevision' }
     ReporteResumenRequest:
       type: object
       additionalProperties: false
