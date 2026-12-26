@@ -216,8 +216,18 @@ lo borran con `DROP INDEX IF EXISTS`. Con el índice activo:
   `P2002`.
 - **Reservas y planes en otras suites:** antes de activar, buscar inserciones directas de dos reservas
   vigentes sin venta en un mismo lote o de dos planes `esVigente = true` en una misma venta, y tratarlas
-  igual. `reportes.cuotasVencidas.int.test.ts` y `reportes.ventas.int.test.ts` insertan planes
-  directamente, pero con un solo plan vigente por venta: son compatibles con el índice.
+  igual. `reportes.ventas.int.test.ts` inserta planes directamente, pero con un solo plan vigente por
+  venta: es compatible con el índice.
+- **Planes, `reportes.cuotasVencidas.int.test.ts`, "ventas con la financiación en revisión (#436)" (tres
+  casos: "dos planes vigentes, cadena incompleta e importes incoherentes…", "dos planes vigentes en
+  monedas distintas…" y "sin cuotas vencidas, cancelada, eliminada o de otra fracción…"):** insertan dos
+  planes `esVigente = true` en la misma venta para comprobar que el reporte la excluye del saldo y la
+  lista aparte. Con `PlanPago_ventaId_vigente_key` activo esa inserción falla. Mientras
+  `decidirBaseFinanciacion` (`pago.shared.ts`) conserve la causa `MULTIPLES_PLANES_VIGENTES`, el
+  escenario se mantiene como el de los alquileres: el caso quita el índice, inserta los planes, verifica
+  y, en un `finally`, vacía la base (`resetDb`) y restaura el índice desde el archivo activo,
+  comprobando que existe. Los demás casos del archivo tienen un solo plan vigente por venta y son
+  compatibles con el índice.
 
 ### Datos duplicados previos a la activación
 

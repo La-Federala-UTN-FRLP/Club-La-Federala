@@ -10,7 +10,8 @@ jest.mock('../../../src/config/prisma', () => ({
     default: {
         lote: require('../../support/fakes/loteInventario.fake').crearPrismaInventarioFake().lote,
         venta: require('../../support/fakes/ventaReporte.fake').crearPrismaVentasFake().venta,
-        cuotaPlanPago: require('../../support/fakes/cuotaVencida.fake').crearPrismaCuotasFake().cuotaPlanPago,
+        // Cuotas vencidas lee todo dentro de la transacción: sus delegates los da la del fake.
+        $transaction: require('../../support/fakes/cuotaVencida.fake').crearPrismaCuotasFake().$transaction,
     },
 }));
 
@@ -109,6 +110,7 @@ describe.each(['ADMINISTRADOR', 'GESTOR'])('GET /api/reportes — %s', (rol) => 
                     { tramo: '+60', cuotas: 0, saldo: '0.00' },
                 ],
                 filas: [],
+                ventasEnRevision: [],
             },
         });
     });

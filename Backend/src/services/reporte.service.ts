@@ -3,7 +3,6 @@ import prisma from '../config/prisma';
 import {
     EstadoLote,
     EstadoOperativo,
-    EstadoPlanPago,
     EstadoVenta,
     Moneda,
     SubestadoLote,
@@ -16,6 +15,7 @@ import type {
     QueryReporteCuotasVencidas,
 } from '../validations/reporte.validation';
 import { diasInclusivos } from '../validations/reporte.validation';
+import { evaluarBasesFinanciacion, type CausaRevisionFinanciacion } from './pago.shared';
 import { ZONA_NEGOCIO, diaCalendario, diaNegocio } from '../domain/fechaNegocio/fechaNegocio.rules';
 
 // Zona de negocio: el corte y los días de los períodos son días calendario de Buenos Aires.
@@ -514,6 +514,23 @@ export interface CuotaVencidaFila {
     enlace: string;
 }
 
+/**
+ * Venta con cuotas vencidas cuya financiación requiere revisión (M3, RN-008). Sin importes: su deuda no
+ * es determinable.
+ */
+export interface VentaEnRevision {
+    ventaId: number;
+    ventaNumero: string;
+    loteId: number;
+    /** Lote.numero: opcional en el schema. */
+    loteNumero: number | null;
+    /** Número visible de la fracción (Fraccion.numero). */
+    fraccion: number;
+    causa: CausaRevisionFinanciacion;
+    /** Ruta del frontend que abre los pagos de la venta. */
+    enlace: string;
+}
+
 export interface ReporteCuotasVencidas {
     corte: string;
     moneda: Moneda;
@@ -522,6 +539,11 @@ export interface ReporteCuotasVencidas {
     ventas: number;
     tramos: TramoCuotasVencidas[];
     filas: CuotaVencidaFila[];
+    /**
+     * Ventas que habrían entrado con estos filtros y quedan fuera de los totales, los tramos y las filas
+     * porque su financiación requiere revisión. Por ventaId; vacío si no hay.
+     */
+    ventasEnRevision: VentaEnRevision[];
 }
 
 export const enlacePagosVenta = (ventaId: number) => `/ventas/${ventaId}/pagos`;
@@ -540,16 +562,17 @@ export const limiteVencimiento = (corte: string): Date => new Date(`${corte}T00:
 export const diasDeAtraso = (vencimiento: string, corte: string): number => diasInclusivos(vencimiento, corte) - 1;
 
 /**
- * Cuotas vencidas al corte: plan VIGENTE en la moneda pedida, saldo > 0, vencimiento anterior al día
+ * Cuotas vencidas al corte: plan vigente (`esVigente`, como el circuito de pagos) en la moneda pedida, saldo > 0, vencimiento anterior al día
  * de corte, de ventas no canceladas ni dadas de baja lógica. Una cuota que vence el día de corte no
- * está vencida.
+ * está vencida. No decide si la financiación es coherente: una venta con dos planes vigentes trae las
+ * cuotas de los dos y la separa getReporteCuotasVencidas.
  */
 export function whereCuotasVencidas(corte: string, filtros: QueryReporteCuotasVencidas): Prisma.CuotaPlanPagoWhereInput {
     return {
         saldoPendiente: { gt: 0 },
         fechaVencimiento: { lt: limiteVencimiento(corte) },
         planPago: {
-            estadoPlan: EstadoPlanPago.VIGENTE,
+            esVigente: true,
             moneda: filtros.moneda,
             venta: {
                 estadoOperativo: EstadoOperativo.OPERATIVO,
@@ -572,6 +595,9 @@ export const SELECT_CUOTAS_VENCIDAS = {
                 select: {
                     id: true,
                     numero: true,
+                    // monto y moneda: los necesita la evaluación de la financiación (M3).
+                    monto: true,
+                    moneda: true,
                     loteId: true,
                     lote: { select: { numero: true, fraccion: { select: { numero: true } } } },
                 },
@@ -585,14 +611,50 @@ export const ORDER_BY_CUOTAS_VENCIDAS = [
     { id: 'asc' },
 ] satisfies Prisma.CuotaPlanPagoOrderByWithRelationInput[];
 
+/**
+ * Cuotas vencidas y evaluación de la financiación de sus ventas, sobre un único estado confirmado: la
+ * transacción es REPEATABLE READ de solo lectura, como getPagosContextByVentaId. Con lecturas sueltas,
+ * un pago o un reemplazo que confirma en el medio podría mostrar en revisión una venta sana.
+ */
+function leerCuotasVencidas(corte: string, filtros: QueryReporteCuotasVencidas) {
+    return prisma.$transaction(
+        async (tx) => {
+            await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+            const cuotas = await tx.cuotaPlanPago.findMany({
+                where: whereCuotasVencidas(corte, filtros),
+                select: SELECT_CUOTAS_VENCIDAS,
+                orderBy: ORDER_BY_CUOTAS_VENCIDAS,
+            });
+            const ventas = [...new Map(cuotas.map((c) => [c.planPago.venta.id, c.planPago.venta])).values()];
+            // Sobre toda la financiación de cada venta, no solo sobre las cuotas que pasaron el filtro.
+            return { cuotas, ventas, bases: await evaluarBasesFinanciacion(tx, ventas) };
+        },
+        { isolationLevel: 'RepeatableRead' },
+    );
+}
+
 export async function getReporteCuotasVencidas(filtros: QueryReporteCuotasVencidas): Promise<ReporteCuotasVencidas> {
     const corte = fechaCorte();
+    const { cuotas, ventas, bases } = await leerCuotasVencidas(corte, filtros);
 
-    const cuotasVencidas = await prisma.cuotaPlanPago.findMany({
-        where: whereCuotasVencidas(corte, filtros),
-        select: SELECT_CUOTAS_VENCIDAS,
-        orderBy: ORDER_BY_CUOTAS_VENCIDAS,
-    });
+    // RN-008: la deuda de una venta en revisión no es determinable. No suma en ningún total y se lista aparte.
+    const ventasEnRevision: VentaEnRevision[] = ventas
+        .flatMap((venta) => {
+            const { causa } = bases.get(venta.id)!;
+            if (causa === null) return [];
+            return [{
+                ventaId: venta.id,
+                ventaNumero: venta.numero,
+                loteId: venta.loteId,
+                loteNumero: venta.lote.numero,
+                fraccion: venta.lote.fraccion.numero,
+                causa,
+                enlace: enlacePagosVenta(venta.id),
+            }];
+        })
+        .sort((a, b) => a.ventaId - b.ventaId);
+    const excluidas = new Set(ventasEnRevision.map((v) => v.ventaId));
+    const cuotasVencidas = cuotas.filter((c) => !excluidas.has(c.planPago.venta.id));
 
     const filas: CuotaVencidaFila[] = cuotasVencidas
         .map((c) => {
@@ -643,5 +705,6 @@ export async function getReporteCuotasVencidas(filtros: QueryReporteCuotasVencid
             return { tramo, cuotas: t.cuotas, saldo: t.saldo.toFixed(2) };
         }),
         filas,
+        ventasEnRevision,
     };
 }

@@ -30,7 +30,7 @@ const ENTRADA: ResumenEntrada = {
         canceladas: { cantidad: 1 },
     },
     ventasOtrasMonedas: [],
-    cuotasVencidas: { moneda: 'USD', saldo: '7200.00', cuotas: 10, porFraccion: { '2': '4800.00', '3': '1800.00', '1': '600.00' } },
+    cuotasVencidas: { moneda: 'USD', saldo: '7200.00', cuotas: 10, porFraccion: { '2': '4800.00', '3': '1800.00', '1': '600.00' }, ventasEnRevision: 0 },
 };
 
 const PERMITIDAS = cifrasDeEntrada(ENTRADA);
@@ -41,6 +41,15 @@ const salida = (texto: string, extra: Record<string, unknown> = {}) => ({
     puntos: [{ tema: 'Comercial', detalle: 'Se iniciaron 3 ventas.', enlace: '/reportes' }],
     datosFaltantes: ['No hay ventas en ARS en la entrada.'],
     ...extra,
+});
+
+describe('ventas en revisión (#436)', () => {
+    test('la cantidad es una cifra de la entrada: se acepta la informada y se rechaza otra', () => {
+        const entrada = { ...ENTRADA, cuotasVencidas: { ...ENTRADA.cuotasVencidas, ventasEnRevision: 87 } };
+        const texto = (n: number) => `Hay ${n} ventas en revisión que no están incluidas en el saldo.`;
+        expect(validarSalidaResumen(salida(texto(87)), entrada)).toMatchObject({ ok: true });
+        expect(validarSalidaResumen(salida(texto(88)), entrada)).toMatchObject({ ok: false, motivo: 'cifras', cifrasRechazadas: 1 });
+    });
 });
 
 describe('canonica', () => {

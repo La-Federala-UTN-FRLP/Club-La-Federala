@@ -46,7 +46,7 @@ const ENTRADA: ResumenEntrada = {
         canceladas: { cantidad: 1 },
     },
     ventasOtrasMonedas: [],
-    cuotasVencidas: { moneda: 'USD', saldo: '7200.00', cuotas: 10, porFraccion: { '2': '4800.00', '3': '1800.00', '1': '600.00' } },
+    cuotasVencidas: { moneda: 'USD', saldo: '7200.00', cuotas: 10, porFraccion: { '2': '4800.00', '3': '1800.00', '1': '600.00' }, ventasEnRevision: 0 },
 };
 
 const SALIDA = {
@@ -187,6 +187,9 @@ describe('lo que se envía a Vertex AI', () => {
         // El inventario lo redacta el backend (oracionInventario), no el modelo.
         expect(texto).toMatch(/no describe el inventario de lotes/);
         expect(texto).toMatch(/No des consejos ni opiniones sobre personas/);
+        // #436: las ventas en revisión se mencionan solo si hay y nunca se les estima una deuda.
+        expect(texto).toMatch(/ventasEnRevision es la cantidad de ventas excluidas del saldo porque su financiación requiere revisión/);
+        expect(texto).toMatch(/si es mayor que 0, mencionala.*si es 0, no la menciones\. No estimes su deuda ni sumes esa cantidad a las cuotas/);
         // Relación entre cifras: ofrecibles no incluye reservados ni vendidos (fix 271/268/20).
         expect(texto).toMatch(
             /ofrecibles son únicamente los lotes en los estados de ofreciblesDefinicion\. Reservados, vendidos y los demás estados no son ofrecibles ni forman parte de ellos\./,

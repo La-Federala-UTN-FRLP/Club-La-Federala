@@ -36,6 +36,7 @@ import useReporte from "./useReporte";
 import useExportarReporte from "./useExportarReporte";
 import { getCuotasVencidas } from "../../lib/api/reportes";
 import { fmtFechaCalendario } from "../../lib/fechas";
+import { textoCausaRevision } from "../../utils/causaRevision";
 
 // Los dos valores del enum `Moneda`. USD va primero porque es el que viene elegido: un selector
 // que abre con su segunda opción activa se lee peor que uno que abre con la primera.
@@ -161,6 +162,62 @@ function TarjetaAntiguedad({ tramos, moneda }) {
         ))}
       </ul>
     </section>
+  );
+}
+
+// Las mismas columnas de identificación que la tabla de cuotas, más el motivo. Sin importes: la deuda
+// de una venta en revisión no es determinable y el backend no la informa.
+const COLUMNAS_REVISION = [
+  { clave: "venta", titulo: "Venta", align: "left", render: (v) => v.ventaNumero },
+  {
+    clave: "lote",
+    titulo: "Lote",
+    align: "left",
+    render: (v) => etiquetaLote(v.fraccion, v.loteNumero),
+  },
+  { clave: "motivo", titulo: "Motivo", align: "left", render: (v) => textoCausaRevision(v.causa) },
+  {
+    clave: "accion",
+    titulo: "Acción",
+    align: "center",
+    render: (v) => (
+      <Link to={v.enlace} className="reportes-enlace">
+        Ver pagos
+      </Link>
+    ),
+  },
+];
+
+const GRID_REVISION =
+  "minmax(120px, 0.9fr) minmax(100px, 0.8fr) minmax(260px, 3fr) minmax(95px, 0.6fr)";
+
+/**
+ * Ventas excluidas del saldo porque su financiación requiere revisión. Va antes de la tabla de cuotas
+ * y no depende de que haya filas: sin este aviso, un saldo en cero parecería que no hay deuda.
+ */
+function VentasEnRevision({ ventas }) {
+  if (ventas.length === 0) return null;
+  const una = ventas.length === 1;
+
+  return (
+    <>
+      <Alert variant="warning" className="reportes-aviso">
+        {plural(ventas.length, "venta tiene", "ventas tienen")} la financiación en revisión y no{" "}
+        {una ? "está incluida" : "están incluidas"} en el saldo vencido.
+      </Alert>
+      <TarjetaTabla
+        titulo="Ventas en revisión"
+        detalle={plural(ventas.length, "venta", "ventas")}
+      >
+        <TablaReportes
+          columnas={COLUMNAS_REVISION}
+          filas={ventas}
+          gridTemplate={GRID_REVISION}
+          filaKey={(venta) => venta.ventaId}
+          paginada={false}
+        />
+      </TarjetaTabla>
+    </>
   );
 }
 
@@ -344,6 +401,8 @@ export default function VistaCuotasVencidas() {
             />
             <TarjetaAntiguedad tramos={datos.tramos ?? []} moneda={moneda} />
           </div>
+
+          <VentasEnRevision ventas={datos.ventasEnRevision ?? []} />
 
           <TarjetaTabla
             titulo={`Cuotas vencidas en ${moneda}`}

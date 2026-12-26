@@ -34,7 +34,7 @@ const ENTRADA: ResumenEntrada = {
         canceladas: { cantidad: 1 },
     },
     ventasOtrasMonedas: [],
-    cuotasVencidas: { moneda: 'USD', saldo: '7200.00', cuotas: 10, porFraccion: { '2': '7200.00' } },
+    cuotasVencidas: { moneda: 'USD', saldo: '7200.00', cuotas: 10, porFraccion: { '2': '7200.00' }, ventasEnRevision: 0 },
 };
 
 const FILTROS = { desde: '2026-11-01', hasta: '2026-11-20', moneda: 'USD' as const };

@@ -13,6 +13,7 @@
 import { Workbook } from 'exceljs';
 import type { Worksheet } from 'exceljs';
 import type { EstadoLote, EstadoVenta, Moneda, SubestadoLote } from '../generated/prisma';
+import type { CausaRevisionFinanciacion } from './pago.shared';
 import { ZONA_NEGOCIO } from './reporte.service';
 import type {
     CuotaVencidaFila,
@@ -80,6 +81,23 @@ const ETIQUETA_ESTADO_VENTA: Record<EstadoVenta, string> = {
     CANCELADA: 'Cancelada',
 };
 
+// Los mismos textos que muestra la pantalla de pagos (frontend/src/utils/causaRevision.js). El Record por
+// causa hace que agregar una causa sin su texto no compile.
+const TEXTO_CAUSA_REVISION: Record<CausaRevisionFinanciacion, string> = {
+    MULTIPLES_PLANES_VIGENTES:
+        'hay más de un plan de pago marcado como vigente y no se puede determinar cuál rige la deuda',
+    CADENA_FINANCIACION_INCOMPLETA:
+        'falta una versión en su historial de planes de pago (no está la versión inicial o hay un salto entre versiones)',
+    PLAN_INICIAL_NO_COINCIDE: 'el plan inicial no coincide con el monto de la venta menos la seña de la reserva',
+    CORRECCION_MONTO_INCONSISTENTE:
+        'una corrección de monto registrada no coincide con sus planes o con el monto actual de la venta',
+    REEMPLAZO_NO_CONSERVA_SALDO:
+        'una versión del plan no coincide con el saldo que quedaba en la versión anterior (cuotas y recargos menos pagos)',
+    CUOTAS_NO_COINCIDEN_CON_PLAN: 'las cuotas de una versión del plan no suman el importe de ese plan (sin contar recargos)',
+    MONEDA_PLANES_DISTINTAS: 'las versiones del plan de pago no están todas en la misma moneda',
+};
+
+export const textoCausaRevision = (causa: CausaRevisionFinanciacion) => TEXTO_CAUSA_REVISION[causa];
 export const etiquetaEstadoLote = (estado: EstadoLote) => ETIQUETA_ESTADO_LOTE[estado];
 export const etiquetaSubestado = (subestado: SubestadoLote) => ETIQUETA_SUBESTADO[subestado];
 export const etiquetaEstadoVenta = (estado: EstadoVenta) => ETIQUETA_ESTADO_VENTA[estado];
@@ -348,6 +366,8 @@ export function columnasCuotasVencidas(moneda: Moneda): Columna<CuotaVencidaFila
     ];
 }
 
+export const TITULO_VENTAS_EN_REVISION = 'Ventas en revisión (no incluidas en el saldo)';
+
 export const nombreArchivoCuotasVencidas = (data: ReporteCuotasVencidas) =>
     `reporte-cuotas-vencidas_${data.moneda}_corte-${data.corte}.xlsx`;
 
@@ -356,7 +376,10 @@ export async function cuotasVencidasXlsx(data: ReporteCuotasVencidas, ctx: Conte
     const formato = formatoMoneda(data.moneda);
     hojaDatos(wb, HOJA_CUOTAS_VENCIDAS, columnasCuotasVencidas(data.moneda), data.filas);
 
-    new HojaBloques(wb, HOJA_TOTALES, [26, 12, 24])
+    // La cuarta columna (Motivo) solo existe si hay ventas en revisión.
+    const { ventasEnRevision } = data;
+    const anchos = ventasEnRevision.length > 0 ? [26, 12, 24, 110] : [26, 12, 24];
+    const totales = new HojaBloques(wb, HOJA_TOTALES, anchos)
         .bloque(`Saldo vencido en ${data.moneda}`, ['Saldo vencido', 'Cuotas', 'Ventas afectadas'], [
             { valores: [Number(data.saldoVencido), data.cuotas, data.ventas], formatos: [formato] },
         ])
@@ -364,6 +387,13 @@ export async function cuotasVencidasXlsx(data: ReporteCuotasVencidas, ctx: Conte
             valores: [t.tramo, t.cuotas, Number(t.saldo)],
             formatos: [undefined, undefined, formato],
         })));
+    if (ventasEnRevision.length > 0) {
+        totales.bloque(
+            TITULO_VENTAS_EN_REVISION,
+            ['N.º de venta', 'Fracción', 'N.º de lote', 'Motivo'],
+            ventasEnRevision.map((v) => ({ valores: [v.ventaNumero, v.fraccion, v.loteNumero, textoCausaRevision(v.causa)] })),
+        );
+    }
 
     hojaParametros(wb, 'Cuotas vencidas', data.corte, ctx, [
         ['Moneda', data.moneda],

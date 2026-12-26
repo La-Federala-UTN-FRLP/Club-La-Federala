@@ -6267,3 +6267,52 @@ No se proporcionaron IDs de incidente; no se inventaron.
 - AI-076 (T11 original)
 
 **Ajustes de la revisión de la PR #466 (26/12/2026), asistidos por Claude Code (Opus 5.6):** estado de los recursos ya aplicados, límites y tiempos del uptime check, costo de las políticas y controles previos al `plan`. Solo documentación, sin acceso a GCP.
+
+### AI-084 — Ventas con la financiación en revisión en el reporte de cuotas vencidas (#436)
+
+**Fecha:** 2026-12-26
+**Área:** Backend / Reportes, Pagos; Frontend / Reportes y Pagos; OpenAPI
+**Herramientas:** Claude Code (Opus 5.6)
+
+#### Problema
+
+El reporte de cuotas vencidas filtraba los planes por `estadoPlan = VIGENTE` y no miraba si la financiación de la venta requería revisión (M3, AI-063). Una venta con dos planes vigentes sumaba las cuotas de los dos, y una con el plan o la cadena de versiones incoherentes informaba como deuda un importe que la pantalla de pagos presenta como no confirmado. El Excel y el resumen con IA heredaban ese saldo. AI-063 lo había dejado registrado como limitación.
+
+#### Prompt / intención
+
+Implementar la Issue #436: excluir del saldo, las cantidades, los tramos y las filas toda venta en revisión, listarla aparte con su motivo y usar la misma regla que la pantalla de pagos. Fuera de alcance: conciliar los datos (#315), activar el índice `PlanPago_ventaId_vigente_key`, crear migraciones y cambiar qué se considera en revisión.
+
+#### Propuesta generada por IA
+
+- **Una sola regla:** la decisión de `evaluarBaseFinanciacion` se extrae a una función pura, `decidirBaseFinanciacion` (`pago.shared.ts`), que recibe los datos ya leídos. La usan la evaluación de una venta, con la misma firma y las mismas consultas que antes, y la evaluación por lote.
+- **Evaluación por lote:** `evaluarBasesFinanciacion` resuelve todas las ventas del reporte con cinco consultas fijas, sin depender de cuántas ventas haya, y ninguna si no hay ventas. Alternativa descartada: llamar a la evaluación individual por venta (cinco consultas por cada una).
+- **Lectura consistente:** las cuotas y la evaluación se leen en una transacción `REPEATABLE READ` de solo lectura. Con el nivel por defecto cada consulta ve un estado distinto, y una corrección de monto confirmada entre dos de ellas marcaba en revisión a una venta coherente.
+- **Vigencia:** el reporte selecciona las cuotas por `esVigente`, el mismo dato que usan la pantalla de pagos y la causa `MULTIPLES_PLANES_VIGENTES`, en lugar de `estadoPlan`. Se revisaron las escrituras del backend y ninguna los deja distintos.
+- **Sin importes:** `ventasEnRevision` trae la venta, el lote, la fracción, la causa y el enlace a sus pagos, sin datos del comprador. No informa un importe, ni siquiera estimado, porque la deuda no es determinable: con dos planes vigentes no hay criterio para elegir uno, y con una cadena incoherente el saldo de las cuotas no es confiable.
+- **Resumen con IA:** el modelo recibe solo la cantidad de ventas en revisión, sin identificadores ni datos personales, y la instrucción de no presentarlas como deuda.
+
+#### Validación humana
+
+La regla de negocio, el alcance y los criterios (función compartida, evaluación por lote, lectura consistente, listado sin importes) se indicaron en la Issue #436 y en el pedido. La revisión del PR está pendiente.
+
+#### Decisión adoptada
+
+- Una venta en revisión, por cualquiera de las causas de M3, no suma en el reporte de cuotas vencidas, en su Excel ni en el resumen. El reporte y el Excel la listan en "Ventas en revisión" con el motivo.
+- Se listan solo las ventas que habrían entrado al reporte con los filtros elegidos: con alguna cuota vencida con saldo de un plan vigente en la moneda consultada. No es un inventario de todas las ventas en revisión.
+- La revisión se evalúa sobre todos los planes de la venta, en cualquier moneda.
+- `ventasEnRevision` es obligatorio en la respuesta: vacío cuando no hay ventas en revisión.
+- La verificación del seed de staging falla si una venta demo queda en revisión, porque dejaría de sumar en el reporte.
+- **Cierra la limitación de AI-063** sobre el reporte de cuotas vencidas ("lista las cuotas de los dos planes de una venta con más de un vigente"). La entrada original no se modifica.
+
+#### Pendientes
+
+- Conciliar las ventas en revisión sigue siendo caso por caso (#315).
+- Al activar `PlanPago_ventaId_vigente_key`, tres casos de `reportes.cuotasVencidas.int.test.ts` que insertan dos planes vigentes necesitan el tratamiento descripto en `Backend/migraciones-pendientes/README.md`.
+
+#### Evidencia / archivos relacionados
+
+- Backend: `src/services/pago.shared.ts`, `reporte.service.ts`, `reporte.excel.ts`, `reporteResumen.service.ts`, `aiSummary.service.ts`, `src/scripts/staging-seed/verify.ts`, `documents/documentacionApi.yaml`.
+- Frontend: `src/components/Reportes/VistaCuotasVencidas.jsx`, `src/utils/causaRevision.js` (textos de las causas, compartidos con `src/pages/VentaPagosPage.jsx`).
+- Documentación: RN-008 en `docs/domain/reglas-negocio.md` y `Backend/migraciones-pendientes/README.md`.
+- Tests nuevos: `pago.basesFinanciacion.test.ts` (paridad entre la evaluación individual y la de lote en cada causa, y cantidad fija de consultas), `VistaCuotasVencidas.test.jsx` y casos nuevos en `reportes.cuotasVencidas.int.test.ts`. El de concurrencia falla si se quita el aislamiento `REPEATABLE READ`.
+- Validación local: backend `typecheck` y `build`; unitarias 5.209/5.209 (143 suites); integración completa sobre PostgreSQL 17 descartable, 716/716 (43 suites); seed de staging aplicado y verificado en una base local descartable. Frontend: Vitest 767/767 (72 archivos), `lint:baseline` sin errores nuevos, `test:preparation` 9/9 y `build`. Sin recorrido manual en navegador ni pruebas en staging.
