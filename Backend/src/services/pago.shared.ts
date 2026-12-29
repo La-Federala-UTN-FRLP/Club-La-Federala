@@ -113,14 +113,43 @@ export type BaseFinanciacion = {
   senaEnOtraMoneda: boolean;
 };
 
+const SELECT_PLAN_BASE = {
+  id: true, version: true, montoTotalPlanificado: true, montoAnticipo: true, tipoFinanciacion: true,
+  moneda: true, origen: true, esVigente: true,
+} as const satisfies Prisma.PlanPagoSelect;
+
+const SELECT_CORRECCION_BASE = {
+  montoAnterior: true, montoNuevo: true, senaConsiderada: true, moneda: true,
+  versionAnterior: true, versionNueva: true,
+} as const satisfies Prisma.CorreccionMontoVentaSelect;
+
+const SELECT_RESERVA_BASE = { sena: true, monedaSena: true } as const satisfies Prisma.ReservaSelect;
+
+/** Todo lo que necesita la regla de M3 sobre una venta, ya leído (`decidirBaseFinanciacion`). */
+export type DatosBaseFinanciacion = {
+  montoVenta: Decimal.Value;
+  monedaVenta: Moneda;
+  /** Todas las versiones de la venta, vigentes o no y en cualquier moneda. */
+  planes: Prisma.PlanPagoGetPayload<{ select: typeof SELECT_PLAN_BASE }>[];
+  /** Ordenadas por `versionNueva` ascendente. */
+  correcciones: Prisma.CorreccionMontoVentaGetPayload<{ select: typeof SELECT_CORRECCION_BASE }>[];
+  reserva: Prisma.ReservaGetPayload<{ select: typeof SELECT_RESERVA_BASE }> | null;
+  /** Σ exigible y Σ capital de las cuotas de cada plan. */
+  exigiblePorPlan: { planPagoId: number; _sum: { montoTotalExigible: Decimal | null; montoOriginal: Decimal | null } }[];
+  /** Σ pagos registrados de la venta imputados a cada plan. */
+  pagosPorPlan: { planPagoId: number; _sum: { monto: Decimal | null } }[];
+};
+
 // #401 (AI-064): igualdad exacta. La tolerancia anterior de 0,01 no era una regla aprobada y ocultaba
 // diferencias económicas reales de un centavo; no hay datos financieros reales que requieran conservarla.
 const igualMonto = (a: Decimal.Value, b: Decimal.Value) => new Decimal(a).equals(new Decimal(b));
 
 /**
- * Coherencia de la base de la financiación (AI-063, #315). Regla única: la usan el contexto de pagos,
+ * Coherencia de la base de la financiación (AI-063, #315). Regla única y pura: recibe los datos ya leídos
+ * y no consulta la base. La usan, a través de `evaluarBaseFinanciacion` (una venta), el contexto de pagos,
  * el pago, el recargo, el reemplazo y la corrección de monto, siempre con el monto leído con la venta
- * bloqueada cuando decide una escritura.
+ * bloqueada cuando decide una escritura; y, a través de `evaluarBasesFinanciacion` (varias ventas), el
+ * reporte de cuotas vencidas (#436).
  *
  * Toda la cadena de versiones parte del plan inicial, que se crea sobre venta − seña
  * (`createPlanPagoInicial`, al centavo). Sin correcciones de monto, el plan inicial debe
@@ -174,34 +203,9 @@ const igualMonto = (a: Decimal.Value, b: Decimal.Value) => new Decimal(a).equals
  *   que no supere el monto nuevo que esa corrección registró (es la misma moneda: la venta). El importe
  *   elegido queda en la versión del plan, que no se edita.
  */
-export async function evaluarBaseFinanciacion(
-  db: Prisma.TransactionClient,
-  ventaId: number,
-  montoVenta: Decimal.Value,
-  monedaVenta: Moneda
-): Promise<BaseFinanciacion> {
-  const [planes, correcciones, reserva, exigiblePorPlan, pagosPorPlan] = await Promise.all([
-    db.planPago.findMany({
-      where: { ventaId },
-      select: {
-        id: true, version: true, montoTotalPlanificado: true, montoAnticipo: true, tipoFinanciacion: true,
-        moneda: true, origen: true, esVigente: true,
-      },
-    }),
-    db.correccionMontoVenta.findMany({
-      where: { ventaId },
-      orderBy: { versionNueva: 'asc' },
-      select: {
-        montoAnterior: true, montoNuevo: true, senaConsiderada: true, moneda: true,
-        versionAnterior: true, versionNueva: true,
-      },
-    }),
-    db.reserva.findUnique({ where: { ventaId }, select: { sena: true, monedaSena: true } }),
-    db.cuotaPlanPago.groupBy({
-      by: ['planPagoId'], where: { planPago: { ventaId } }, _sum: { montoTotalExigible: true, montoOriginal: true },
-    }),
-    db.pagoRegistrado.groupBy({ by: ['planPagoId'], where: { ventaId }, _sum: { monto: true } }),
-  ]);
+export function decidirBaseFinanciacion({
+  montoVenta, monedaVenta, planes, correcciones, reserva, exigiblePorPlan, pagosPorPlan,
+}: DatosBaseFinanciacion): BaseFinanciacion {
   const porVersion = new Map(planes.map((p) => [p.version, p]));
   const planInicial = porVersion.get(1);
   // null: el plan o la seña están en otra moneda y no hay monto − seña contra el cual controlar.
@@ -282,6 +286,83 @@ export async function evaluarBaseFinanciacion(
     }
   }
   return { coherente: true, causa: null, ...base };
+}
+
+/** Lee la financiación de una venta y decide con la regla única (`decidirBaseFinanciacion`). */
+export async function evaluarBaseFinanciacion(
+  db: Prisma.TransactionClient,
+  ventaId: number,
+  montoVenta: Decimal.Value,
+  monedaVenta: Moneda
+): Promise<BaseFinanciacion> {
+  const [planes, correcciones, reserva, exigiblePorPlan, pagosPorPlan] = await Promise.all([
+    db.planPago.findMany({ where: { ventaId }, select: SELECT_PLAN_BASE }),
+    db.correccionMontoVenta.findMany({
+      where: { ventaId }, orderBy: { versionNueva: 'asc' }, select: SELECT_CORRECCION_BASE,
+    }),
+    db.reserva.findUnique({ where: { ventaId }, select: SELECT_RESERVA_BASE }),
+    db.cuotaPlanPago.groupBy({
+      by: ['planPagoId'], where: { planPago: { ventaId } }, _sum: { montoTotalExigible: true, montoOriginal: true },
+    }),
+    db.pagoRegistrado.groupBy({ by: ['planPagoId'], where: { ventaId }, _sum: { monto: true } }),
+  ]);
+  return decidirBaseFinanciacion({ montoVenta, monedaVenta, planes, correcciones, reserva, exigiblePorPlan, pagosPorPlan });
+}
+
+/** Agrupa filas por la clave que devuelve `clave`, conservando el orden de lectura. */
+function agruparPor<T>(filas: T[], clave: (fila: T) => number | undefined): Map<number, T[]> {
+  const grupos = new Map<number, T[]>();
+  for (const fila of filas) {
+    const k = clave(fila);
+    if (k === undefined) continue;
+    const grupo = grupos.get(k);
+    if (grupo) grupo.push(fila);
+    else grupos.set(k, [fila]);
+  }
+  return grupos;
+}
+
+/**
+ * La misma evaluación para varias ventas (#436), con cinco consultas en total sea cual sea la cantidad y
+ * ninguna si la lista está vacía. Para cada venta da lo mismo que `evaluarBaseFinanciacion`: lee todos sus
+ * planes, en cualquier moneda, y decide con `decidirBaseFinanciacion`. Como son varias lecturas, quien
+ * llama debe pasar una transacción con un único snapshot (REPEATABLE READ).
+ */
+export async function evaluarBasesFinanciacion(
+  db: Prisma.TransactionClient,
+  ventas: { id: number; monto: Decimal.Value; moneda: Moneda }[]
+): Promise<Map<number, BaseFinanciacion>> {
+  if (ventas.length === 0) return new Map();
+  const ventaId = { in: [...new Set(ventas.map((v) => v.id))] };
+  const [planes, correcciones, reservas, exigibles, pagos] = await Promise.all([
+    db.planPago.findMany({ where: { ventaId }, select: { ...SELECT_PLAN_BASE, ventaId: true } }),
+    db.correccionMontoVenta.findMany({
+      where: { ventaId }, orderBy: { versionNueva: 'asc' }, select: { ...SELECT_CORRECCION_BASE, ventaId: true },
+    }),
+    db.reserva.findMany({ where: { ventaId }, select: { ...SELECT_RESERVA_BASE, ventaId: true } }),
+    db.cuotaPlanPago.groupBy({
+      by: ['planPagoId'], where: { planPago: { ventaId } }, _sum: { montoTotalExigible: true, montoOriginal: true },
+    }),
+    // También por venta: como en la evaluación individual, solo cuentan los pagos registrados en ella.
+    db.pagoRegistrado.groupBy({ by: ['ventaId', 'planPagoId'], where: { ventaId }, _sum: { monto: true } }),
+  ]);
+
+  const ventaDelPlan = new Map(planes.map((p) => [p.id, p.ventaId]));
+  const planesPorVenta = agruparPor(planes, (p) => p.ventaId);
+  const correccionesPorVenta = agruparPor(correcciones, (c) => c.ventaId);
+  const reservaPorVenta = new Map(reservas.map((r) => [r.ventaId, r]));
+  const exigiblePorVenta = agruparPor(exigibles, (e) => ventaDelPlan.get(e.planPagoId));
+  const pagosPorVenta = agruparPor(pagos, (p) => p.ventaId);
+
+  return new Map(ventas.map((v) => [v.id, decidirBaseFinanciacion({
+    montoVenta: v.monto,
+    monedaVenta: v.moneda,
+    planes: planesPorVenta.get(v.id) ?? [],
+    correcciones: correccionesPorVenta.get(v.id) ?? [],
+    reserva: reservaPorVenta.get(v.id) ?? null,
+    exigiblePorPlan: exigiblePorVenta.get(v.id) ?? [],
+    pagosPorPlan: pagosPorVenta.get(v.id) ?? [],
+  })]));
 }
 
 /**

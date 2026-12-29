@@ -18,7 +18,7 @@ jest.mock('../../../src/config/prisma', () => {
     };
     return {
         __esModule: true,
-        default: { lote: inventario.lote, venta: ventas.venta, cuotaPlanPago: cuotas.cuotaPlanPago, fraccion, fakes: { inventario, ventas, cuotas } },
+        default: { lote: inventario.lote, venta: ventas.venta, $transaction: cuotas.$transaction, fraccion, fakes: { inventario, ventas, cuotas } },
     };
 });
 
@@ -30,7 +30,7 @@ import prisma from '../../../src/config/prisma';
 import { authHeader, useTestWebEnv } from '../../support/http';
 import { DATOS_INVENTARIO, PrismaInventarioFake } from '../../support/fakes/loteInventario.fake';
 import { DATOS_VENTAS, PrismaVentasFake } from '../../support/fakes/ventaReporte.fake';
-import { AHORA_CORTE, CORTE, DATOS_CUOTAS, PrismaCuotasFake, fijarAhora } from '../../support/fakes/cuotaVencida.fake';
+import { AHORA_CORTE, CORTE, DATOS_CUOTAS, DATOS_CUOTAS_EN_REVISION, PrismaCuotasFake, fijarAhora } from '../../support/fakes/cuotaVencida.fake';
 
 const db = prisma as unknown as {
     fakes: { inventario: PrismaInventarioFake; ventas: PrismaVentasFake; cuotas: PrismaCuotasFake };
@@ -464,6 +464,45 @@ describe('GET /api/reportes/cuotas-vencidas.xlsx', () => {
             expect(r.getCell(3).value).toBe(Number(data.tramos[i].saldo));
             expect(r.getCell(3).numFmt).toBe(FMT_USD);
         });
+    });
+
+    test('ventas en revisión: bloque aparte en Totales con el motivo legible, sin sumarse a nada', async () => {
+        db.fakes.cuotas.cargar(DATOS_CUOTAS_EN_REVISION);
+        const data = await json('/api/reportes/cuotas-vencidas?moneda=USD');
+        expect(data.ventasEnRevision).toHaveLength(2);
+        const wb = await exportar('/api/reportes/cuotas-vencidas.xlsx?moneda=USD');
+        const ws = hoja(wb, 'Totales');
+        const a = columnaA(ws);
+
+        // Los totales son los del JSON: sin las cuotas de las ventas 807 y 808.
+        const total = ws.getRow(a.indexOf('Saldo vencido en USD') + 3);
+        expect([1, 2, 3].map((c) => total.getCell(c).value)).toEqual([Number(data.saldoVencido), data.cuotas, data.ventas]);
+        expect(total.getCell(1).value).toBe(4051.09);
+
+        const titulo = a.indexOf('Ventas en revisión (no incluidas en el saldo)') + 1;
+        expect(titulo).toBeGreaterThan(a.indexOf('Por tramo de atraso (días)') + 1);
+        const celdas = (fila: number) => [1, 2, 3, 4].map((c) => ws.getRow(fila).getCell(c).value);
+        expect(celdas(titulo + 1)).toEqual(['N.º de venta', 'Fracción', 'N.º de lote', 'Motivo']);
+        expect(celdas(titulo + 2)).toEqual([
+            'CCLF-2026-807', 2, null, 'hay más de un plan de pago marcado como vigente y no se puede determinar cuál rige la deuda',
+        ]);
+        expect(celdas(titulo + 3)).toEqual([
+            'CCLF-2026-808', 1, 1,
+            'falta una versión en su historial de planes de pago (no está la versión inicial o hay un salto entre versiones)',
+        ]);
+        expect(ws.rowCount).toBe(titulo + 3);
+
+        // La hoja de datos y "Filas exportadas" cuentan solo las cuotas incluidas.
+        const ids = filasDatos(hoja(wb, 'Cuotas vencidas')).map((f) => f['ID de cuota']);
+        expect(ids).toEqual(data.filas.map((f: { cuotaId: number }) => f.cuotaId));
+        expect(ids).toHaveLength(6);
+        expect(parametros(wb).get('Filas exportadas')?.value).toBe(6);
+    });
+
+    test('sin ventas en revisión, el bloque no aparece', async () => {
+        const ws = hoja(await exportar('/api/reportes/cuotas-vencidas.xlsx?moneda=USD'), 'Totales');
+        expect(columnaA(ws).filter((v) => String(v).includes('revisión'))).toEqual([]);
+        expect(ws.columnCount).toBe(3);
     });
 
     test('Parámetros: moneda y fracción legibles', async () => {

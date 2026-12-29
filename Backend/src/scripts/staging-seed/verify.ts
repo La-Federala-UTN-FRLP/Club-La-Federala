@@ -161,6 +161,11 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
     if (inv.filas.length === 0) falla('reporte de inventario vacío');
     if (vts.filas.length === 0) falla('reporte de ventas vacío');
     if (cv.cuotas === 0) falla('reporte de cuotas vencidas sin cuotas (el dataset incluye atrasos)');
+    // #436: una venta demo en revisión (M3) quedaría fuera del saldo. Las ajenas al dataset no se juzgan acá.
+    const cvArs = await reporte.getReporteCuotasVencidas({ moneda: 'ARS' } as any);
+    for (const v of [...cv.ventasEnRevision, ...cvArs.ventasEnRevision]) {
+        if (v.ventaNumero.startsWith(DEMO_NUMERO_PREFIX)) falla(`${v.ventaNumero}: financiación en revisión (${v.causa})`);
+    }
 
     return {
         fallas,

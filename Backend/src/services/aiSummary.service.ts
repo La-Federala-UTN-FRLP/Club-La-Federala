@@ -67,6 +67,11 @@ export interface ResumenEntrada {
         cuotas: number;
         /** Saldo vencido por número de fracción ("2": "4800.00"). */
         porFraccion: Record<string, MontoDecimal>;
+        /**
+         * Cantidad de ventas con cuotas vencidas excluidas de `saldo`, `cuotas` y `porFraccion` porque su
+         * financiación requiere revisión (RN-008): su deuda no es determinable.
+         */
+        ventasEnRevision: number;
     };
 }
 
@@ -107,6 +112,7 @@ export const AI_SUMMARY_SYSTEM_INSTRUCTION = [
     "- No presentes una cifra como parte de otra (por ejemplo con 'de los cuales', 'entre ellos' o 'incluyendo') salvo que la entrada indique esa relación.",
     '- ventas son las ventas en USD y ventasOtrasMonedas las de cada otra moneda: informalas por separado, cada monto con su moneda, y no sumes cantidades ni montos de monedas distintas.',
     '- cuotasVencidas está en la moneda de los planes de pago (cuotasVencidas.moneda), que puede no ser la de las ventas: no la compares ni la combines con los montos de ventas.',
+    '- cuotasVencidas.ventasEnRevision es la cantidad de ventas excluidas del saldo porque su financiación requiere revisión: si es mayor que 0, mencionala en el campo texto y aclará que no están incluidas en el saldo; si es 0, no la menciones. No estimes su deuda ni sumes esa cantidad a las cuotas.',
     '- No infieras causas ni hagas predicciones: describí lo que muestran los datos, no por qué pasa.',
     '- Si falta un dato para describir algo, no lo inventes: indicá en datosFaltantes qué dato falta.',
     '- Escribí en español rioplatense, con tono neutro y profesional.',

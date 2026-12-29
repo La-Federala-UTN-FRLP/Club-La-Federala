@@ -19,6 +19,7 @@ import {
     CORTE,
     CuotaFixture,
     DATOS_CUOTAS,
+    DATOS_CUOTAS_EN_REVISION,
     PrismaCuotasFake,
     fijarAhora,
     venceApi,
@@ -220,10 +221,11 @@ describe('getReporteCuotasVencidas — filas, filtros y consulta', () => {
                 { tramo: '+60', cuotas: 0, saldo: '0.00' },
             ],
             filas: [],
+            ventasEnRevision: [],
         });
     });
 
-    test('pide a la base una sola consulta con todos los filtros', async () => {
+    test('pide las cuotas en una sola consulta con todos los filtros', async () => {
         await getReporteCuotasVencidas({ moneda: 'ARS', fraccion: 10 });
         expect(db.cuotaPlanPago.findMany).toHaveBeenCalledTimes(1);
         const { where } = db.cuotaPlanPago.findMany.mock.calls[0][0];
@@ -231,11 +233,49 @@ describe('getReporteCuotasVencidas — filas, filtros y consulta', () => {
             saldoPendiente: { gt: 0 },
             fechaVencimiento: { lt: new Date('2026-11-24T00:00:00.000Z') },
             planPago: {
-                estadoPlan: 'VIGENTE',
+                esVigente: true,
                 moneda: 'ARS',
                 venta: { estadoOperativo: 'OPERATIVO', estado: { not: 'CANCELADA' }, lote: { fraccionId: 10 } },
             },
         });
+    });
+});
+
+describe('getReporteCuotasVencidas — ventas con la financiación en revisión (#436)', () => {
+    test('no suman en ningún total y se listan aparte, por ventaId', async () => {
+        const sin = await getReporteCuotasVencidas({ moneda: 'USD' });
+        db.cargar(DATOS_CUOTAS_EN_REVISION);
+        const { ventasEnRevision, ...resto } = await getReporteCuotasVencidas({ moneda: 'USD' });
+        expect({ ...resto, ventasEnRevision: [] }).toEqual(sin);
+        // La cuota más atrasada es la de la 808: el orden es por venta, no el de la consulta.
+        expect(ventasEnRevision.map((v) => [v.ventaId, v.causa])).toEqual([
+            [807, 'MULTIPLES_PLANES_VIGENTES'],
+            [808, 'CADENA_FINANCIACION_INCOMPLETA'],
+        ]);
+    });
+
+    test('respetan la moneda y la fracción pedidas', async () => {
+        db.cargar(DATOS_CUOTAS_EN_REVISION);
+        const ids = async (filtros: Parameters<typeof getReporteCuotasVencidas>[0]) =>
+            (await getReporteCuotasVencidas(filtros)).ventasEnRevision.map((v) => v.ventaId);
+        expect(await ids({ moneda: 'USD', fraccion: FRACCION_VA.id })).toEqual([807]);
+        expect(await ids({ moneda: 'USD', fraccion: FRACCION_VB.id })).toEqual([808]);
+        expect(await ids({ moneda: 'ARS' })).toEqual([]);
+    });
+
+    test('una venta en revisión sin cuotas vencidas no se lista', async () => {
+        db.cargar({ ...DATOS_CUOTAS_EN_REVISION, cuotas: DATOS_CUOTAS.cuotas });
+        expect((await getReporteCuotasVencidas({ moneda: 'USD' })).ventasEnRevision).toEqual([]);
+    });
+
+    test('las consultas no crecen con las ventas y sin cuotas vencidas no se evalúa ninguna', async () => {
+        const delegates = [db.planPago.findMany, db.correccionMontoVenta.findMany, db.reserva.findMany, db.cuotaPlanPago.groupBy, db.pagoRegistrado.groupBy];
+        db.cargar(DATOS_CUOTAS_EN_REVISION);
+        await getReporteCuotasVencidas({ moneda: 'USD' }); // 4 ventas
+        for (const d of delegates) expect(d).toHaveBeenCalledTimes(1);
+        cargarCuotas();
+        await getReporteCuotasVencidas({ moneda: 'USD' });
+        for (const d of delegates) expect(d).toHaveBeenCalledTimes(1);
     });
 });
 

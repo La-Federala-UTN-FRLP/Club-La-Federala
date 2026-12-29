@@ -13,7 +13,7 @@ import request from 'supertest';
 import app from '../../../src/app';
 import prisma from '../../../src/config/prisma';
 import { authHeader, useTestWebEnv } from '../../support/http';
-import { AHORA_CORTE, DATOS_CUOTAS, PrismaCuotasFake, fijarAhora } from '../../support/fakes/cuotaVencida.fake';
+import { AHORA_CORTE, DATOS_CUOTAS, DATOS_CUOTAS_EN_REVISION, PrismaCuotasFake, fijarAhora } from '../../support/fakes/cuotaVencida.fake';
 
 const spec = YAML.parse(fs.readFileSync(path.resolve(__dirname, '../../../documents/documentacionApi.yaml'), 'utf8'));
 const db = prisma as unknown as PrismaCuotasFake;
@@ -89,6 +89,25 @@ describe('Reporte de cuotas vencidas — respuesta real vs OpenAPI', () => {
         const res = await request(app).get('/api/reportes/cuotas-vencidas?moneda=ARS').set(authHeader('GESTOR'));
         expect(res.body.data.filas.some((f: { loteNumero: unknown }) => f.loteNumero === null)).toBe(true);
         expect(validar(res.body, SCHEMA_200)).toEqual([]);
+    });
+
+    test('las ventas en revisión cumplen el schema, también con loteNumero null', async () => {
+        db.cargar(DATOS_CUOTAS_EN_REVISION);
+        const res = await request(app).get('/api/reportes/cuotas-vencidas?moneda=USD').set(authHeader('GESTOR'));
+        expect(res.body.data.ventasEnRevision.map((v: { loteNumero: unknown }) => v.loteNumero)).toEqual([null, 1]);
+        expect(validar(res.body, SCHEMA_200)).toEqual([]);
+    });
+
+    test('las causas son las mismas que documenta el contexto de pagos, sin el null', () => {
+        const enPagos: unknown[] = [];
+        const buscar = (nodo: any) => {
+            if (typeof nodo !== 'object' || nodo === null) return;
+            if (nodo.causaRevision?.enum) enPagos.push(...nodo.causaRevision.enum);
+            Object.values(nodo).forEach(buscar);
+        };
+        buscar(spec.components.schemas);
+        expect(enPagos).toContain(null);
+        expect(spec.components.schemas.CausaRevisionFinanciacion.enum).toEqual(enPagos.filter((c) => c !== null));
     });
 
     test('el schema detecta claves de más, tramo desconocido y tipos incorrectos', () => {

@@ -150,6 +150,8 @@ export async function armarEntradaResumen(filtros: BodyResumen): Promise<Resumen
             saldo: cuotas.saldoVencido,
             cuotas: cuotas.cuotas,
             porFraccion: saldoPorFraccion(cuotas.filas),
+            // Solo la cantidad: ni números de venta, ni ids, ni causas. Ya están fuera de saldo, cuotas y filas.
+            ventasEnRevision: cuotas.ventasEnRevision.length,
         },
     };
 }
