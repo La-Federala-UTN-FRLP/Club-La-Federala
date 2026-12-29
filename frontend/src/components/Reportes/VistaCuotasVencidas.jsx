@@ -11,11 +11,12 @@
 // tramo se muestran tal como los manda el backend. Lo único derivado es el ancho de los
 // segmentos de la barra de antigüedad, que es escala de dibujo y no un dato informado.
 
-import { useMemo, useRef } from "react";
+import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { Alert, Form } from "react-bootstrap";
 import AvisoFraccionesTruncadas from "./AvisoFraccionesTruncadas";
 import FiltrosReporte from "./FiltrosReporte";
+import SelectorMoneda from "./SelectorMoneda";
 import BotonExportar from "./BotonExportar";
 import TarjetaKpi from "./TarjetaKpi";
 import TarjetaTabla from "./TarjetaTabla";
@@ -38,10 +39,6 @@ import { getCuotasVencidas } from "../../lib/api/reportes";
 import { fmtFechaCalendario } from "../../lib/fechas";
 import { textoCausaRevision } from "../../utils/causaRevision";
 
-// Los dos valores del enum `Moneda`. USD va primero porque es el que viene elegido: un selector
-// que abre con su segunda opción activa se lee peor que uno que abre con la primera.
-const MONEDAS = ["USD", "ARS"];
-
 // El reporte necesita una moneda para existir, así que el borrador arranca con una elegida. La
 // fracción es opcional y vacía significa "todas" (buildQuery no manda los parámetros vacíos).
 const BORRADOR_INICIAL = { moneda: "USD", fraccion: "" };
@@ -54,63 +51,6 @@ const TITULO_SALDO = "Saldo (incluye recargos)";
 const TEXTO_CARGANDO = "Cargando cuotas vencidas…";
 const TEXTO_ACTUALIZANDO = "Actualizando cuotas vencidas…";
 const MENSAJE_ERROR = "No se pudo cargar el reporte de cuotas vencidas";
-
-/**
- * Selector de moneda: un segmented control de dos opciones.
- *
- * Es un `radiogroup` y no dos botones sueltos porque elegir la moneda es elegir una de dos
- * alternativas excluyentes, no disparar dos acciones. Eso trae el teclado que corresponde: un
- * solo tabstop (roving tabindex: solo la opción activa es alcanzable con Tab) y las flechas
- * para moverse entre las opciones, con el foco siguiendo a la selección.
- */
-function SelectorMoneda({ valor, onCambiar, idEtiqueta }) {
-  const opciones = useRef([]);
-
-  const mover = (paso) => {
-    const actual = MONEDAS.indexOf(valor);
-    const siguiente = (actual + paso + MONEDAS.length) % MONEDAS.length;
-    onCambiar(MONEDAS[siguiente]);
-    // En un radiogroup la flecha mueve el foco y la selección a la vez.
-    opciones.current[siguiente]?.focus();
-  };
-
-  const alPresionar = (e) => {
-    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-      e.preventDefault();
-      mover(1);
-    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-      e.preventDefault();
-      mover(-1);
-    }
-  };
-
-  return (
-    <div className="reporte-moneda" role="radiogroup" aria-labelledby={idEtiqueta}>
-      {MONEDAS.map((moneda, indice) => {
-        const activa = moneda === valor;
-        return (
-          <button
-            key={moneda}
-            // `type="button"`: adentro de la tarjeta de filtros, que es un <form>, el default
-            // sería "submit" y tocar la moneda dispararía la consulta.
-            type="button"
-            role="radio"
-            aria-checked={activa}
-            tabIndex={activa ? 0 : -1}
-            ref={(el) => {
-              opciones.current[indice] = el;
-            }}
-            className={`reporte-moneda__opcion${activa ? " reporte-moneda__opcion--activa" : ""}`}
-            onClick={() => onCambiar(moneda)}
-            onKeyDown={alPresionar}
-          >
-            {moneda}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 /**
  * Antigüedad de la deuda: una barra de tres tramos y su leyenda.

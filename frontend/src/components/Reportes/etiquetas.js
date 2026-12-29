@@ -111,6 +111,13 @@ export const TEXTO_DESACTUALIZADO =
   `Los filtros cambiaron. Lo que ves, y lo que baja «${BOTON_EXPORTAR}», sigue siendo la ` +
   `última consulta. Pulsá «${BOTON_GENERAR}» para actualizar.`;
 
+/**
+ * Los dos valores del enum `Moneda`, en el orden en que se ofrecen en los reportes. USD va primero
+ * porque es el que viene elegido: un selector que abre con su segunda opción activa se lee peor que
+ * uno que abre con la primera.
+ */
+export const MONEDAS = ["USD", "ARS"];
+
 // Montos de los reportes. `currencyDisplay: "code"` da "USD 85.000,00" y "ARS 38.500.000,00";
 // el default de es-AR para USD es el símbolo "US$", que se confunde con pesos. Los dos
 // formateadores se arman una sola vez, al cargar el módulo.
@@ -120,8 +127,8 @@ const FORMATO_MONEDA = {
 };
 
 /**
- * Monto en la moneda que indica el backend (`filas[].moneda` del reporte de ventas, `moneda`
- * del de cuotas vencidas). Las monedas no se convierten ni se suman entre sí.
+ * Monto en la moneda que indica el backend (`moneda`, en la raíz de los reportes de ventas y de
+ * cuotas vencidas). Las monedas no se convierten ni se suman entre sí.
  *
  * Una moneda que no sea ARS ni USD da "—": el enum `Moneda` solo tiene esas dos, así que un
  * tercer valor es un dato que esta pantalla no sabe mostrar y no se inventa un formato.
@@ -196,9 +203,7 @@ export function etiquetaTramo(tramo) {
 /**
  * Un número con su sustantivo en la forma que corresponde: "1 cuota", "2 cuotas".
  *
- * No había un helper así: las vistas resolvían el plural con un ternario en el lugar donde lo
- * necesitaban (VistaVentas.jsx lo hace para "venta"/"ventas"). En cuotas vencidas hace falta para
- * días, cuotas y ventas, así que vale escribirlo una vez.
+ * Lo usan ventas por período y cuotas vencidas para contar días, cuotas y ventas.
  *
  * @param {number} n
  * @param {string} singular - Forma para n === 1
