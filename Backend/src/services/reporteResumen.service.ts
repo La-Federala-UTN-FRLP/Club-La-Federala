@@ -109,7 +109,7 @@ export async function armarEntradaResumen(filtros: BodyResumen): Promise<Resumen
     const { desde, hasta, fraccion, moneda } = filtros;
     const [inventario, ventas, cuotas] = await Promise.all([
         reporteService.getReporteInventario({ fraccion }),
-        reporteService.getReporteVentas({ desde, hasta, fraccion }),
+        reporteService.getReporteVentas({ desde, hasta, moneda, fraccion }),
         reporteService.getReporteCuotasVencidas({ moneda, fraccion }),
     ]);
 
@@ -124,27 +124,17 @@ export async function armarEntradaResumen(filtros: BodyResumen): Promise<Resumen
             total: totalLotes(inventario.totales.porEstado),
             porEstado: Object.fromEntries(inventario.totales.porEstado.map((e) => [e.estado, e.cantidad])),
         },
+        // Solo las ventas pactadas en la moneda pedida (#446): el modelo no recibe nada de la otra.
         ventas: {
-            moneda: 'USD',
+            moneda: ventas.moneda,
             iniciadas: {
                 cantidad: ventas.tarjetas.iniciadas.cantidad,
-                montoUSD: ventas.tarjetas.iniciadas.montoUSD,
+                monto: ventas.tarjetas.iniciadas.monto,
                 cantidadAnterior: ventas.tarjetas.iniciadas.cantidadAnterior,
             },
             escrituradas: { cantidad: ventas.tarjetas.escrituradas.cantidad },
             canceladas: { cantidad: ventas.tarjetas.canceladas.cantidad },
         },
-        // AI-067: las ventas en ARS van aparte, sin convertir ni sumarse a las de USD.
-        ventasOtrasMonedas: ventas.otrasMonedas.map((o) => ({
-            moneda: o.moneda,
-            iniciadas: {
-                cantidad: o.iniciadas.cantidad,
-                monto: o.iniciadas.monto,
-                cantidadAnterior: o.iniciadas.cantidadAnterior,
-            },
-            escrituradas: { cantidad: o.escrituradas.cantidad },
-            canceladas: { cantidad: o.canceladas.cantidad },
-        })),
         cuotasVencidas: {
             moneda: cuotas.moneda,
             saldo: cuotas.saldoVencido,

@@ -22,7 +22,7 @@ import { fechaCorte, periodoAnterior } from '../../../src/services/reporte.servi
 
 useTestWebEnv();
 
-const VENTAS_QS = 'desde=2026-11-01&hasta=2026-11-20';
+const VENTAS_QS = 'desde=2026-11-01&hasta=2026-11-20&moneda=USD';
 const CUOTAS_QS = 'moneda=USD';
 
 // Las 6 operaciones con una query válida: los rechazos de auth no dependen de la validación.
@@ -37,7 +37,7 @@ const RUTAS = [
 const RUTAS_XLSX = RUTAS.filter((r) => r.includes('.xlsx'));
 
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
-const TARJETA_VACIA = { cantidad: 0, montoUSD: '0.00', cantidadAnterior: 0, montoUSDAnterior: '0.00' };
+const TARJETA_VACIA = { cantidad: 0, monto: '0.00', cantidadAnterior: 0, montoAnterior: '0.00' };
 
 describe('GET /api/reportes — autenticación y roles', () => {
     test.each(RUTAS)('sin sesión → 401 en %s', async (url) => {
@@ -84,10 +84,10 @@ describe.each(['ADMINISTRADOR', 'GESTOR'])('GET /api/reportes — %s', (rol) => 
             success: true,
             data: {
                 corte: expect.stringMatching(FECHA),
+                moneda: 'USD',
                 periodo: { desde: '2026-11-01', hasta: '2026-11-20' },
                 periodoAnterior: { desde: '2026-10-12', hasta: '2026-10-31' },
                 tarjetas: { iniciadas: TARJETA_VACIA, escrituradas: TARJETA_VACIA, canceladas: TARJETA_VACIA },
-                otrasMonedas: [],
                 filas: [],
             },
         });
@@ -127,37 +127,39 @@ describe.each(['ADMINISTRADOR', 'GESTOR'])('GET /api/reportes — %s', (rol) => 
 describe('GET /api/reportes — validación de query (400 VALIDATION_ERROR)', () => {
     const ADMIN = authHeader('ADMINISTRADOR');
 
-    const expectValidationError = async (url: string) => {
+    /** 400 con todos los errores en `campos`: un rechazo por otro motivo no cuenta. */
+    const expectValidationError = async (url: string, campos?: string[]) => {
         const res = await request(app).get(url).set(ADMIN);
         expect(res.status).toBe(400);
         expect(res.body).toMatchObject({ success: false, code: 'VALIDATION_ERROR', errors: expect.any(Array) });
         expect(res.body.errors.length).toBeGreaterThan(0);
+        if (campos) expect(res.body.errors.map((e: { field: string }) => e.field)).toEqual(campos);
     };
 
     describe.each(['/api/reportes/ventas', '/api/reportes/ventas.xlsx'])('%s', (base) => {
         test.each([
-            ['sin desde', 'hasta=2026-11-20'],
-            ['sin hasta', 'desde=2026-11-01'],
-            ['sin desde ni hasta', ''],
-            ['desde > hasta', 'desde=2026-11-21&hasta=2026-11-20'],
-            ['rango de 367 días', 'desde=2025-01-01&hasta=2026-01-02'],
-            ['fecha inexistente', 'desde=2026-02-30&hasta=2026-03-10'],
-            ['fecha no ISO', 'desde=01/11/2026&hasta=2026-11-20'],
-            ['fecha con hora', 'desde=2026-11-01T00:00:00Z&hasta=2026-11-20'],
-            ['texto', 'desde=abc&hasta=2026-11-20'],
-            ['fraccion inválida', `${VENTAS_QS}&fraccion=abc`],
-        ])('%s → 400', async (_caso, qs) => {
-            await expectValidationError(`${base}?${qs}`);
+            ['sin desde', 'hasta=2026-11-20&moneda=USD', ['desde']],
+            ['sin hasta', 'desde=2026-11-01&moneda=USD', ['hasta']],
+            ['sin desde ni hasta', 'moneda=USD', ['desde', 'hasta']],
+            ['desde > hasta', 'desde=2026-11-21&hasta=2026-11-20&moneda=USD', ['hasta']],
+            ['rango de 367 días', 'desde=2025-01-01&hasta=2026-01-02&moneda=USD', ['hasta']],
+            ['fecha inexistente', 'desde=2026-02-30&hasta=2026-03-10&moneda=USD', ['desde']],
+            ['fecha no ISO', 'desde=01/11/2026&hasta=2026-11-20&moneda=USD', ['desde']],
+            ['fecha con hora', 'desde=2026-11-01T00:00:00Z&hasta=2026-11-20&moneda=USD', ['desde']],
+            ['texto', 'desde=abc&hasta=2026-11-20&moneda=USD', ['desde', 'hasta']],
+            ['fraccion inválida', `${VENTAS_QS}&fraccion=abc`, ['fraccion']],
+        ])('%s → 400 en el campo esperado', async (_caso, qs, campos) => {
+            await expectValidationError(`${base}?${qs}`, campos);
         });
     });
 
     test('ventas: rango de exactamente 366 días (año bisiesto completo) → 200', async () => {
-        const res = await request(app).get('/api/reportes/ventas?desde=2028-01-01&hasta=2028-12-31').set(ADMIN);
+        const res = await request(app).get('/api/reportes/ventas?desde=2028-01-01&hasta=2028-12-31&moneda=USD').set(ADMIN);
         expect(res.status).toBe(200);
     });
 
     test('ventas: desde = hasta (un día) → 200 y período anterior de un día', async () => {
-        const res = await request(app).get('/api/reportes/ventas?desde=2026-03-01&hasta=2026-03-01').set(ADMIN);
+        const res = await request(app).get('/api/reportes/ventas?desde=2026-03-01&hasta=2026-03-01&moneda=USD').set(ADMIN);
         expect(res.status).toBe(200);
         expect(res.body.data.periodoAnterior).toEqual({ desde: '2026-02-28', hasta: '2026-02-28' });
     });

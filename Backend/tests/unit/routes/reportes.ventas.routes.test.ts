@@ -9,7 +9,7 @@ jest.mock('../../../src/config/prisma', () => ({
 import request from 'supertest';
 import app from '../../../src/app';
 import prisma from '../../../src/config/prisma';
-import { EstadoVenta, Moneda } from '../../../src/generated/prisma';
+import { EstadoVenta } from '../../../src/generated/prisma';
 import { authHeader, useTestWebEnv } from '../../support/http';
 import { DATOS_VENTAS, PrismaVentasFake } from '../../support/fakes/ventaReporte.fake';
 
@@ -18,7 +18,10 @@ const db = prisma as unknown as PrismaVentasFake;
 useTestWebEnv();
 
 const ADMIN = authHeader('ADMINISTRADOR');
-const NOVIEMBRE = 'desde=2026-11-01&hasta=2026-11-30';
+// #446: el reporte se pide en una sola moneda.
+const PERIODO = 'desde=2026-11-01&hasta=2026-11-30';
+const NOVIEMBRE = `${PERIODO}&moneda=USD`;
+const NOVIEMBRE_ARS = `${PERIODO}&moneda=ARS`;
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
 const DECIMAL_2 = /^\d+\.\d{2}$/;
 const ENTERO_POSITIVO = (v: unknown) => Number.isInteger(v) && (v as number) > 0;
@@ -33,43 +36,35 @@ function expectClaves(obj: object, claves: string[]) {
 }
 
 describe('GET /api/reportes/ventas — contrato con datos', () => {
-    test.each(['ADMINISTRADOR', 'GESTOR'])('%s recibe datos del set de prueba con la forma tipada', async (rol) => {
-        const res = await request(app).get(`/api/reportes/ventas?${NOVIEMBRE}`).set(authHeader(rol));
+    test.each([
+        ['ADMINISTRADOR', 'USD', NOVIEMBRE, 6],
+        ['GESTOR', 'USD', NOVIEMBRE, 6],
+        ['ADMINISTRADOR', 'ARS', NOVIEMBRE_ARS, 2],
+        ['GESTOR', 'ARS', NOVIEMBRE_ARS, 2],
+    ])('%s recibe datos en %s del set de prueba con la forma tipada', async (rol, moneda, qs, cantidadFilas) => {
+        const res = await request(app).get(`/api/reportes/ventas?${qs}`).set(authHeader(rol));
 
         expect(res.status).toBe(200);
         expectClaves(res.body, ['success', 'data']);
         expect(res.body.success).toBe(true);
 
         const { data } = res.body;
-        expectClaves(data, ['corte', 'periodo', 'periodoAnterior', 'tarjetas', 'otrasMonedas', 'filas']);
+        expectClaves(data, ['corte', 'moneda', 'periodo', 'periodoAnterior', 'tarjetas', 'filas']);
         expect(data.corte).toMatch(FECHA);
+        expect(data.moneda).toBe(moneda);
         expect(data.periodo).toEqual({ desde: '2026-11-01', hasta: '2026-11-30' });
         expect(data.periodoAnterior).toEqual({ desde: '2026-10-02', hasta: '2026-10-31' });
 
         expectClaves(data.tarjetas, ['iniciadas', 'escrituradas', 'canceladas']);
         for (const t of Object.values<Record<string, unknown>>(data.tarjetas)) {
-            expectClaves(t, ['cantidad', 'montoUSD', 'cantidadAnterior', 'montoUSDAnterior']);
+            expectClaves(t, ['cantidad', 'monto', 'cantidadAnterior', 'montoAnterior']);
             expect(ENTERO_NO_NEGATIVO(t.cantidad)).toBe(true);
             expect(ENTERO_NO_NEGATIVO(t.cantidadAnterior)).toBe(true);
-            expect(t.montoUSD).toMatch(DECIMAL_2);
-            expect(t.montoUSDAnterior).toMatch(DECIMAL_2);
+            expect(t.monto).toMatch(DECIMAL_2);
+            expect(t.montoAnterior).toMatch(DECIMAL_2);
         }
 
-        expect(data.otrasMonedas.length).toBeGreaterThan(0);
-        for (const o of data.otrasMonedas) {
-            expectClaves(o, ['moneda', 'iniciadas', 'escrituradas', 'canceladas']);
-            expect(Object.values(Moneda)).toContain(o.moneda);
-            expect(o.moneda).not.toBe('USD');
-            for (const t of [o.iniciadas, o.escrituradas, o.canceladas]) {
-                expectClaves(t, ['cantidad', 'monto', 'cantidadAnterior', 'montoAnterior']);
-                expect(ENTERO_NO_NEGATIVO(t.cantidad)).toBe(true);
-                expect(ENTERO_NO_NEGATIVO(t.cantidadAnterior)).toBe(true);
-                expect(t.monto).toMatch(DECIMAL_2);
-                expect(t.montoAnterior).toMatch(DECIMAL_2);
-            }
-        }
-
-        expect(data.filas).toHaveLength(8);
+        expect(data.filas).toHaveLength(cantidadFilas);
         for (const fila of data.filas) {
             expectClaves(fila, [
                 'ventaId', 'numero', 'loteId', 'loteNumero', 'fraccionId', 'fraccion', 'estado',
@@ -85,35 +80,28 @@ describe('GET /api/reportes/ventas — contrato con datos', () => {
             expect(fila.fechaAlta).toMatch(FECHA);
             expect(fila.fechaEscritura === null || FECHA.test(fila.fechaEscritura)).toBe(true);
             expect(fila.fechaCancelacion === null || FECHA.test(fila.fechaCancelacion)).toBe(true);
-            expect(Object.values(Moneda)).toContain(fila.moneda);
+            expect(fila.moneda).toBe(moneda);
             expect(fila.monto).toMatch(DECIMAL_2);
             expect(fila.enlace).toBe(`/ventas?openId=${fila.ventaId}`);
         }
     });
 
-    test('ejemplo completo contra el set de prueba (CCLF-37 + OpenAPI)', async () => {
+    test('ejemplo completo en USD contra el set de prueba (CCLF-37 + OpenAPI)', async () => {
         const res = await request(app).get(`/api/reportes/ventas?${NOVIEMBRE}&fraccion=20`).set(ADMIN);
         expect(res.status).toBe(200);
-        // Fracción 20 (número 1): lotes 503 y 504 → ventas 603, 604, 607, 609, 610.
+        // Fracción 20 (número 1): lotes 503 y 504 → ventas 603, 604 y 607 en USD (609 y 610 son en ARS).
         expect(res.body).toEqual({
             success: true,
             data: {
                 corte: expect.stringMatching(FECHA),
+                moneda: 'USD',
                 periodo: { desde: '2026-11-01', hasta: '2026-11-30' },
                 periodoAnterior: { desde: '2026-10-02', hasta: '2026-10-31' },
                 tarjetas: {
-                    iniciadas: { cantidad: 2, montoUSD: '55000.50', cantidadAnterior: 0, montoUSDAnterior: '0.00' },
-                    escrituradas: { cantidad: 0, montoUSD: '0.00', cantidadAnterior: 0, montoUSDAnterior: '0.00' },
-                    canceladas: { cantidad: 1, montoUSD: '50000.50', cantidadAnterior: 1, montoUSDAnterior: '30000.00' },
+                    iniciadas: { cantidad: 2, monto: '55000.50', cantidadAnterior: 0, montoAnterior: '0.00' },
+                    escrituradas: { cantidad: 0, monto: '0.00', cantidadAnterior: 0, montoAnterior: '0.00' },
+                    canceladas: { cantidad: 1, monto: '50000.50', cantidadAnterior: 1, montoAnterior: '30000.00' },
                 },
-                otrasMonedas: [
-                    {
-                        moneda: 'ARS',
-                        iniciadas: { cantidad: 1, monto: '9000000.00', cantidadAnterior: 1, montoAnterior: '4000000.00' },
-                        escrituradas: { cantidad: 0, monto: '0.00', cantidadAnterior: 0, montoAnterior: '0.00' },
-                        canceladas: { cantidad: 1, monto: '4000000.00', cantidadAnterior: 0, montoAnterior: '0.00' },
-                    },
-                ],
                 filas: [
                     {
                         ventaId: 607, numero: 'CCLF-2026-607', loteId: 503, loteNumero: 1, fraccionId: 20, fraccion: 1,
@@ -121,19 +109,9 @@ describe('GET /api/reportes/ventas — contrato con datos', () => {
                         moneda: 'USD', monto: '5000.00', enlace: '/ventas?openId=607',
                     },
                     {
-                        ventaId: 609, numero: 'CCLF-2026-609', loteId: 504, loteNumero: 2, fraccionId: 20, fraccion: 1,
-                        estado: 'INICIADA', fechaAlta: '2026-11-12', fechaEscritura: null, fechaCancelacion: null,
-                        moneda: 'ARS', monto: '9000000.00', enlace: '/ventas?openId=609',
-                    },
-                    {
                         ventaId: 603, numero: 'CCLF-2026-603', loteId: 503, loteNumero: 1, fraccionId: 20, fraccion: 1,
                         estado: 'CANCELADA', fechaAlta: '2026-11-02', fechaEscritura: null, fechaCancelacion: '2026-11-20',
                         moneda: 'USD', monto: '50000.50', enlace: '/ventas?openId=603',
-                    },
-                    {
-                        ventaId: 610, numero: 'CCLF-2026-610', loteId: 503, loteNumero: 1, fraccionId: 20, fraccion: 1,
-                        estado: 'CANCELADA', fechaAlta: '2026-10-20', fechaEscritura: null, fechaCancelacion: '2026-11-03',
-                        moneda: 'ARS', monto: '4000000.00', enlace: '/ventas?openId=610',
                     },
                 ],
             },
@@ -141,18 +119,18 @@ describe('GET /api/reportes/ventas — contrato con datos', () => {
     });
 
     test('REP-A2 por HTTP: alta en octubre y escritura en noviembre', async () => {
-        const octubre = await request(app).get('/api/reportes/ventas?desde=2026-10-01&hasta=2026-10-31&fraccion=10').set(ADMIN);
+        const octubre = await request(app).get('/api/reportes/ventas?desde=2026-10-01&hasta=2026-10-31&moneda=USD&fraccion=10').set(ADMIN);
         const noviembre = await request(app).get(`/api/reportes/ventas?${NOVIEMBRE}&fraccion=10`).set(ADMIN);
         const ids = (res: request.Response) => res.body.data.filas.map((f: { ventaId: number }) => f.ventaId);
         // 601: iniciada el 15/10, escriturada el 10/11.
         expect(ids(octubre)).toContain(601);
         expect(octubre.body.data.tarjetas.escrituradas.cantidad).toBe(0);
         expect(ids(noviembre)).toContain(601);
-        expect(noviembre.body.data.tarjetas.escrituradas).toMatchObject({ cantidad: 2, montoUSD: '160000.00' }); // 601 y 613
+        expect(noviembre.body.data.tarjetas.escrituradas).toMatchObject({ cantidad: 2, monto: '160000.00' }); // 601 y 613
     });
 
     test('rango de 366 días (año bisiesto) con datos → 200', async () => {
-        const res = await request(app).get('/api/reportes/ventas?desde=2026-01-01&hasta=2027-01-01').set(ADMIN);
+        const res = await request(app).get('/api/reportes/ventas?desde=2026-01-01&hasta=2027-01-01&moneda=USD').set(ADMIN);
         expect(res.status).toBe(200);
         expect(res.body.data.periodoAnterior).toEqual({ desde: '2024-12-31', hasta: '2025-12-31' });
         // Todas las altas de 2026 en USD: 13 ventas menos la eliminada (611) y las 2 en ARS (609, 610).
@@ -171,23 +149,27 @@ describe('GET /api/reportes/ventas — contrato con datos', () => {
 
 describe('GET /api/reportes/ventas — validación (400 VALIDATION_ERROR, sin consultar la base)', () => {
     test.each([
-        ['rango de 367 días', 'desde=2026-01-01&hasta=2027-01-02'],
-        ['desde > hasta', 'desde=2026-11-30&hasta=2026-11-01'],
-        ['fecha inexistente', 'desde=2026-11-31&hasta=2026-12-10'],
-        ['fecha con formato local', 'desde=01/11/2026&hasta=2026-11-30'],
-        ['sin desde', 'hasta=2026-11-30'],
-        ['sin hasta', 'desde=2026-11-01'],
-    ])('%s → 400', async (_caso, qs) => {
+        ['rango de 367 días', 'desde=2026-01-01&hasta=2027-01-02&moneda=USD', 'hasta'],
+        ['desde > hasta', 'desde=2026-11-30&hasta=2026-11-01&moneda=USD', 'hasta'],
+        ['fecha inexistente', 'desde=2026-11-31&hasta=2026-12-10&moneda=USD', 'desde'],
+        ['fecha con formato local', 'desde=01/11/2026&hasta=2026-11-30&moneda=USD', 'desde'],
+        ['sin desde', 'hasta=2026-11-30&moneda=USD', 'desde'],
+        ['sin hasta', 'desde=2026-11-01&moneda=USD', 'hasta'],
+        // Sin valor por defecto: el USD precargado es solo del selector de la pantalla.
+        ['sin moneda', PERIODO, 'moneda'],
+        ['moneda EUR', `${PERIODO}&moneda=EUR`, 'moneda'],
+        ['moneda en minúscula', `${PERIODO}&moneda=usd`, 'moneda'],
+    ])('%s → 400 en el campo esperado', async (_caso, qs, campo) => {
         const res = await request(app).get(`/api/reportes/ventas?${qs}`).set(ADMIN);
         expect(res.status).toBe(400);
         expect(res.body).toMatchObject({ success: false, code: 'VALIDATION_ERROR', errors: expect.any(Array) });
-        expect(res.body.errors.length).toBeGreaterThan(0);
+        expect(res.body.errors.map((e: { field: string }) => e.field)).toEqual([campo]);
         expect(db.venta.findMany).not.toHaveBeenCalled();
     });
 
     test('mensaje del rango máximo', async () => {
-        const res = await request(app).get('/api/reportes/ventas?desde=2026-01-01&hasta=2027-01-02').set(ADMIN);
-        expect(res.body.errors).toContainEqual(expect.objectContaining({ message: 'El período no puede superar 366 días' }));
+        const res = await request(app).get('/api/reportes/ventas?desde=2026-01-01&hasta=2027-01-02&moneda=USD').set(ADMIN);
+        expect(res.body.errors).toEqual([{ field: 'hasta', message: 'El período no puede superar 366 días' }]);
     });
 });
 

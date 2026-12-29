@@ -3014,13 +3014,15 @@ paths:
         duración que termina el día anterior a `desde`, con las mismas métricas. Cada venta cuenta por
         su propia fecha: iniciada por `fechaVenta`, escriturada por `fechaEscrituraReal` (estado
         ESCRITURADO) y cancelada por `fechaCancelacion` (estado CANCELADA). Se excluyen las ventas
-        dadas de baja lógica. Cada venta cuenta en su moneda pactada (`Venta.moneda`, AI-067): las
-        tarjetas suman solo USD y cada otra moneda va aparte en `otrasMonedas`, sin convertir.
+        dadas de baja lógica. El reporte se pide en una sola moneda (`moneda` obligatoria): tarjetas y
+        filas incluyen solo las ventas pactadas en ella (`Venta.moneda`, no la del plan de pagos ni la de
+        la seña). ARS y USD no se mezclan ni se convierten.
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ sesion: [] }]
       parameters:
         - $ref: '#/components/parameters/ReporteDesde'
         - $ref: '#/components/parameters/ReporteHasta'
+        - $ref: '#/components/parameters/ReporteMoneda'
         - $ref: '#/components/parameters/ReporteFraccion'
       responses:
         '200':
@@ -3032,20 +3034,15 @@ paths:
                 success: true
                 data:
                   corte: '2026-11-24'
+                  moneda: USD
                   periodo: { desde: '2026-11-01', hasta: '2026-11-30' }
                   periodoAnterior: { desde: '2026-10-02', hasta: '2026-10-31' }
                   tarjetas:
-                    iniciadas: { cantidad: 1, montoUSD: '85000.00', cantidadAnterior: 1, montoUSDAnterior: '72000.50' }
-                    escrituradas: { cantidad: 1, montoUSD: '78000.00', cantidadAnterior: 0, montoUSDAnterior: '0.00' }
-                    canceladas: { cantidad: 1, montoUSD: '72000.50', cantidadAnterior: 0, montoUSDAnterior: '0.00' }
-                  otrasMonedas:
-                    - moneda: ARS
-                      iniciadas: { cantidad: 1, monto: '95000000.00', cantidadAnterior: 0, montoAnterior: '0.00' }
-                      escrituradas: { cantidad: 0, monto: '0.00', cantidadAnterior: 0, montoAnterior: '0.00' }
-                      canceladas: { cantidad: 0, monto: '0.00', cantidadAnterior: 0, montoAnterior: '0.00' }
+                    iniciadas: { cantidad: 1, monto: '85000.00', cantidadAnterior: 1, montoAnterior: '72000.50' }
+                    escrituradas: { cantidad: 1, monto: '78000.00', cantidadAnterior: 0, montoAnterior: '0.00' }
+                    canceladas: { cantidad: 1, monto: '72000.50', cantidadAnterior: 0, montoAnterior: '0.00' }
                   filas:
                     - { ventaId: 302, numero: CCLF-2026-302, loteId: 128, loteNumero: 45, fraccionId: 7, fraccion: 2, estado: INICIADA, fechaAlta: '2026-11-12', fechaEscritura: null, fechaCancelacion: null, moneda: USD, monto: '85000.00', enlace: '/ventas?openId=302' }
-                    - { ventaId: 305, numero: CCLF-2026-305, loteId: 140, loteNumero: 12, fraccionId: 9, fraccion: 3, estado: INICIADA, fechaAlta: '2026-11-05', fechaEscritura: null, fechaCancelacion: null, moneda: ARS, monto: '95000000.00', enlace: '/ventas?openId=305' }
                     - { ventaId: 299, numero: CCLF-2026-299, loteId: 131, loteNumero: 48, fraccionId: 7, fraccion: 2, estado: CANCELADA, fechaAlta: '2026-10-20', fechaEscritura: null, fechaCancelacion: '2026-11-03', moneda: USD, monto: '72000.50', enlace: '/ventas?openId=299' }
                     - { ventaId: 287, numero: CCLF-2026-287, loteId: 133, loteNumero: 50, fraccionId: 7, fraccion: 2, estado: ESCRITURADO, fechaAlta: '2026-09-18', fechaEscritura: '2026-11-10', fechaCancelacion: null, moneda: USD, monto: '78000.00', enlace: '/ventas?openId=287' }
         '400': { $ref: '#/components/responses/ReporteVentasBadRequest' }
@@ -3060,15 +3057,16 @@ paths:
       description: >-
         Mismos parámetros, validaciones y filas que `GET /reportes/ventas`. Hojas: "Ventas" (ID de venta,
         N.º de venta, Fracción, N.º de lote, Estado, Fecha de alta, Fecha de escritura, Fecha de
-        cancelación, Moneda, Monto con el formato de su moneda), "Totales" (tarjetas en USD y cada otra
-        moneda aparte, sin sumar) y "Parámetros". Archivo
-        `reporte-ventas_YYYY-MM-DD_a_YYYY-MM-DD_corte-YYYY-MM-DD.xlsx` (desde, hasta y corte; ejemplo
-        `ventas` del header `Content-Disposition`).
+        cancelación, Moneda, Monto en la moneda pedida, con su formato y la moneda en el título), "Totales"
+        (las tres tarjetas en esa moneda) y "Parámetros". Archivo
+        `reporte-ventas_<MONEDA>_YYYY-MM-DD_a_YYYY-MM-DD_corte-YYYY-MM-DD.xlsx` (moneda, desde, hasta y
+        corte; ejemplo `ventas` del header `Content-Disposition`).
       x-roles: [ADMINISTRADOR, GESTOR]
       security: [{ sesion: [] }]
       parameters:
         - $ref: '#/components/parameters/ReporteDesde'
         - $ref: '#/components/parameters/ReporteHasta'
+        - $ref: '#/components/parameters/ReporteMoneda'
         - $ref: '#/components/parameters/ReporteFraccion'
       responses:
         '200': { $ref: '#/components/responses/ReporteXlsx' }
@@ -3161,8 +3159,10 @@ paths:
       summary: Resumen para la reunión con IA
       description: >-
         Calcula los 3 reportes con los filtros del body (inventario con `fraccion`; ventas con `desde`,
-        `hasta` y `fraccion`; cuotas vencidas con `moneda` y `fraccion`) y le pasa a Gemini en Vertex AI
-        solo los agregados: sin filas ni datos personales. El frontend nunca envía cifras: el body es
+        `hasta`, `moneda` y `fraccion`; cuotas vencidas con `moneda` y `fraccion`) y le pasa a Gemini en
+        Vertex AI solo los agregados: sin filas ni datos personales. `moneda` es la pactada de la venta en
+        las ventas y la del plan de pagos en las cuotas vencidas: las dos partes no se combinan, y las
+        ventas en la otra moneda no se informan. El frontend nunca envía cifras: el body es
         estricto y una clave desconocida responde 400.
 
 
@@ -3206,14 +3206,14 @@ paths:
                   texto: >-
                     Al 20/11/2026 hay 41 lotes ofrecibles (disponibles o en promoción) sobre un total
                     de 160 lotes. Además hay 7 reservados y 112 vendidos. Entre el 1 y el 20 de
-                    noviembre se iniciaron 3 ventas por USD 255.000,00, frente a 5 en el período
-                    anterior. Se escrituraron 2 ventas y se canceló 1. Hay 10 cuotas vencidas en USD
+                    noviembre se iniciaron 3 ventas en USD por 255.000,00, frente a 5 en el período
+                    anterior. Se escrituraron 2 ventas en USD y se canceló 1. Hay 10 cuotas vencidas en USD
                     con un saldo de 7200.00; la fracción 2 aporta 4800.00.
                   puntos:
-                    - { tema: Comercial, detalle: 'Se iniciaron 3 ventas por USD 255000.00 (5 en el período anterior).', enlace: /reportes }
+                    - { tema: Comercial, detalle: 'Se iniciaron 3 ventas en USD por 255000.00 (5 en el período anterior).', enlace: /reportes }
                     - { tema: Cobranzas, detalle: 'La fracción 2 aporta 4800.00 al saldo vencido en USD.', enlace: /reportes }
                     - { tema: Inventario, detalle: Quedan 41 lotes ofrecibles y 7 reservados., enlace: /reportes }
-                  datosFaltantes: [No hay datos de ventas en ARS para comparar con las de USD.]
+                  datosFaltantes: [La entrada no trae el monto de las ventas escrituradas ni el de las canceladas.]
                   modelo: gemini-3.5-flash-lite
                   corte: '2026-11-20'
         '400': { $ref: '#/components/responses/ReporteResumenBadRequest' }
@@ -3484,8 +3484,8 @@ components:
               summary: GET /reportes/inventario.xlsx
               value: attachment; filename="reporte-inventario_corte-2026-11-24.xlsx"
             ventas:
-              summary: GET /reportes/ventas.xlsx?desde=2026-11-01&hasta=2026-11-30
-              value: attachment; filename="reporte-ventas_2026-11-01_a_2026-11-30_corte-2026-11-24.xlsx"
+              summary: GET /reportes/ventas.xlsx?desde=2026-11-01&hasta=2026-11-30&moneda=USD
+              value: attachment; filename="reporte-ventas_USD_2026-11-01_a_2026-11-30_corte-2026-11-24.xlsx"
             cuotasVencidas:
               summary: GET /reportes/cuotas-vencidas.xlsx?moneda=USD
               value: attachment; filename="reporte-cuotas-vencidas_USD_corte-2026-11-24.xlsx"
@@ -3514,13 +3514,21 @@ components:
                 errors: [{ field: subestado, message: 'Invalid option: expected one of "CONSTRUIDO"|"NO_CONSTRUIDO"|"EN_CONSTRUCCION"' }]
     ReporteVentasBadRequest:
       description: >-
-        Período inválido en el reporte de ventas (JSON o .xlsx): fecha faltante o inexistente,
-        `desde` posterior a `hasta` o período mayor a 366 días. Las reglas del período se informan
-        en el campo `hasta`.
+        Query inválida en el reporte de ventas (JSON o .xlsx): moneda faltante o desconocida, fecha
+        faltante o inexistente, `desde` posterior a `hasta`, período mayor a 366 días o fracción
+        inválida. Las reglas del período se informan en el campo `hasta`, y solo se evalúan si los
+        demás parámetros son válidos.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ValidationErrorResponse' }
           examples:
+            monedaFaltante:
+              summary: Sin `moneda` (o con moneda=EUR)
+              value:
+                success: false
+                code: VALIDATION_ERROR
+                message: Datos inválidos
+                errors: [{ field: moneda, message: 'Invalid option: expected one of "ARS"|"USD"' }]
             fechaInvalida:
               summary: Sin `desde` y con hasta=2026-02-30
               value:
@@ -5136,30 +5144,13 @@ components:
         hasta: { type: string, format: date }
     TarjetaVentas:
       type: object
-      required: [cantidad, montoUSD, cantidadAnterior, montoUSDAnterior]
-      properties:
-        cantidad: { type: integer }
-        montoUSD: { $ref: '#/components/schemas/Decimal' }
-        cantidadAnterior: { type: integer }
-        montoUSDAnterior: { $ref: '#/components/schemas/Decimal' }
-    TarjetaVentasOtraMoneda:
-      type: object
-      description: Igual que TarjetaVentas, con los montos en la moneda del grupo (sin convertir).
+      description: Montos en la moneda del reporte (`data.moneda`), sin convertir.
       required: [cantidad, monto, cantidadAnterior, montoAnterior]
       properties:
         cantidad: { type: integer }
         monto: { $ref: '#/components/schemas/Decimal' }
         cantidadAnterior: { type: integer }
         montoAnterior: { $ref: '#/components/schemas/Decimal' }
-    VentasOtraMoneda:
-      type: object
-      description: Ventas de una moneda distinta de USD. Nunca se suman a las tarjetas en USD.
-      required: [moneda, iniciadas, escrituradas, canceladas]
-      properties:
-        moneda: { $ref: '#/components/schemas/Moneda' }
-        iniciadas: { $ref: '#/components/schemas/TarjetaVentasOtraMoneda' }
-        escrituradas: { $ref: '#/components/schemas/TarjetaVentasOtraMoneda' }
-        canceladas: { $ref: '#/components/schemas/TarjetaVentasOtraMoneda' }
     VentaReporteFila:
       type: object
       required: [ventaId, numero, loteId, loteNumero, fraccionId, fraccion, estado, fechaAlta, fechaEscritura, fechaCancelacion, moneda, monto, enlace]
@@ -5176,7 +5167,7 @@ components:
         fechaCancelacion: { type: string, format: date, nullable: true, description: Día de Venta.fechaCancelacion en Buenos Aires. }
         moneda:
           allOf: [{ $ref: '#/components/schemas/Moneda' }]
-          description: Moneda del último plan de pagos de la venta; USD si no tiene plan.
+          description: Moneda pactada de la venta (Venta.moneda). Es siempre la del reporte.
         monto: { $ref: '#/components/schemas/Decimal' }
         enlace: { type: string, example: '/ventas?openId=603', description: Ruta del frontend que abre la venta. }
     InventarioPorEstado:
@@ -5241,9 +5232,10 @@ components:
         success: { type: boolean, enum: [true] }
         data:
           type: object
-          required: [corte, periodo, periodoAnterior, tarjetas, otrasMonedas, filas]
+          required: [corte, moneda, periodo, periodoAnterior, tarjetas, filas]
           properties:
             corte: { $ref: '#/components/schemas/FechaCorte' }
+            moneda: { $ref: '#/components/schemas/Moneda' }
             periodo: { $ref: '#/components/schemas/PeriodoReporte' }
             periodoAnterior: { $ref: '#/components/schemas/PeriodoReporte' }
             tarjetas:
@@ -5253,13 +5245,9 @@ components:
                 iniciadas: { $ref: '#/components/schemas/TarjetaVentas' }
                 escrituradas: { $ref: '#/components/schemas/TarjetaVentas' }
                 canceladas: { $ref: '#/components/schemas/TarjetaVentas' }
-            otrasMonedas:
-              type: array
-              description: Una entrada por moneda distinta de USD con ventas en alguno de los dos períodos.
-              items: { $ref: '#/components/schemas/VentasOtraMoneda' }
             filas:
               type: array
-              description: Ventas que suman en alguna tarjeta del período elegido, por fecha de alta descendente.
+              description: Ventas en la moneda del reporte que suman en alguna tarjeta del período elegido, por fecha de alta descendente.
               items: { $ref: '#/components/schemas/VentaReporteFila' }
     TramoCuotasVencidas:
       type: object
@@ -5366,7 +5354,9 @@ components:
           description: Id de la fracción (`Fraccion.id`), no su número visible. Filtra los 3 reportes.
         moneda:
           allOf: [{ $ref: '#/components/schemas/Moneda' }]
-          description: Moneda de las cuotas vencidas. Las ventas se resumen en USD.
+          description: >-
+            Moneda de las ventas (la pactada de la venta) y de las cuotas vencidas (la del plan de pagos).
+            Las ventas en la otra moneda no se informan.
     ReporteResumenResponse:
       type: object
       required: [success, data]

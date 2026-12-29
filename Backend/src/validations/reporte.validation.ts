@@ -39,11 +39,13 @@ function conReglasDePeriodo<T extends z.ZodType<{ desde: string; hasta: string }
         });
 }
 
-// GET /api/reportes/ventas(.xlsx): período obligatorio, desde <= hasta, máximo MAX_DIAS_PERIODO días.
+// GET /api/reportes/ventas(.xlsx): período obligatorio, desde <= hasta, máximo MAX_DIAS_PERIODO días, y
+// moneda obligatoria (la pactada de la venta, #446): ARS y USD no se mezclan.
 export const queryReporteVentasSchema = conReglasDePeriodo(
     z.object({
         desde: fechaQuery,
         hasta: fechaQuery,
+        moneda: z.enum(Moneda),
         fraccion: fraccionQuery,
     }),
 );
@@ -56,7 +58,8 @@ export const queryReporteCuotasVencidasSchema = z.object({
 
 // POST /api/reportes/resumen (CCLF-37, 40.3): los filtros de los 3 reportes en el body. Período con
 // las mismas reglas que ventas, `fraccion` por id (política de IDs del body JSON) y moneda de las
-// cuotas vencidas. Estricto: una clave desconocida es 400, porque el frontend nunca envía cifras.
+// ventas y de las cuotas vencidas. Estricto: una clave desconocida es 400, porque el frontend nunca
+// envía cifras.
 export const bodyResumenSchema = conReglasDePeriodo(
     z.strictObject({
         desde: fechaQuery,
