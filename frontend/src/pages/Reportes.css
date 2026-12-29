@@ -24,7 +24,6 @@
 .reportes-pantalla {
   /* Formas */
   --reporte-radio-tarjeta: 20px;
-  --reporte-radio-aviso: 16px;
   --reporte-radio-control: 12px;
   --reporte-alto-control: 44px;
   --reporte-gap-seccion: 20px;
@@ -56,7 +55,7 @@
   --reporte-delta-alerta-bg: #f8e3df;
   --reporte-delta-alerta-texto: #8f2a18;
 
-  /* Aviso de otras monedas */
+  /* Aviso de filtros desactualizados */
   --reporte-aviso-fondo: #fdf6e6;
   --reporte-aviso-borde: #f1dca8;
   --reporte-aviso-texto: #5c4510;
@@ -760,8 +759,8 @@
 }
 
 /* ------------------------------------------------------------------------ */
-/* Vista de ventas por período (39.3): estado inicial, tarjetas con barras  */
-/* comparadas y aviso de otras monedas.                                     */
+/* Vista de ventas por período (39.3): estado inicial y tarjetas con barras */
+/* comparadas.                                                              */
 /*                                                                          */
 /* Mismo criterio que el bloque anterior: prefijo `reporte-`, y las          */
 /* variables --reportes-* vienen de `.reportes-panel`.                       */
@@ -913,59 +912,6 @@
   background: var(--reporte-barra-anterior);
 }
 
-/* Aviso de las monedas que no son USD: van aparte y no se suman */
-.reporte-otras-monedas {
-  display: flex;
-  gap: var(--space-3);
-  margin-bottom: var(--reporte-gap-seccion);
-  padding: 14px 16px;
-  color: var(--reporte-aviso-texto);
-  background: var(--reporte-aviso-fondo);
-  border: 1px solid var(--reporte-aviso-borde);
-  border-radius: var(--reporte-radio-aviso);
-  font-size: 14px;
-  line-height: 1.5;
-}
-
-.reporte-otras-monedas__icono {
-  flex: 0 0 auto;
-  margin-top: 1px;
-  color: var(--reporte-aviso-icono);
-}
-
-.reporte-otras-monedas__titulo {
-  margin: 0 0 var(--space-2);
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.reporte-otras-monedas__grupo + .reporte-otras-monedas__grupo {
-  margin-top: var(--space-3);
-}
-
-.reporte-otras-monedas__moneda {
-  margin: 0 0 var(--space-1);
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-
-.reporte-otras-monedas__lista {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.reporte-otras-monedas__item {
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-}
-
-.reporte-otras-monedas__nota {
-  margin: var(--space-2) 0 0;
-  font-size: 14px;
-}
-
 /* La tabla va dentro de .reporte-tabla-card, que ya tiene borde y radio propios */
 .reporte-tabla-card .tl-table {
   border: 0;
@@ -973,8 +919,8 @@
 }
 
 /* ------------------------------------------------------------------------ */
-/* Vista de cuotas vencidas (39.4): selector de moneda, tarjeta de          */
-/* antigüedad de la deuda e insignia de atraso.                             */
+/* Vista de cuotas vencidas (39.4): tarjeta de antigüedad de la deuda e     */
+/* insignia de atraso, y el selector de moneda, que comparte con ventas.    */
 /*                                                                          */
 /* Mismo criterio que los bloques anteriores: prefijo `reporte-`, y las      */
 /* variables --reportes-* vienen de `.reportes-panel`.                       */
