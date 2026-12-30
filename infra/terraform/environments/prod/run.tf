@@ -3,7 +3,7 @@
 # La imagen inicial sale de local.migrate_image, local.api_image y
 # local.frontend_origin. Mientras estén vacíos, no se crea el recurso y no hay
 # imagen desplegada. Después de crearlos, lifecycle.ignore_changes deja la
-# imagen y el tráfico en manos de GitHub Actions.
+# imagen, el tráfico y el nombre de revisión de la API en manos de GitHub Actions.
 
 locals {
   migrate_image_pattern   = "^southamerica-east1-docker.pkg.dev/cclf-produccion/federala-backend/migrate@sha256:[a-f0-9]{64}$"
@@ -205,6 +205,10 @@ resource "google_cloud_run_v2_service" "api" {
       client_version,
       traffic,
       template[0].containers[0].image,
+      # El nombre lo fija gcloud en cada deploy del CD (--tag). Para cambiar la plantilla desde
+      # Terraform hay que quitar esta línea en ese cambio: si no, se reenvía el nombre existente
+      # y Cloud Run puede responder 409. Ver README, "Nombre de revisión de la API".
+      template[0].revision,
     ]
   }
 }
@@ -331,9 +335,9 @@ resource "google_cloud_scheduler_job" "expirations" {
   # El POST solo crea la ejecución. El Job tiene su propio timeout de 600 s.
   attempt_deadline = "60s"
 
-  retry_config {
-    retry_count = 0
-  }
+  # Política: cero reintentos. No se declara retry_config porque retryCount y maxRetryDuration
+  # valen 0 por defecto, y el provider no envía un retry_count = 0: el bloque dejaba una
+  # diferencia permanente. Comprobar ambos valores en GCP antes de activar el Scheduler (README).
 
   http_target {
     http_method = "POST"

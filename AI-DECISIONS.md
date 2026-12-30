@@ -6317,14 +6317,22 @@ La regla de negocio, el alcance y los criterios (función compartida, evaluació
 - Tests nuevos: `pago.basesFinanciacion.test.ts` (paridad entre la evaluación individual y la de lote en cada causa, y cantidad fija de consultas), `VistaCuotasVencidas.test.jsx` y casos nuevos en `reportes.cuotasVencidas.int.test.ts`. El de concurrencia falla si se quita el aislamiento `REPEATABLE READ`.
 - Validación local: backend `typecheck` y `build`; unitarias 5.209/5.209 (143 suites); integración completa sobre PostgreSQL 17 descartable, 716/716 (43 suites); seed de staging aplicado y verificado en una base local descartable. Frontend: Vitest 767/767 (72 archivos), `lint:baseline` sin errores nuevos, `test:preparation` 9/9 y `build`. Sin recorrido manual en navegador ni pruebas en staging.
 
+<<<<<<< HEAD
 ### AI-085 — Ventas por período en una sola moneda (#446)
 
 **Fecha:** 2026-12-29
 **Área:** Backend / Reportes; Frontend / Reportes; OpenAPI
+=======
+### AI-086 — T11.5.C.3: convergencia de Terraform productivo con el CD y con los valores predeterminados de GCP
+
+**Fecha:** 2026-12-30
+**Área:** Cloud / Infraestructura como código / CI/CD
+>>>>>>> eb88e30 (fix(infra): corregir convergencia de Terraform productivo)
 **Herramientas:** Claude Code (Opus 5.6)
 
 #### Problema
 
+<<<<<<< HEAD
 El reporte de ventas por período mostraba las tarjetas y las barras solo para las ventas en USD, y las de ARS en un aviso aparte, sin comparación visual. La tabla mezclaba filas de las dos monedas. Una venta en pesos no se podía analizar igual que una en dólares, y el Excel y el resumen con IA repetían esa asimetría.
 
 #### Prompt / intención
@@ -6364,3 +6372,44 @@ La ruptura del contrato, el filtro obligatorio sin valor por defecto, la moneda 
 - Documentación: RN-008 en `docs/domain/reglas-negocio.md`.
 - Tests nuevos: `VistaVentas.test.jsx`, `SelectorMoneda.test.jsx`, `reportes.test.js` y casos de ARS y USD en los tests de servicio, rutas, Excel, resumen, OpenAPI e integración, entre ellos una venta en USD con plan en ARS, que cuenta solo en el reporte en USD.
 - Validación local: backend `typecheck` y `build`; unitarias 5.225/5.225 (143 suites); integración sobre PostgreSQL 17 descartable, 717/718 en la corrida completa (43 suites): la falla era de un test de esta entrega, que consultaba en USD una venta en ARS, y pasó al corregirlo y repetir las cinco suites que usan el reporte (105/105); seed de staging aplicado y verificado en una base local descartable, con ventas en las dos monedas. Frontend: Vitest 777/777 (75 archivos), `lint:baseline` sin errores nuevos, `test:preparation` 9/9 y `build`. Sin recorrido manual en navegador ni pruebas en staging.
+=======
+El plan para aprovisionar el uptime check (AI-083) proponía 2 recursos a crear y otros 2 a modificar, ajenos a ese objetivo: quitar el nombre de revisión que el CD dejó en la API (`federala-prod-api-00002-pun` → `null`) y agregar al Scheduler un `retry_config` con `retry_count = 0` que GCP no devuelve. Aplicarlo habría creado una revisión de la API sin necesidad.
+
+#### Prompt / intención
+
+Corregir las dos diferencias de forma acotada en `run.tf`, documentar límites y registrar la decisión. Sin `plan`, `apply`, comandos contra GCP, cambios en workflows o scripts, commits ni PR.
+
+#### Propuesta generada por IA
+
+- **API:** agregar solo `template[0].revision` a `ignore_changes`. El CD usa `gcloud run deploy --tag=candidate`, y con `--tag` gcloud fija el nombre. En el provider 8.12.0 el atributo es `Optional` y no `Computed`: si no se declara, el plan propone borrarlo.
+- **Scheduler:** quitar `retry_config`. El provider descarta un `retry_count` en cero al armar la petición, así que el bloque nunca llega a GCP como valor y la diferencia reaparecería después de cada `apply`.
+- **Alternativas descartadas:** ignorar `template` completo (oculta cambios de configuración y seguridad); fijar o generar un nombre de revisión en Terraform (crea revisiones sin cambios reales y compite con el CD); aceptar la diferencia y aplicar (reaparece en cada deploy); `ignore_changes` sobre `retry_config` (oculta cambios externos en los reintentos).
+
+#### Validación humana
+
+El responsable aportó las evidencias de T11.5.C.1 y T11.5.C.2, el alcance y las restricciones. La IA no accedió a GCP ni reprodujo el plan. La revisión de este cambio está pendiente.
+
+#### Decisión adoptada
+
+- El nombre de revisión de la API pertenece al CD, junto con la imagen y el tráfico. Terraform conserva la configuración estructural y de seguridad.
+- Un cambio de plantilla desde Terraform requiere quitar temporalmente `template[0].revision` de `ignore_changes` y un plan específico. Si no, se reenvía el nombre existente y Cloud Run puede responder 409 ([issue #13410](https://github.com/hashicorp/terraform-provider-google/issues/13410)). Incluye la rotación de secretos, cuyo procedimiento se ajustó.
+- La política del Scheduler sigue siendo cero reintentos, ahora por los valores predeterminados de GCP. Antes de activarlo es obligatorio comprobar `retryCount` y `maxRetryDuration`.
+- La decisión cubre estas dos diferencias. No autoriza a ignorar otras derivas.
+
+#### Validaciones realizadas
+
+- Lectura del código del provider `hashicorp/google` 8.12.0 (`resource_cloud_run_v2_service.go` y `resource_cloud_scheduler_job.go`), del issue #13410 y de la documentación de Cloud Scheduler.
+- Con Terraform 1.17.3, la versión de Infra CI, y un `TF_DATA_DIR` temporal: `terraform fmt -check -recursive`, `terraform init -backend=false -lockfile=readonly` y `terraform validate`, sin errores. `git diff --check` sin observaciones. Sin `plan` ni `apply`.
+
+#### Pendientes
+
+- Plan real del responsable. Hipótesis: 2 a crear (`google_monitoring_uptime_check_config.api[0]` y `google_monitoring_alert_policy.uptime[0]`), 0 a modificar y 0 a destruir.
+- El procedimiento para cambiar la plantilla no se probó en este proyecto. Tampoco la detección de un `retry_config` cargado por fuera de Terraform.
+
+#### Evidencia / archivos relacionados
+
+- `infra/terraform/environments/prod/run.tf`
+- `infra/terraform/environments/prod/README.md` (*Convergencia con el CD y con GCP*, *Rotación de secretos* y *Procedimiento del próximo apply*)
+- `.github/scripts/cd/deploy-api-candidate.sh` y `promote-api.sh` (sin cambios)
+- AI-076, AI-083
+>>>>>>> eb88e30 (fix(infra): corregir convergencia de Terraform productivo)
