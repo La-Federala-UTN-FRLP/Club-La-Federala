@@ -6317,22 +6317,14 @@ La regla de negocio, el alcance y los criterios (función compartida, evaluació
 - Tests nuevos: `pago.basesFinanciacion.test.ts` (paridad entre la evaluación individual y la de lote en cada causa, y cantidad fija de consultas), `VistaCuotasVencidas.test.jsx` y casos nuevos en `reportes.cuotasVencidas.int.test.ts`. El de concurrencia falla si se quita el aislamiento `REPEATABLE READ`.
 - Validación local: backend `typecheck` y `build`; unitarias 5.209/5.209 (143 suites); integración completa sobre PostgreSQL 17 descartable, 716/716 (43 suites); seed de staging aplicado y verificado en una base local descartable. Frontend: Vitest 767/767 (72 archivos), `lint:baseline` sin errores nuevos, `test:preparation` 9/9 y `build`. Sin recorrido manual en navegador ni pruebas en staging.
 
-<<<<<<< HEAD
 ### AI-085 — Ventas por período en una sola moneda (#446)
 
 **Fecha:** 2026-12-29
 **Área:** Backend / Reportes; Frontend / Reportes; OpenAPI
-=======
-### AI-086 — T11.5.C.3: convergencia de Terraform productivo con el CD y con los valores predeterminados de GCP
-
-**Fecha:** 2026-12-30
-**Área:** Cloud / Infraestructura como código / CI/CD
->>>>>>> eb88e30 (fix(infra): corregir convergencia de Terraform productivo)
 **Herramientas:** Claude Code (Opus 5.6)
 
 #### Problema
 
-<<<<<<< HEAD
 El reporte de ventas por período mostraba las tarjetas y las barras solo para las ventas en USD, y las de ARS en un aviso aparte, sin comparación visual. La tabla mezclaba filas de las dos monedas. Una venta en pesos no se podía analizar igual que una en dólares, y el Excel y el resumen con IA repetían esa asimetría.
 
 #### Prompt / intención
@@ -6372,7 +6364,15 @@ La ruptura del contrato, el filtro obligatorio sin valor por defecto, la moneda 
 - Documentación: RN-008 en `docs/domain/reglas-negocio.md`.
 - Tests nuevos: `VistaVentas.test.jsx`, `SelectorMoneda.test.jsx`, `reportes.test.js` y casos de ARS y USD en los tests de servicio, rutas, Excel, resumen, OpenAPI e integración, entre ellos una venta en USD con plan en ARS, que cuenta solo en el reporte en USD.
 - Validación local: backend `typecheck` y `build`; unitarias 5.225/5.225 (143 suites); integración sobre PostgreSQL 17 descartable, 717/718 en la corrida completa (43 suites): la falla era de un test de esta entrega, que consultaba en USD una venta en ARS, y pasó al corregirlo y repetir las cinco suites que usan el reporte (105/105); seed de staging aplicado y verificado en una base local descartable, con ventas en las dos monedas. Frontend: Vitest 777/777 (75 archivos), `lint:baseline` sin errores nuevos, `test:preparation` 9/9 y `build`. Sin recorrido manual en navegador ni pruebas en staging.
-=======
+
+### AI-086 — T11.5.C.3: convergencia de Terraform productivo con el CD y con los valores predeterminados de GCP
+
+**Fecha:** 2026-12-30
+**Área:** Cloud / Infraestructura como código / CI/CD
+**Herramientas:** Claude Code (Opus 5.6)
+
+#### Problema
+
 El plan para aprovisionar el uptime check (AI-083) proponía 2 recursos a crear y otros 2 a modificar, ajenos a ese objetivo: quitar el nombre de revisión que el CD dejó en la API (`federala-prod-api-00002-pun` → `null`) y agregar al Scheduler un `retry_config` con `retry_count = 0` que GCP no devuelve. Aplicarlo habría creado una revisión de la API sin necesidad.
 
 #### Prompt / intención
@@ -6412,4 +6412,3 @@ El responsable aportó las evidencias de T11.5.C.1 y T11.5.C.2, el alcance y las
 - `infra/terraform/environments/prod/README.md` (*Convergencia con el CD y con GCP*, *Rotación de secretos* y *Procedimiento del próximo apply*)
 - `.github/scripts/cd/deploy-api-candidate.sh` y `promote-api.sh` (sin cambios)
 - AI-076, AI-083
->>>>>>> eb88e30 (fix(infra): corregir convergencia de Terraform productivo)
