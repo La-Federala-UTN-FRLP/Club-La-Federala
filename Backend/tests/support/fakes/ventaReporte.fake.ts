@@ -92,6 +92,11 @@ function cumple(v: VentaFixture, where: Where, lotes: Map<number, LoteVentaFixtu
                 if (typeof condicion !== 'string') noSoportado('Filtro estadoOperativo no escalar');
                 if (v.estadoOperativo !== condicion) return false;
                 break;
+            case 'moneda':
+                // Con undefined, Prisma ignora el filtro y mezcla las monedas sin dar error: acá falla.
+                if (typeof condicion !== 'string') noSoportado('Filtro moneda no escalar');
+                if (v.moneda !== condicion) return false;
+                break;
             case 'lote': {
                 const { fraccionId, ...resto } = condicion as { fraccionId?: unknown };
                 if (Object.keys(resto).length > 0 || typeof fraccionId !== 'number') noSoportado(`Filtro lote ${JSON.stringify(condicion)}`);
@@ -122,6 +127,7 @@ export function crearPrismaVentasFake() {
             const { where, select, orderBy, ...resto } = args;
             if (Object.keys(resto).length > 0) noSoportado(`findMany: opción ${Object.keys(resto)[0]}`);
             if (JSON.stringify(select) !== JSON.stringify(SELECT_ESPERADO)) noSoportado(`findMany: select ${JSON.stringify(select)}`);
+            if (where.moneda === undefined) noSoportado('findMany sin filtro de moneda');
             if (JSON.stringify(orderBy) !== JSON.stringify(ORDER_BY_ESPERADO)) noSoportado(`findMany: orderBy ${JSON.stringify(orderBy)}`);
 
             return ventas
@@ -206,8 +212,8 @@ const v = (id: number, loteId: number, estado: EstadoVenta, fechaVenta: string, 
  * | 606 | 502  | INICIADA    | 01/11 00:00      |           |             | USD    | 20000      | borde: 01/11 03:00Z → iniciada actual      |
  * | 607 | 503  | INICIADA    | 30/11 23:59:59   |           |             | USD    | 5000       | borde: 01/12 02:59:59Z → iniciada actual   |
  * | 608 | 501  | INICIADA    | 01/12 00:00      |           |             | USD    | 7000       | borde: 01/12 03:00Z → fuera                |
- * | 609 | 504  | INICIADA    | 12/11            |           |             | ARS    | 9000000    | otrasMonedas: iniciada actual (sin plan)   |
- * | 610 | 503  | CANCELADA   | 20/10            |           | 03/11       | ARS    | 4000000    | otrasMonedas: iniciada ant., cancelada act.|
+ * | 609 | 504  | INICIADA    | 12/11            |           |             | ARS    | 9000000    | ARS: iniciada actual (sin plan)            |
+ * | 610 | 503  | CANCELADA   | 20/10            |           | 03/11       | ARS    | 4000000    | ARS: iniciada ant., cancelada actual       |
  * | 611 | 502  | CANCELADA   | 10/11            |           | 11/11       | USD    | 999999     | ELIMINADA: no cuenta                       |
  * | 612 | 501  | CON_BOLETO  | 01/08            | 15/11 (*) |             | USD    | 123456     | (*) fecha sin estado ESCRITURADO: no cuenta|
  * | 613 | 505  | ESCRITURADO | 01/06            | 25/11     |             | USD    | 60000      | escriturada actual, iniciada fuera         |

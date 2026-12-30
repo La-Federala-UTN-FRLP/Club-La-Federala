@@ -87,7 +87,9 @@ describe('moneda de la venta en la API (#355)', () => {
         expect(monedas(venta)).toEqual(['ARS']);
 
         const hoy = fechaCorte();
-        const reporte = await getReporteVentas({ desde: hoy, hasta: hoy } as any);
-        expect(reporte.filas.find((f) => f.ventaId === ventaId)?.moneda).toBe('ARS');
+        const enArs = await getReporteVentas({ desde: hoy, hasta: hoy, moneda: 'ARS' });
+        expect(enArs.filas.find((f) => f.ventaId === ventaId)?.moneda).toBe('ARS');
+        const enUsd = await getReporteVentas({ desde: hoy, hasta: hoy, moneda: 'USD' });
+        expect(enUsd.filas.map((f) => f.ventaId)).not.toContain(ventaId);
     });
 });

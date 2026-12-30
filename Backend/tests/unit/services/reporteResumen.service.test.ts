@@ -29,11 +29,10 @@ const ENTRADA: ResumenEntrada = {
     },
     ventas: {
         moneda: 'USD',
-        iniciadas: { cantidad: 3, montoUSD: MARCA_ENTRADA, cantidadAnterior: 5 },
+        iniciadas: { cantidad: 3, monto: MARCA_ENTRADA, cantidadAnterior: 5 },
         escrituradas: { cantidad: 2 },
         canceladas: { cantidad: 1 },
     },
-    ventasOtrasMonedas: [],
     cuotasVencidas: { moneda: 'USD', saldo: '7200.00', cuotas: 10, porFraccion: { '2': '7200.00' }, ventasEnRevision: 0 },
 };
 
@@ -42,7 +41,7 @@ const FILTROS = { desde: '2026-11-01', hasta: '2026-11-20', moneda: 'USD' as con
 const SALIDA_OK = {
     texto: `${MARCA_SALIDA} Se iniciaron 3 ventas por USD ${MARCA_ENTRADA}.`,
     puntos: [{ tema: 'Comercial', detalle: 'Se iniciaron 3 ventas.', enlace: '/reportes' }],
-    datosFaltantes: ['No hay ventas en ARS.'],
+    datosFaltantes: ['No hay detalle por inmobiliaria.'],
 };
 
 const generado = (resumen: Record<string, unknown>): ResumenGenerado => ({

@@ -253,12 +253,14 @@ describe('revisión M3 y reporte por moneda', () => {
 
     test('el reporte cuenta cada venta en su moneda pactada, con o sin plan', async () => {
         const ars = await ventaDirecta('ARS', 45600000);
-        await ventaDirecta('USD', 9000);
+        const usd = await ventaDirecta('USD', 9000);
         const hoy = fechaCorte();
-        const r = await getReporteVentas({ desde: hoy, hasta: hoy } as any);
-        expect(r.tarjetas.iniciadas.montoUSD).toBe('9000.00');
-        expect(r.otrasMonedas).toEqual([expect.objectContaining({ moneda: 'ARS', iniciadas: expect.objectContaining({ monto: '45600000.00' }) })]);
-        expect(r.filas.find((f) => f.ventaId === ars.ventaId)?.moneda).toBe('ARS');
+        const enUsd = await getReporteVentas({ desde: hoy, hasta: hoy, moneda: 'USD' });
+        expect(enUsd.tarjetas.iniciadas).toMatchObject({ cantidad: 1, monto: '9000.00' });
+        expect(enUsd.filas.map((f) => [f.ventaId, f.moneda])).toEqual([[usd.ventaId, 'USD']]);
+        const enArs = await getReporteVentas({ desde: hoy, hasta: hoy, moneda: 'ARS' });
+        expect(enArs.tarjetas.iniciadas).toMatchObject({ cantidad: 1, monto: '45600000.00' });
+        expect(enArs.filas.map((f) => [f.ventaId, f.moneda])).toEqual([[ars.ventaId, 'ARS']]);
     });
 });
 

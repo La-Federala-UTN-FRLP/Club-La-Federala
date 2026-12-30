@@ -410,7 +410,7 @@ describe('#356 lote a No Disponible', () => {
         await reactivarVenta(venta.id, ADMIN);
 
         const hoy = fechaCorte();
-        const reporte = await getReporteVentas({ desde: hoy, hasta: hoy });
+        const reporte = await getReporteVentas({ desde: hoy, hasta: hoy, moneda: 'USD' });
         expect(reporte.tarjetas.canceladas.cantidad).toBe(1);
         expect(reporte.filas.map((f) => f.ventaId)).toContain(venta.id);
     });

@@ -44,23 +44,13 @@ export interface ResumenEntrada {
         /** Cantidad de lotes por EstadoLote (DISPONIBLE, EN_PROMOCION, RESERVADO, VENDIDO...). */
         porEstado: Record<string, number>;
     };
-    /** Ventas pactadas en USD (Venta.moneda, AI-067). */
+    /** Ventas pactadas en `moneda` (Venta.moneda), la pedida para el resumen. Las de la otra no van. */
     ventas: {
-        moneda: 'USD';
-        iniciadas: { cantidad: number; montoUSD: MontoDecimal; cantidadAnterior: number };
-        escrituradas: { cantidad: number };
-        canceladas: { cantidad: number };
-    };
-    /**
-     * Ventas pactadas en otra moneda (hoy ARS), cada una aparte y sin convertir (AI-067). Solo las
-     * monedas con movimiento en el período o en el anterior; vacío si no hay.
-     */
-    ventasOtrasMonedas: Array<{
         moneda: 'ARS' | 'USD';
         iniciadas: { cantidad: number; monto: MontoDecimal; cantidadAnterior: number };
         escrituradas: { cantidad: number };
         canceladas: { cantidad: number };
-    }>;
+    };
     cuotasVencidas: {
         moneda: 'ARS' | 'USD';
         saldo: MontoDecimal;
@@ -110,8 +100,8 @@ export const AI_SUMMARY_SYSTEM_INSTRUCTION = [
     '- Usá solo cifras que aparezcan en la entrada, escritas tal cual. No calcules cifras nuevas (porcentajes, diferencias, promedios ni sumas) ni redondees.',
     '- ofrecibles son únicamente los lotes en los estados de ofreciblesDefinicion. Reservados, vendidos y los demás estados no son ofrecibles ni forman parte de ellos.',
     "- No presentes una cifra como parte de otra (por ejemplo con 'de los cuales', 'entre ellos' o 'incluyendo') salvo que la entrada indique esa relación.",
-    '- ventas son las ventas en USD y ventasOtrasMonedas las de cada otra moneda: informalas por separado, cada monto con su moneda, y no sumes cantidades ni montos de monedas distintas.',
-    '- cuotasVencidas está en la moneda de los planes de pago (cuotasVencidas.moneda), que puede no ser la de las ventas: no la compares ni la combines con los montos de ventas.',
+    '- ventas incluye solo las ventas pactadas en ventas.moneda: al informar cantidades y montos de ventas, aclará esa moneda. No menciones ventas en la otra moneda ni las informes en datosFaltantes.',
+    '- No compares ni combines cuotasVencidas con ventas, aunque las dos estén en la misma moneda: ventas usa la moneda pactada de la venta y cuotasVencidas la de los planes de pago (cuotasVencidas.moneda), que puede ser otra, así que no corresponden a las mismas ventas.',
     '- cuotasVencidas.ventasEnRevision es la cantidad de ventas excluidas del saldo porque su financiación requiere revisión: si es mayor que 0, mencionala en el campo texto y aclará que no están incluidas en el saldo; si es 0, no la menciones. No estimes su deuda ni sumes esa cantidad a las cuotas.',
     '- No infieras causas ni hagas predicciones: describí lo que muestran los datos, no por qué pasa.',
     '- Si falta un dato para describir algo, no lo inventes: indicá en datosFaltantes qué dato falta.',

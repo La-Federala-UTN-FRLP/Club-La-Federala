@@ -156,10 +156,12 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
     const hoy = now.toISOString().slice(0, 10);
     const desde = new Date(now.getTime() - 300 * 86400000).toISOString().slice(0, 10);
     const inv = await reporte.getReporteInventario({} as any);
-    const vts = await reporte.getReporteVentas({ desde, hasta: hoy } as any);
+    // #446: una moneda por consulta. El dataset demo tiene ventas en las dos.
+    const vts = await reporte.getReporteVentas({ desde, hasta: hoy, moneda: 'USD' });
+    const vtsArs = await reporte.getReporteVentas({ desde, hasta: hoy, moneda: 'ARS' });
     const cv = await reporte.getReporteCuotasVencidas({ moneda: 'USD' } as any);
     if (inv.filas.length === 0) falla('reporte de inventario vacío');
-    if (vts.filas.length === 0) falla('reporte de ventas vacío');
+    for (const r of [vts, vtsArs]) if (r.filas.length === 0) falla(`reporte de ventas en ${r.moneda} vacío`);
     if (cv.cuotas === 0) falla('reporte de cuotas vencidas sin cuotas (el dataset incluye atrasos)');
     // #436: una venta demo en revisión (M3) quedaría fuera del saldo. Las ajenas al dataset no se juzgan acá.
     const cvArs = await reporte.getReporteCuotasVencidas({ moneda: 'ARS' } as any);
@@ -172,7 +174,7 @@ export async function verify(ctx: Ctx, now: Date = new Date()): Promise<Resultad
         metricas: {
             lotesDemo: lotes.length, cuotasDemo: cuotasTotal, pagosDemo: pagosTotal,
             inventario: inv.totales.porEstado, ofrecibles: inv.totales.ofrecibles,
-            ventas: { iniciadas: vts.tarjetas.iniciadas, escrituradas: vts.tarjetas.escrituradas, canceladas: vts.tarjetas.canceladas },
+            ventas: { USD: vts.tarjetas, ARS: vtsArs.tarjetas },
             cuotasVencidas: { cuotas: cv.cuotas, ventas: cv.ventas, saldoVencido: cv.saldoVencido },
         },
     };

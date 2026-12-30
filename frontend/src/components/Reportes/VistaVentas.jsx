@@ -1,6 +1,11 @@
 // src/components/Reportes/VistaVentas.jsx
-// Reporte de ventas por período (39.3): filtros, tarjetas comparadas con el período anterior,
-// aviso de otras monedas y tabla. Maneja su propia carga; el panel de Reportes solo lo monta.
+// Reporte de ventas por período (39.3): filtros con la moneda obligatoria, tarjetas comparadas con
+// el período anterior y tabla. Maneja su propia carga; el panel de Reportes solo lo monta.
+//
+// El reporte vive en una sola moneda, la pactada de cada venta (#446): el backend no convierte, así
+// que ARS y USD nunca se suman ni se muestran juntos. Todo lo que se ve está formateado con la
+// moneda de la RESPUESTA y no con la del borrador: si alguien mueve el selector después de generar,
+// los números siguen siendo los de la consulta que se hizo, hasta el próximo Generar.
 //
 // A diferencia de inventario, el período es obligatorio y no hay nada razonable que consultar
 // por cuenta propia: los campos vienen precargados con los últimos 30 días, pero la pantalla no
@@ -8,19 +13,20 @@
 //
 // La pantalla no recalcula cifras: muestra los números que manda el backend. Lo único derivado
 // es la diferencia de cantidades enteras del rótulo "+N vs. anterior" y el ancho de las barras,
-// que es escala de dibujo y no un dato informado. Los montos de distintas monedas no se suman.
+// que es escala de dibujo y no un dato informado.
 
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { Alert, Form } from "react-bootstrap";
 import AvisoFraccionesTruncadas from "./AvisoFraccionesTruncadas";
 import FiltrosReporte from "./FiltrosReporte";
+import SelectorMoneda from "./SelectorMoneda";
 import BotonExportar from "./BotonExportar";
 import TarjetaTabla from "./TarjetaTabla";
 import TablaReportes from "./TablaReportes";
 import { ErrorReporte, IndicadorCarga, ResultadoReporte } from "./EstadosReporte";
 import { InsigniaVenta } from "./Insignias";
-import { etiquetaLote, fmtMontoMoneda, TEXTO_VACIO } from "./etiquetas";
+import { etiquetaLote, fmtMontoMoneda, plural, TEXTO_VACIO } from "./etiquetas";
 import { DIAS_PERIODO_DEFAULT, validarPeriodo } from "./periodo";
 import useCatalogoFracciones from "./useCatalogoFracciones";
 import useReporte from "./useReporte";
@@ -36,55 +42,52 @@ const TARJETAS = [
   { clave: "canceladas", titulo: "Cancelaciones", tono: "canceladas", aumentoEsBueno: false },
 ];
 
-/** Las mismas tres métricas, con el rótulo que usa el aviso de otras monedas. */
-const METRICAS_OTRA_MONEDA = [
-  { clave: "iniciadas", etiqueta: "Iniciadas" },
-  { clave: "escrituradas", etiqueta: "Escrituradas" },
-  { clave: "canceladas", etiqueta: "Canceladas" },
-];
-
-const columnas = [
-  { clave: "numero", titulo: "Venta", align: "left" },
-  {
-    clave: "lote",
-    titulo: "Lote",
-    align: "left",
-    render: (f) => etiquetaLote(f.fraccion, f.loteNumero),
-  },
-  { clave: "estado", titulo: "Estado", align: "center", render: (f) => <InsigniaVenta estado={f.estado} /> },
-  { clave: "fechaAlta", titulo: "Alta", align: "center", render: (f) => fmtFechaCalendario(f.fechaAlta) },
-  {
-    clave: "fechaEscritura",
-    titulo: "Escritura",
-    align: "center",
-    render: (f) => fmtFechaCalendario(f.fechaEscritura),
-  },
-  {
-    clave: "fechaCancelacion",
-    titulo: "Cancelación",
-    align: "center",
-    render: (f) => fmtFechaCalendario(f.fechaCancelacion),
-  },
-  {
-    clave: "monto",
-    titulo: "Monto",
-    align: "right",
-    // Cada fila lleva su propia moneda: el contrato informa ARS y USD por separado y nunca
-    // convierte, así que la celda dice en qué moneda está.
-    render: (f) => fmtMontoMoneda(f.monto, f.moneda),
-  },
-  {
-    clave: "accion",
-    titulo: "Acción",
-    align: "center",
-    // El enlace lo arma el backend (`/ventas?openId=<id>`); acá no se reconstruye.
-    render: (f) => (
-      <Link to={f.enlace} className="reportes-enlace">
-        Ver venta
-      </Link>
-    ),
-  },
-];
+/**
+ * Las columnas dependen de la moneda del reporte: todas las filas vienen en la misma, la de la
+ * respuesta. Quien llama las memoriza por moneda, para no rearmarlas en cada render.
+ */
+function columnasDe(moneda) {
+  return [
+    { clave: "numero", titulo: "Venta", align: "left" },
+    {
+      clave: "lote",
+      titulo: "Lote",
+      align: "left",
+      render: (f) => etiquetaLote(f.fraccion, f.loteNumero),
+    },
+    { clave: "estado", titulo: "Estado", align: "center", render: (f) => <InsigniaVenta estado={f.estado} /> },
+    { clave: "fechaAlta", titulo: "Alta", align: "center", render: (f) => fmtFechaCalendario(f.fechaAlta) },
+    {
+      clave: "fechaEscritura",
+      titulo: "Escritura",
+      align: "center",
+      render: (f) => fmtFechaCalendario(f.fechaEscritura),
+    },
+    {
+      clave: "fechaCancelacion",
+      titulo: "Cancelación",
+      align: "center",
+      render: (f) => fmtFechaCalendario(f.fechaCancelacion),
+    },
+    {
+      clave: "monto",
+      titulo: "Monto",
+      align: "right",
+      render: (f) => fmtMontoMoneda(f.monto, moneda),
+    },
+    {
+      clave: "accion",
+      titulo: "Acción",
+      align: "center",
+      // El enlace lo arma el backend (`/ventas?openId=<id>`); acá no se reconstruye.
+      render: (f) => (
+        <Link to={f.enlace} className="reportes-enlace">
+          Ver venta
+        </Link>
+      ),
+    },
+  ];
+}
 
 // Proporcional, como en inventario: con columnas fijas el sobrante se iría todo a la primera.
 const GRID_TEMPLATE =
@@ -124,8 +127,17 @@ function rotuloDiferencia(cantidad, cantidadAnterior, aumentoEsBueno) {
 // cambia cómo se pinta, de las insignias genéricas de estado a una pastilla propia del reporte.
 const CLASE_DELTA = { success: "sube", danger: "alerta", muted: "igual" };
 
-/** Una de las tres tarjetas: cantidad, monto en USD y las dos barras comparadas. */
-function TarjetaVentasPeriodo({ titulo, tarjeta, periodo, periodoAnterior, maximo, tono, aumentoEsBueno }) {
+/** Una de las tres tarjetas: cantidad, monto en la moneda del reporte y las dos barras comparadas. */
+function TarjetaVentasPeriodo({
+  titulo,
+  tarjeta,
+  moneda,
+  periodo,
+  periodoAnterior,
+  maximo,
+  tono,
+  aumentoEsBueno,
+}) {
   const diferencia = rotuloDiferencia(tarjeta.cantidad, tarjeta.cantidadAnterior, aumentoEsBueno);
 
   return (
@@ -140,7 +152,7 @@ function TarjetaVentasPeriodo({ titulo, tarjeta, periodo, periodoAnterior, maxim
       {/* Cantidad y monto en la misma línea: son dos lecturas del mismo hecho. */}
       <div className="reporte-venta-kpi__cifras">
         <span className="reporte-venta-kpi__valor">{tarjeta.cantidad}</span>
-        <span className="reporte-venta-kpi__monto">{fmtMontoMoneda(tarjeta.montoUSD, "USD")}</span>
+        <span className="reporte-venta-kpi__monto">{fmtMontoMoneda(tarjeta.monto, moneda)}</span>
       </div>
 
       <div className="reporte-barras">
@@ -166,70 +178,24 @@ function TarjetaVentasPeriodo({ titulo, tarjeta, periodo, periodoAnterior, maxim
       </div>
 
       <p className="reporte-venta-kpi__anterior">
-        Período anterior: {tarjeta.cantidadAnterior} · {fmtMontoMoneda(tarjeta.montoUSDAnterior, "USD")}
+        Período anterior: {tarjeta.cantidadAnterior} · {fmtMontoMoneda(tarjeta.montoAnterior, moneda)}
       </p>
     </div>
   );
 }
 
 /**
- * Las monedas distintas de USD, cada una con sus tres métricas.
- *
- * Van aparte y no se suman: el contrato las informa por separado porque no hay cotización con la
- * que convertirlas, y sumarlas daría un número que no significa nada.
+ * Borrador inicial: los últimos 30 días en USD, listos para generar, pero sin consultar nada. El USD
+ * por defecto es solo de esta pantalla: la API exige la moneda y no supone ninguna.
  */
-function AvisoOtrasMonedas({ otrasMonedas }) {
-  return (
-    <section className="reporte-otras-monedas">
-      {/* Decorativo: lo que dice el aviso ya está en el texto, así que el ícono se oculta a
-          los lectores de pantalla en lugar de hacerlos leer "imagen". */}
-      <svg
-        className="reporte-otras-monedas__icono"
-        width="20"
-        height="20"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 8v5M12 16.5v.5" />
-      </svg>
-
-      <div className="reporte-otras-monedas__texto">
-      <h3 className="reporte-otras-monedas__titulo">Otras monedas, informadas aparte.</h3>
-
-      {otrasMonedas.map((grupo) => (
-        <div key={grupo.moneda} className="reporte-otras-monedas__grupo">
-          <h4 className="reporte-otras-monedas__moneda">{grupo.moneda}</h4>
-          <ul className="reporte-otras-monedas__lista">
-            {METRICAS_OTRA_MONEDA.map(({ clave, etiqueta }) => {
-              const t = grupo[clave];
-              return (
-                <li key={clave} className="reporte-otras-monedas__item">
-                  {etiqueta}: {t.cantidad} · {fmtMontoMoneda(t.monto, grupo.moneda)} (anterior:{" "}
-                  {t.cantidadAnterior} · {fmtMontoMoneda(t.montoAnterior, grupo.moneda)})
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ))}
-
-      <p className="reporte-otras-monedas__nota">No se suma a los montos en USD.</p>
-      </div>
-    </section>
-  );
-}
-
-/** Borrador inicial: los últimos 30 días, listos para generar, pero sin consultar nada. */
 function borradorInicial() {
   const hasta = hoyNegocio();
-  return { desde: sumarDias(hasta, -(DIAS_PERIODO_DEFAULT - 1)), hasta, fraccion: "" };
+  return {
+    desde: sumarDias(hasta, -(DIAS_PERIODO_DEFAULT - 1)),
+    hasta,
+    moneda: "USD",
+    fraccion: "",
+  };
 }
 
 // Los rótulos de los dos estados de carga y el fallback del mensaje de error. Van como
@@ -272,6 +238,10 @@ export default function VistaVentas() {
 
   const tarjetas = datos?.tarjetas;
 
+  // La moneda con la que se formatea es la de la respuesta, no la del borrador.
+  const moneda = datos?.moneda;
+  const columnas = useMemo(() => columnasDe(moneda), [moneda]);
+
   // Escala de las barras: la cantidad más alta entre las seis (tres métricas × dos períodos).
   const maximoCantidad = useMemo(() => {
     if (!tarjetas) return 0;
@@ -284,12 +254,14 @@ export default function VistaVentas() {
 
   const cambiarFiltro = (campo) => (e) => cambiarCampo(campo, e.target.value);
 
+  // El selector de moneda no es un <input>: entrega el valor directo, no un evento.
+  const cambiarMoneda = (valor) => cambiarCampo("moneda", valor);
+
   // Mientras el período no sirva, el botón queda deshabilitado y la tarjeta dice por qué, en
   // lugar de dejar que el backend conteste un 400 con un mensaje más seco.
   const motivo = validarPeriodo(borrador);
 
-  const cantidadFilas = datos?.filas?.length ?? 0;
-  const detalleTabla = `${cantidadFilas} ${cantidadFilas === 1 ? "venta" : "ventas"} · todas las monedas`;
+  const detalleTabla = `${plural(datos?.filas?.length ?? 0, "venta", "ventas")} del período`;
 
   return (
     <div className="reporte-ventas">
@@ -325,6 +297,19 @@ export default function VistaVentas() {
             type="date"
             value={borrador.hasta}
             onChange={cambiarFiltro("hasta")}
+          />
+        </Form.Group>
+
+        <Form.Group className="reporte-filtro reporte-filtro--moneda">
+          {/* `as="span"`: un radiogroup no es un control etiquetable, así que el rótulo se
+              asocia con aria-labelledby y no con un <label for>, que no apuntaría a nada. */}
+          <Form.Label as="span" id="ven-moneda-etiqueta">
+            Moneda
+          </Form.Label>
+          <SelectorMoneda
+            valor={borrador.moneda}
+            onCambiar={cambiarMoneda}
+            idEtiqueta="ven-moneda-etiqueta"
           />
         </Form.Group>
 
@@ -377,6 +362,7 @@ export default function VistaVentas() {
                 key={clave}
                 titulo={titulo}
                 tarjeta={tarjetas[clave]}
+                moneda={moneda}
                 periodo={datos.periodo}
                 periodoAnterior={datos.periodoAnterior}
                 maximo={maximoCantidad}
@@ -386,9 +372,7 @@ export default function VistaVentas() {
             ))}
           </div>
 
-          {datos.otrasMonedas?.length > 0 && <AvisoOtrasMonedas otrasMonedas={datos.otrasMonedas} />}
-
-          <TarjetaTabla titulo="Ventas del período" detalle={detalleTabla}>
+          <TarjetaTabla titulo={`Ventas en ${moneda}`} detalle={detalleTabla}>
             <TablaReportes
               columnas={columnas}
               filas={datos.filas ?? []}

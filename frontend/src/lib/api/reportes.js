@@ -138,43 +138,37 @@ export function getInventario({ fraccion, estado, subestado } = {}) {
  * y solo si está CANCELADA. `periodoAnterior` es el tramo de la misma cantidad de días que
  * termina el día anterior a `desde`.
  *
- * `tarjetas` cuenta únicamente las ventas en USD; si no hay ninguna, vienen en cero, no
- * ausentes. Cada moneda distinta de USD con movimiento en alguno de los dos períodos va en
- * `otrasMonedas`, con sus propias tres tarjetas, sin convertir ni sumar a USD. `filas` trae
- * las ventas de cualquier moneda que sumen en alguna tarjeta del período elegido.
+ * El reporte es de una sola moneda, la pactada de la venta (nunca la del plan de pagos ni la de la
+ * seña), y `moneda` es obligatoria: ARS y USD no se convierten ni se suman. Las tarjetas y las filas
+ * traen solo las ventas de esa moneda; si no hay ninguna, las tarjetas vienen en cero, no ausentes.
  *
  * @param {object} filtros
  * @param {string} filtros.desde - YYYY-MM-DD
  * @param {string} filtros.hasta - YYYY-MM-DD
+ * @param {"ARS"|"USD"} filtros.moneda - Moneda pactada de la venta
  * @param {number|string} [filtros.fraccion] - Id de fracción (no el número visible)
  * @returns {Promise<{
  *   corte: string,
+ *   moneda: "ARS"|"USD",
  *   periodo: {desde: string, hasta: string},
  *   periodoAnterior: {desde: string, hasta: string},
  *   tarjetas: {
  *     iniciadas: TarjetaVentas, escrituradas: TarjetaVentas, canceladas: TarjetaVentas
  *   },
- *   otrasMonedas: Array<{
- *     moneda: "ARS"|"USD",
- *     iniciadas: TarjetaOtraMoneda,
- *     escrituradas: TarjetaOtraMoneda,
- *     canceladas: TarjetaOtraMoneda
- *   }>,
  *   filas: Array<{
  *     ventaId: number, numero: string, loteId: number, loteNumero: number|null,
  *     fraccionId: number, fraccion: number, estado: string, fechaAlta: string,
  *     fechaEscritura: string|null, fechaCancelacion: string|null, moneda: "ARS"|"USD",
  *     monto: string, enlace: string
  *   }>
- * }>} `monto` está en `moneda`, la del plan de pagos de la venta (USD si no tiene plan): no
- *   hay un total que mezcle monedas. `fraccionId` es el id; `fraccion`, el número visible.
- * @typedef {{cantidad: number, montoUSD: string, cantidadAnterior: number, montoUSDAnterior: string}} TarjetaVentas
- * @typedef {{cantidad: number, monto: string, cantidadAnterior: number, montoAnterior: string}} TarjetaOtraMoneda
+ * }>} Todos los montos están en la `moneda` de la raíz, que es también la de cada fila.
+ *   `fraccionId` es el id; `fraccion`, el número visible.
+ * @typedef {{cantidad: number, monto: string, cantidadAnterior: number, montoAnterior: string}} TarjetaVentas
  */
-export function getVentas({ desde, hasta, fraccion } = {}) {
+export function getVentas({ desde, hasta, moneda, fraccion } = {}) {
   return getReporte(
     "/ventas",
-    { desde, hasta, fraccion },
+    { desde, hasta, moneda, fraccion },
     "Error al obtener el reporte de ventas"
   );
 }
@@ -220,7 +214,7 @@ export function getCuotasVencidas({ moneda, fraccion } = {}) {
  * @param {object} filtros
  * @param {string} filtros.desde - YYYY-MM-DD
  * @param {string} filtros.hasta - YYYY-MM-DD
- * @param {"ARS"|"USD"} filtros.moneda
+ * @param {"ARS"|"USD"} filtros.moneda - De las ventas (moneda pactada) y de las cuotas vencidas
  * @param {number|string} [filtros.fraccion] - Id de fracción; se omite del body si es ""
  * @returns {Promise<{
  *   texto: string,

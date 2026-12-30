@@ -200,7 +200,7 @@ describe('Casos D–F — corrección de monto', () => {
         })]);
         // El reporte de ventas usa el monto corregido.
         const dia = (desplazamiento: number) => new Date(Date.now() + desplazamiento * DIA).toISOString().slice(0, 10);
-        const reporte = await getReporteVentas({ desde: dia(-1), hasta: dia(1) } as any);
+        const reporte = await getReporteVentas({ desde: dia(-1), hasta: dia(1), moneda: 'ARS' });
         expect(reporte.filas.find((f) => f.ventaId === ventaId)?.monto).toBe('11000.00');
     });
 

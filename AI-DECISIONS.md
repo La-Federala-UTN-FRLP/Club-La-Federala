@@ -6316,3 +6316,51 @@ La regla de negocio, el alcance y los criterios (función compartida, evaluació
 - Documentación: RN-008 en `docs/domain/reglas-negocio.md` y `Backend/migraciones-pendientes/README.md`.
 - Tests nuevos: `pago.basesFinanciacion.test.ts` (paridad entre la evaluación individual y la de lote en cada causa, y cantidad fija de consultas), `VistaCuotasVencidas.test.jsx` y casos nuevos en `reportes.cuotasVencidas.int.test.ts`. El de concurrencia falla si se quita el aislamiento `REPEATABLE READ`.
 - Validación local: backend `typecheck` y `build`; unitarias 5.209/5.209 (143 suites); integración completa sobre PostgreSQL 17 descartable, 716/716 (43 suites); seed de staging aplicado y verificado en una base local descartable. Frontend: Vitest 767/767 (72 archivos), `lint:baseline` sin errores nuevos, `test:preparation` 9/9 y `build`. Sin recorrido manual en navegador ni pruebas en staging.
+
+### AI-085 — Ventas por período en una sola moneda (#446)
+
+**Fecha:** 2026-12-29
+**Área:** Backend / Reportes; Frontend / Reportes; OpenAPI
+**Herramientas:** Claude Code (Opus 5.6)
+
+#### Problema
+
+El reporte de ventas por período mostraba las tarjetas y las barras solo para las ventas en USD, y las de ARS en un aviso aparte, sin comparación visual. La tabla mezclaba filas de las dos monedas. Una venta en pesos no se podía analizar igual que una en dólares, y el Excel y el resumen con IA repetían esa asimetría.
+
+#### Prompt / intención
+
+Implementar la Issue #446: pedir el reporte en una sola moneda y mostrar las mismas tarjetas, barras y tabla para cualquiera de las dos, con el mismo criterio en el Excel y en el resumen. Fuera de alcance: tipo de cambio, conversiones, una vista consolidada, los reportes de cuotas vencidas e inventario, y excluir del reporte de ventas las que tienen la financiación en revisión (#436 es solo de cuotas vencidas).
+
+#### Propuesta generada por IA
+
+- **Filtro en la consulta:** `moneda` entra en el `where` sobre `Venta.moneda`, en lugar de traer todas las ventas y separarlas en memoria. Tarjetas, período anterior y filas salen del mismo conjunto.
+- **Moneda de la respuesta:** el reporte informa `moneda` en la raíz y la pantalla formatea con ella, no con la del selector. Si se mueve el selector después de generar, los montos no cambian hasta el próximo Generar.
+- **Selector compartido:** `SelectorMoneda` se extrae de la vista de cuotas vencidas sin cambiar su comportamiento, y las monedas pasan a una constante de `etiquetas.js`.
+- **Resumen:** el modelo recibe la moneda de las ventas junto con sus cifras, y la instrucción de no comparar ni combinar ventas con cuotas vencidas: aunque compartan moneda, una es la pactada de la venta y la otra la del plan, y pueden no corresponder a las mismas ventas.
+
+#### Validación humana
+
+La ruptura del contrato, el filtro obligatorio sin valor por defecto, la moneda pactada como criterio y el alcance se decidieron en la Issue #446 y en el pedido. La revisión del PR está pendiente.
+
+#### Decisión adoptada
+
+- **Ruptura del contrato, sin período de compatibilidad:** `GET /api/reportes/ventas` deja de devolver `montoUSD`, `montoUSDAnterior` y `otrasMonedas`. Las tarjetas traen `monto` y `montoAnterior`, y la respuesta suma `moneda`. El único consumidor es el frontend del Club, que cambia en el mismo PR.
+- **`moneda` obligatoria** (`USD` o `ARS`) en el JSON y en el .xlsx: sin ella, o con otro valor, 400 en ese campo. El USD por defecto es solo del selector de la pantalla.
+- **Excel:** el nombre incluye la moneda, `reporte-ventas_<MONEDA>_<desde>_a_<hasta>_corte-<corte>.xlsx`, para que dos exportaciones del mismo período no se confundan. La moneda figura también en Parámetros, en el título de la columna de monto y en Totales.
+- **Resumen con IA:** `moneda` del pedido, que antes elegía solo las cuotas vencidas, ahora elige también las ventas. `ventasOtrasMonedas` se elimina: quien quiera las dos monedas pide dos resúmenes.
+- **Reemplaza en parte entradas anteriores**, que no se modifican:
+  - AI-020: las tarjetas solo en USD, `otrasMonedas` y las filas de cualquier moneda. Siguen vigentes la fecha de cada tarjeta, los estados exigidos, el período anterior y los días de Buenos Aires.
+  - AI-028: las tarjetas en USD y el aviso de otras monedas. Sigue vigente que no se consulta nada hasta pulsar Generar.
+  - AI-067: en su sección "Reportes e IA", la separación entre `ventas` en USD y `ventasOtrasMonedas`. Sigue vigente `Venta.moneda` como fuente de la moneda.
+
+#### Pendientes
+
+- Backend y frontend se despliegan juntos. Una pestaña abierta con el frontend anterior recibe un 400 en Ventas por período hasta recargar.
+
+#### Evidencia / archivos relacionados
+
+- Backend: `src/validations/reporte.validation.ts`, `src/services/reporte.service.ts`, `reporte.excel.ts`, `reporteResumen.service.ts`, `aiSummary.service.ts`, `src/scripts/staging-seed/verify.ts`, `documents/documentacionApi.yaml`.
+- Frontend: `src/components/Reportes/VistaVentas.jsx`, `SelectorMoneda.jsx`, `etiquetas.js`, `VistaCuotasVencidas.jsx`, `PanelResumen.jsx`, `src/lib/api/reportes.js`, `src/pages/Reportes.css`.
+- Documentación: RN-008 en `docs/domain/reglas-negocio.md`.
+- Tests nuevos: `VistaVentas.test.jsx`, `SelectorMoneda.test.jsx`, `reportes.test.js` y casos de ARS y USD en los tests de servicio, rutas, Excel, resumen, OpenAPI e integración, entre ellos una venta en USD con plan en ARS, que cuenta solo en el reporte en USD.
+- Validación local: backend `typecheck` y `build`; unitarias 5.225/5.225 (143 suites); integración sobre PostgreSQL 17 descartable, 717/718 en la corrida completa (43 suites): la falla era de un test de esta entrega, que consultaba en USD una venta en ARS, y pasó al corregirlo y repetir las cinco suites que usan el reporte (105/105); seed de staging aplicado y verificado en una base local descartable, con ventas en las dos monedas. Frontend: Vitest 777/777 (75 archivos), `lint:baseline` sin errores nuevos, `test:preparation` 9/9 y `build`. Sin recorrido manual en navegador ni pruebas en staging.

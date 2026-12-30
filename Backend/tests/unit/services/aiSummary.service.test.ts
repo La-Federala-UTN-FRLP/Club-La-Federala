@@ -41,11 +41,10 @@ const ENTRADA: ResumenEntrada = {
     },
     ventas: {
         moneda: 'USD',
-        iniciadas: { cantidad: 3, montoUSD: MARCA_ENTRADA, cantidadAnterior: 5 },
+        iniciadas: { cantidad: 3, monto: MARCA_ENTRADA, cantidadAnterior: 5 },
         escrituradas: { cantidad: 2 },
         canceladas: { cantidad: 1 },
     },
-    ventasOtrasMonedas: [],
     cuotasVencidas: { moneda: 'USD', saldo: '7200.00', cuotas: 10, porFraccion: { '2': '4800.00', '3': '1800.00', '1': '600.00' }, ventasEnRevision: 0 },
 };
 
@@ -190,6 +189,11 @@ describe('lo que se envía a Vertex AI', () => {
         // #436: las ventas en revisión se mencionan solo si hay y nunca se les estima una deuda.
         expect(texto).toMatch(/ventasEnRevision es la cantidad de ventas excluidas del saldo porque su financiación requiere revisión/);
         expect(texto).toMatch(/si es mayor que 0, mencionala.*si es 0, no la menciones\. No estimes su deuda ni sumes esa cantidad a las cuotas/);
+        // #446: una sola moneda de ventas, siempre aclarada, y la otra ni se menciona ni es un dato faltante.
+        expect(texto).toMatch(/ventas incluye solo las ventas pactadas en ventas\.moneda: al informar cantidades y montos de ventas, aclará esa moneda\./);
+        expect(texto).toMatch(/No menciones ventas en la otra moneda ni las informes en datosFaltantes\./);
+        expect(texto).toMatch(/No compares ni combines cuotasVencidas con ventas, aunque las dos estén en la misma moneda/);
+        expect(texto).not.toMatch(/ventasOtrasMonedas/);
         // Relación entre cifras: ofrecibles no incluye reservados ni vendidos (fix 271/268/20).
         expect(texto).toMatch(
             /ofrecibles son únicamente los lotes en los estados de ofreciblesDefinicion\. Reservados, vendidos y los demás estados no son ofrecibles ni forman parte de ellos\./,

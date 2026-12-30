@@ -22,8 +22,6 @@ import type {
     ReporteCuotasVencidas,
     ReporteInventario,
     ReporteVentas,
-    TarjetaOtraMoneda,
-    TarjetaVentas,
     VentaFila,
 } from './reporte.service';
 import type { QueryReporteInventario } from '../validations/reporte.validation';
@@ -279,22 +277,23 @@ export async function inventarioXlsx(
 
 export const HOJA_VENTAS = 'Ventas';
 
-export const COLUMNAS_VENTAS: Columna<VentaFila>[] = [
-    { titulo: 'ID de venta', ancho: 11, valor: (f) => f.ventaId },
-    { titulo: 'N.º de venta', ancho: 18, valor: (f) => f.numero },
-    { titulo: 'Fracción', ancho: 10, valor: (f) => f.fraccion },
-    { titulo: 'N.º de lote', ancho: 12, valor: (f) => f.loteNumero },
-    { titulo: 'Estado', ancho: 14, valor: (f) => etiquetaEstadoVenta(f.estado) },
-    { titulo: 'Fecha de alta', ancho: 14, valor: (f) => fechaExcel(f.fechaAlta), formato: FORMATO_FECHA },
-    { titulo: 'Fecha de escritura', ancho: 18, valor: (f) => fechaExcelONull(f.fechaEscritura), formato: FORMATO_FECHA },
-    { titulo: 'Fecha de cancelación', ancho: 20, valor: (f) => fechaExcelONull(f.fechaCancelacion), formato: FORMATO_FECHA },
-    { titulo: 'Moneda', ancho: 9, valor: (f) => f.moneda },
-    // Cada monto con el formato de su propia moneda: la hoja no tiene totales que mezclen monedas.
-    { titulo: 'Monto', ancho: 20, valor: (f) => montoExcel(f.monto), formato: (f) => formatoMoneda(f.moneda) },
-];
+export function columnasVentas(moneda: Moneda): Columna<VentaFila>[] {
+    return [
+        { titulo: 'ID de venta', ancho: 11, valor: (f) => f.ventaId },
+        { titulo: 'N.º de venta', ancho: 18, valor: (f) => f.numero },
+        { titulo: 'Fracción', ancho: 10, valor: (f) => f.fraccion },
+        { titulo: 'N.º de lote', ancho: 12, valor: (f) => f.loteNumero },
+        { titulo: 'Estado', ancho: 14, valor: (f) => etiquetaEstadoVenta(f.estado) },
+        { titulo: 'Fecha de alta', ancho: 14, valor: (f) => fechaExcel(f.fechaAlta), formato: FORMATO_FECHA },
+        { titulo: 'Fecha de escritura', ancho: 18, valor: (f) => fechaExcelONull(f.fechaEscritura), formato: FORMATO_FECHA },
+        { titulo: 'Fecha de cancelación', ancho: 20, valor: (f) => fechaExcelONull(f.fechaCancelacion), formato: FORMATO_FECHA },
+        { titulo: 'Moneda', ancho: 9, valor: (f) => f.moneda },
+        { titulo: `Monto (${moneda})`, ancho: 20, valor: (f) => montoExcel(f.monto), formato: formatoMoneda(moneda) },
+    ];
+}
 
 export const nombreArchivoVentas = (data: ReporteVentas) =>
-    `reporte-ventas_${data.periodo.desde}_a_${data.periodo.hasta}_corte-${data.corte}.xlsx`;
+    `reporte-ventas_${data.moneda}_${data.periodo.desde}_a_${data.periodo.hasta}_corte-${data.corte}.xlsx`;
 
 const TARJETAS_VENTAS = [
     ['iniciadas', 'Iniciadas'],
@@ -304,38 +303,25 @@ const TARJETAS_VENTAS = [
 
 export async function ventasXlsx(data: ReporteVentas, ctx: ContextoExportacion): Promise<ArchivoXlsx> {
     const wb = libro(ctx.generado);
-    hojaDatos(wb, HOJA_VENTAS, COLUMNAS_VENTAS, data.filas);
+    const formato = formatoMoneda(data.moneda);
+    hojaDatos(wb, HOJA_VENTAS, columnasVentas(data.moneda), data.filas);
 
-    const encabezado = (moneda: Moneda) =>
-        ['Ventas', 'Cantidad', `Monto (${moneda})`, 'Cantidad período anterior', `Monto período anterior (${moneda})`];
-    const fila = (titulo: string, moneda: Moneda, cantidad: number, monto: string, cantidadAnterior: number, montoAnterior: string) => ({
-        valores: [titulo, cantidad, Number(monto), cantidadAnterior, Number(montoAnterior)],
-        formatos: [undefined, undefined, formatoMoneda(moneda), undefined, formatoMoneda(moneda)],
-    });
-
-    const hoja = new HojaBloques(wb, HOJA_TOTALES, [26, 12, 20, 26, 32]).bloque(
-        'Ventas en USD',
-        encabezado('USD'),
+    new HojaBloques(wb, HOJA_TOTALES, [26, 12, 20, 26, 32]).bloque(
+        `Ventas en ${data.moneda}`,
+        ['Ventas', 'Cantidad', `Monto (${data.moneda})`, 'Cantidad período anterior', `Monto período anterior (${data.moneda})`],
         TARJETAS_VENTAS.map(([clave, titulo]) => {
-            const t: TarjetaVentas = data.tarjetas[clave];
-            return fila(titulo, 'USD', t.cantidad, t.montoUSD, t.cantidadAnterior, t.montoUSDAnterior);
+            const t = data.tarjetas[clave];
+            return {
+                valores: [titulo, t.cantidad, Number(t.monto), t.cantidadAnterior, Number(t.montoAnterior)],
+                formatos: [undefined, undefined, formato, undefined, formato],
+            };
         }),
     );
-    // Otras monedas: aparte, sin convertir ni sumar a USD (igual que el JSON).
-    for (const otra of data.otrasMonedas) {
-        hoja.bloque(
-            `Ventas en ${otra.moneda} (no se suman a USD)`,
-            encabezado(otra.moneda),
-            TARJETAS_VENTAS.map(([clave, titulo]) => {
-                const t: TarjetaOtraMoneda = otra[clave];
-                return fila(titulo, otra.moneda, t.cantidad, t.monto, t.cantidadAnterior, t.montoAnterior);
-            }),
-        );
-    }
 
     hojaParametros(wb, 'Ventas por período', data.corte, ctx, [
         ['Desde', fechaExcel(data.periodo.desde), FORMATO_FECHA],
         ['Hasta', fechaExcel(data.periodo.hasta), FORMATO_FECHA],
+        ['Moneda', data.moneda],
         ['Fracción', valorFiltroFraccion(ctx.fraccion)],
         ['Período anterior: desde', fechaExcel(data.periodoAnterior.desde), FORMATO_FECHA],
         ['Período anterior: hasta', fechaExcel(data.periodoAnterior.hasta), FORMATO_FECHA],

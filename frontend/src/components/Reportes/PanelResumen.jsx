@@ -14,13 +14,12 @@ import { Alert, Form } from "react-bootstrap";
 import AvisoFraccionesTruncadas from "./AvisoFraccionesTruncadas";
 import FiltrosReporte from "./FiltrosReporte";
 import { ErrorReporte, IndicadorCarga, ResultadoReporte } from "./EstadosReporte";
+import { MONEDAS } from "./etiquetas";
 import { DIAS_PERIODO_DEFAULT, validarPeriodo } from "./periodo";
 import useCatalogoFracciones from "./useCatalogoFracciones";
 import useReporte from "./useReporte";
 import { getResumen } from "../../lib/api/reportes";
 import { fmtFechaCalendario, hoyNegocio, sumarDias } from "../../lib/fechas";
-
-const MONEDAS = ["USD", "ARS"];
 
 /**
  * A dónde lleva cada punto del resumen, según su `tema`.

@@ -48,7 +48,7 @@ const CUIT = /\b\d{2}-?\d{8}-?\d\b/;
 const DNI = /\b\d{1,2}\.?\d{3}\.?\d{3}\b/;
 const TELEFONO = /\b(?:\+?54\s?)?(?:11|[2-9]\d{2,3})[\s-]?\d{3,4}[\s-]?\d{4}\b/;
 /** JSON sin las fechas ISO, que no son datos personales y confundirían los patrones numéricos. */
-// Montos con 2 decimales entre comillas ("9000000.00", ventas en ARS de AI-067): son importes, no DNI.
+// Montos con 2 decimales entre comillas ("9000000.00", ventas en ARS): son importes, no DNI.
 const sinFechas = (json: string) => json.replace(/\d{4}-\d{2}-\d{2}/g, '').replace(/"\d+\.\d{2}"/g, '""');
 
 /** Respuesta del SDK con el JSON dado como texto. */
@@ -72,7 +72,7 @@ function resumenDesde(e: ResumenEntrada) {
     return {
         // Sin inventario: esa oración la antepone el backend (oracionInventario), no el modelo.
         texto:
-            `Del ${e.periodo.desde} al ${e.periodo.hasta} se iniciaron ${e.ventas.iniciadas.cantidad} ventas por USD ${e.ventas.iniciadas.montoUSD}, ` +
+            `Del ${e.periodo.desde} al ${e.periodo.hasta} se iniciaron ${e.ventas.iniciadas.cantidad} ventas en ${e.ventas.moneda} por ${e.ventas.iniciadas.monto}, ` +
             `frente a ${e.ventas.iniciadas.cantidadAnterior} en el período anterior. ` +
             `Se escrituraron ${e.ventas.escrituradas.cantidad} y se cancelaron ${e.ventas.canceladas.cantidad}. ` +
             `Hay ${e.cuotasVencidas.cuotas} cuotas vencidas en ${e.cuotasVencidas.moneda} por ${e.cuotasVencidas.saldo}.`,
@@ -82,7 +82,7 @@ function resumenDesde(e: ResumenEntrada) {
             { tema: 'Inventario', detalle: `Quedan ${e.inventario.ofrecibles} lotes ofrecibles.`, enlace: '/reportes' },
             // El detalle del punto no presenta una cifra como parte de otra: son cantidades hermanas.
         ],
-        datosFaltantes: ['La entrada no trae las ventas en otras monedas.'],
+        datosFaltantes: ['La entrada no trae el monto de las ventas escrituradas.'],
     };
 }
 
@@ -163,16 +163,32 @@ describe('REP-A6 — resumen con IA sobre el set ficticio', () => {
         }
     });
 
-    test('la entrada son solo los agregados de los 3 reportes, con los mismos filtros', async () => {
+    // #446: la moneda del body alcanza a las ventas y a las cuotas vencidas. Conteo manual de los sets
+    // (ventaReporte.fake.ts y cuotaVencida.fake.ts).
+    test.each([
+        {
+            moneda: 'USD',
+            iniciadas: { cantidad: 4, monto: '155000.50', cantidadAnterior: 2 }, escrituradas: 2, canceladas: 1,
+            saldo: '4051.09', porFraccion: { '1': '300.33', '2': '3750.76' },
+            ajenos: ['ARS', '9000000', '4000000', '1750000.5'],
+        },
+        {
+            moneda: 'ARS',
+            iniciadas: { cantidad: 1, monto: '9000000.00', cantidadAnterior: 1 }, escrituradas: 0, canceladas: 1,
+            saldo: '1750000.50', porFraccion: { '2': '1750000.50' },
+            ajenos: ['USD', '155000.5', '110000', '160000', '4051.09'],
+        },
+    ])('$moneda: la entrada son solo los agregados de los 3 reportes en esa moneda, con los mismos filtros', async (caso) => {
+        const { moneda } = caso;
         modeloQueResume();
-        const res = await request(app).post(URL).set(authHeader('ADMINISTRADOR')).send(BODY);
+        const res = await request(app).post(URL).set(authHeader('ADMINISTRADOR')).send({ ...BODY, moneda });
         expect(res.status).toBe(200);
 
         const admin = authHeader('ADMINISTRADOR');
         const [inv, ven, cuo] = await Promise.all([
             request(app).get('/api/reportes/inventario').set(admin),
-            request(app).get(`/api/reportes/ventas?desde=${BODY.desde}&hasta=${BODY.hasta}`).set(admin),
-            request(app).get('/api/reportes/cuotas-vencidas?moneda=USD').set(admin),
+            request(app).get(`/api/reportes/ventas?desde=${BODY.desde}&hasta=${BODY.hasta}&moneda=${moneda}`).set(admin),
+            request(app).get(`/api/reportes/cuotas-vencidas?moneda=${moneda}`).set(admin),
         ]);
         const i = inv.body.data;
         const v = ven.body.data;
@@ -190,26 +206,28 @@ describe('REP-A6 — resumen con IA sobre el set ficticio', () => {
                 porEstado: Object.fromEntries(i.totales.porEstado.map((e: { estado: string; cantidad: number }) => [e.estado, e.cantidad])),
             },
             ventas: {
-                moneda: 'USD',
+                moneda,
                 iniciadas: {
                     cantidad: v.tarjetas.iniciadas.cantidad,
-                    montoUSD: v.tarjetas.iniciadas.montoUSD,
+                    monto: v.tarjetas.iniciadas.monto,
                     cantidadAnterior: v.tarjetas.iniciadas.cantidadAnterior,
                 },
                 escrituradas: { cantidad: v.tarjetas.escrituradas.cantidad },
                 canceladas: { cantidad: v.tarjetas.canceladas.cantidad },
             },
-            // AI-067: las ventas en ARS llegan aparte, sin sumarse a las de USD (609 y 610 del set).
-            ventasOtrasMonedas: [{
-                moneda: 'ARS',
-                iniciadas: { cantidad: 1, monto: '9000000.00', cantidadAnterior: 1 },
-                escrituradas: { cantidad: 0 },
-                canceladas: { cantidad: 1 },
-            }],
-            // Conteo manual del set (cuotaVencida.fake.ts): USD 4051.09, fracción 2 → 902–906 y fracción 1 → 909.
-            cuotasVencidas: { moneda: 'USD', saldo: c.saldoVencido, cuotas: c.cuotas, porFraccion: { '1': '300.33', '2': '3750.76' }, ventasEnRevision: 0 },
+            cuotasVencidas: { moneda, saldo: c.saldoVencido, cuotas: c.cuotas, porFraccion: caso.porFraccion, ventasEnRevision: 0 },
         });
-        expect(c.saldoVencido).toBe('4051.09');
+        expect(entradaEnviada().ventas).toEqual({
+            moneda,
+            iniciadas: caso.iniciadas,
+            escrituradas: { cantidad: caso.escrituradas },
+            canceladas: { cantidad: caso.canceladas },
+        });
+        expect(c.saldoVencido).toBe(caso.saldo);
+
+        // Nada de la otra moneda: ni su código ni sus montos.
+        const entrada = JSON.stringify(entradaEnviada());
+        for (const ajeno of caso.ajenos) expect(entrada).not.toContain(ajeno);
     });
 
     test('fraccion filtra los 3 reportes (id 20 = fracción número 1)', async () => {

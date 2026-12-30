@@ -80,13 +80,21 @@ beforeEach(() => {
 });
 
 describe('Reportes — respuesta real vs OpenAPI', () => {
-    test('GET /reportes/ventas con datos (incluye otrasMonedas y filas) cumple ReporteVentasResponse', async () => {
-        const res = await request(app).get('/api/reportes/ventas?desde=2026-11-01&hasta=2026-11-30').set(authHeader('ADMINISTRADOR'));
+    test.each(['USD', 'ARS'])('GET /reportes/ventas con datos en %s cumple ReporteVentasResponse', async (moneda) => {
+        const res = await request(app)
+            .get(`/api/reportes/ventas?desde=2026-11-01&hasta=2026-11-30&moneda=${moneda}`)
+            .set(authHeader('ADMINISTRADOR'));
         expect(res.status).toBe(200);
-        expect(res.body.data.otrasMonedas.length).toBeGreaterThan(0);
+        expect(res.body.data.moneda).toBe(moneda);
         expect(res.body.data.filas.length).toBeGreaterThan(0);
         expect(res.body.data.filas.some((f: { fechaEscritura: unknown }) => f.fechaEscritura === null)).toBe(true);
         expect(validar(res.body, schema200('/reportes/ventas'))).toEqual([]);
+    });
+
+    test('el ejemplo 200 de /reportes/ventas cumple el schema y está en una sola moneda', () => {
+        const { schema, example } = spec.paths['/reportes/ventas'].get.responses['200'].content['application/json'];
+        expect(validar(example, schema)).toEqual([]);
+        expect(example.data.filas.map((f: { moneda: string }) => f.moneda)).toEqual(example.data.filas.map(() => example.data.moneda));
     });
 
     test('GET /reportes/inventario con datos cumple ReporteInventarioResponse', async () => {

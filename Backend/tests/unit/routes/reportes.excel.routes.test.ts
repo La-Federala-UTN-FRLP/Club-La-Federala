@@ -43,7 +43,10 @@ const ADMIN = authHeader('ADMINISTRADOR');
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const FMT_USD = '"USD" #,##0.00';
 const FMT_ARS = '"ARS" #,##0.00';
-const NOVIEMBRE = 'desde=2026-11-01&hasta=2026-11-30';
+// #446: el reporte de ventas se pide en una sola moneda.
+const PERIODO = 'desde=2026-11-01&hasta=2026-11-30';
+const NOVIEMBRE = `${PERIODO}&moneda=USD`;
+const NOVIEMBRE_ARS = `${PERIODO}&moneda=ARS`;
 
 beforeEach(() => {
     db.fakes.inventario.cargar(DATOS_INVENTARIO);
@@ -284,24 +287,28 @@ describe('GET /api/reportes/inventario.xlsx', () => {
 // ------------------------------------------------------------ Ventas
 
 describe('GET /api/reportes/ventas.xlsx', () => {
-    const COLUMNAS = [
+    const columnas = (moneda: string) => [
         'ID de venta', 'N.º de venta', 'Fracción', 'N.º de lote', 'Estado', 'Fecha de alta', 'Fecha de escritura',
-        'Fecha de cancelación', 'Moneda', 'Monto',
+        'Fecha de cancelación', 'Moneda', `Monto (${moneda})`,
     ];
 
-    test('nombre del archivo con período y fecha de corte', async () => {
-        const res = await descargar(`/api/reportes/ventas.xlsx?${NOVIEMBRE}`);
+    test.each([
+        ['USD', NOVIEMBRE],
+        ['ARS', NOVIEMBRE_ARS],
+    ])('nombre del archivo con moneda (%s), período y fecha de corte', async (moneda, qs) => {
+        const res = await descargar(`/api/reportes/ventas.xlsx?${qs}`);
         expect(res.headers['content-disposition'])
-            .toBe(`attachment; filename="reporte-ventas_2026-11-01_a_2026-11-30_corte-${CORTE}.xlsx"`);
+            .toBe(`attachment; filename="reporte-ventas_${moneda}_2026-11-01_a_2026-11-30_corte-${CORTE}.xlsx"`);
     });
 
     test.each([
-        ['noviembre', NOVIEMBRE],
-        ['noviembre, fracción 10', `${NOVIEMBRE}&fraccion=10`],
-    ])('REP-A5 (%s): mismas filas, en el mismo orden, que el JSON', async (_caso, qs) => {
+        ['noviembre, USD', 'USD', NOVIEMBRE],
+        ['noviembre, USD, fracción 10', 'USD', `${NOVIEMBRE}&fraccion=10`],
+        ['noviembre, ARS', 'ARS', NOVIEMBRE_ARS],
+    ])('REP-A5 (%s): mismas filas, en el mismo orden, que el JSON', async (_caso, moneda, qs) => {
         const data = await json(`/api/reportes/ventas?${qs}`);
         const ws = hoja(await exportar(`/api/reportes/ventas.xlsx?${qs}`), 'Ventas');
-        expect(encabezados(ws)).toEqual(COLUMNAS);
+        expect(encabezados(ws)).toEqual(columnas(moneda));
         const filas = filasDatos(ws);
         expect(filas.length).toBeGreaterThan(0);
         expect(filas).toHaveLength(data.filas.length);
@@ -312,14 +319,15 @@ describe('GET /api/reportes/ventas.xlsx', () => {
             expect(f['Fracción']).toBe(j.fraccion);
             expect(f['N.º de lote']).toBe(j.loteNumero);
             expect(f['Moneda']).toBe(j.moneda);
-            expect(f['Monto']).toBe(Number(j.monto));
+            expect(f['Moneda']).toBe(moneda);
+            expect(f[`Monto (${moneda})`]).toBe(Number(j.monto));
             expect(dia(f['Fecha de alta'])).toBe(j.fechaAlta);
             expect(f['Fecha de escritura'] === null ? null : dia(f['Fecha de escritura'])).toBe(j.fechaEscritura);
             expect(f['Fecha de cancelación'] === null ? null : dia(f['Fecha de cancelación'])).toBe(j.fechaCancelacion);
         });
     });
 
-    test('formatos: fechas sin corrimiento de día, monto con el formato de su moneda, nulos vacíos', async () => {
+    test('formatos: fechas sin corrimiento de día, monto con el formato de la moneda pedida, nulos vacíos', async () => {
         const ws = hoja(await exportar(`/api/reportes/ventas.xlsx?${NOVIEMBRE}`), 'Ventas');
         expectEncabezadoFormateado(ws);
         const filas = filasDatos(ws);
@@ -332,45 +340,50 @@ describe('GET /api/reportes/ventas.xlsx', () => {
         // 607: 30/11 23:59:59 en Buenos Aires (01/12 02:59:59Z) → 30/11.
         expect(dia(celda(ws, fila(607), 'Fecha de alta').value)).toBe('2026-11-30');
 
-        const monto601 = celda(ws, fila(601), 'Monto');
+        const monto601 = celda(ws, fila(601), 'Monto (USD)');
         expect(monto601.value).toBe(100000);
         expect(monto601.numFmt).toBe(FMT_USD);
         expect(dia(celda(ws, fila(601), 'Fecha de escritura').value)).toBe('2026-11-10');
         expect(celda(ws, fila(601), 'Fecha de cancelación').value).toBeNull();
         expect(celda(ws, fila(601), 'Estado').value).toBe('Escriturado');
 
-        // 609 es en ARS: su monto lleva formato ARS, nunca USD.
-        const monto609 = celda(ws, fila(609), 'Monto');
-        expect(monto609.value).toBe(9000000);
-        expect(monto609.numFmt).toBe(FMT_ARS);
-        expect(celda(ws, fila(609), 'Moneda').value).toBe('ARS');
-        expect(celda(ws, fila(603), 'Monto').value).toBe(50000.5);
+        expect(celda(ws, fila(603), 'Monto (USD)').value).toBe(50000.5);
+
+        // En ARS, todos los montos llevan formato ARS, nunca USD.
+        const ars = hoja(await exportar(`/api/reportes/ventas.xlsx?${NOVIEMBRE_ARS}`), 'Ventas');
+        expect(filasDatos(ars).map((f) => [f['ID de venta'], f['Monto (ARS)']])).toEqual([[609, 9000000], [610, 4000000]]);
+        for (const i of [1, 2]) expect(celda(ars, i, 'Monto (ARS)').numFmt).toBe(FMT_ARS);
     });
 
-    test('Totales: USD y otras monedas en bloques separados, sin sumar', async () => {
-        const data = await json(`/api/reportes/ventas?${NOVIEMBRE}`);
-        const ws = hoja(await exportar(`/api/reportes/ventas.xlsx?${NOVIEMBRE}`), 'Totales');
-        const a = columnaA(ws);
+    test.each([
+        ['USD', NOVIEMBRE, FMT_USD],
+        ['ARS', NOVIEMBRE_ARS, FMT_ARS],
+    ])('Totales en %s: un solo bloque, con las tarjetas del JSON', async (moneda, qs, formato) => {
+        const { tarjetas } = await json(`/api/reportes/ventas?${qs}`);
+        const ws = hoja(await exportar(`/api/reportes/ventas.xlsx?${qs}`), 'Totales');
 
-        const usd = ws.getRow(a.indexOf('Ventas en USD') + 2 + 1); // título, encabezado, Iniciadas
-        expect(usd.getCell(1).value).toBe('Iniciadas');
-        expect(usd.getCell(2).value).toBe(data.tarjetas.iniciadas.cantidad);
-        expect(usd.getCell(3).value).toBe(Number(data.tarjetas.iniciadas.montoUSD));
-        expect(usd.getCell(3).numFmt).toBe(FMT_USD);
-        expect(usd.getCell(4).value).toBe(data.tarjetas.iniciadas.cantidadAnterior);
-        expect(usd.getCell(5).value).toBe(Number(data.tarjetas.iniciadas.montoUSDAnterior));
-
-        const ars = data.otrasMonedas.find((o: { moneda: string }) => o.moneda === 'ARS');
-        const filaArs = ws.getRow(a.indexOf('Ventas en ARS (no se suman a USD)') + 2 + 1);
-        expect(filaArs.getCell(3).value).toBe(Number(ars.iniciadas.monto));
-        expect(filaArs.getCell(3).numFmt).toBe(FMT_ARS);
+        // La hoja entera: título, encabezado y las tres tarjetas. No hay lugar para otra moneda.
+        const filas = Array.from({ length: ws.rowCount }, (_, i) => [1, 2, 3, 4, 5].map((c) => ws.getRow(i + 1).getCell(c).value));
+        const tarjeta = (titulo: string, t: { cantidad: number; monto: string; cantidadAnterior: number; montoAnterior: string }) =>
+            [titulo, t.cantidad, Number(t.monto), t.cantidadAnterior, Number(t.montoAnterior)];
+        expect(filas).toEqual([
+            [`Ventas en ${moneda}`, null, null, null, null],
+            ['Ventas', 'Cantidad', `Monto (${moneda})`, 'Cantidad período anterior', `Monto período anterior (${moneda})`],
+            tarjeta('Iniciadas', tarjetas.iniciadas),
+            tarjeta('Escrituradas', tarjetas.escrituradas),
+            tarjeta('Canceladas', tarjetas.canceladas),
+        ]);
+        for (const r of [3, 4, 5]) for (const c of [3, 5]) expect(ws.getRow(r).getCell(c).numFmt).toBe(formato);
     });
 
-    test('Parámetros: desde, hasta y período anterior como fechas; fracción legible', async () => {
+    test('Parámetros: desde, hasta y período anterior como fechas; moneda y fracción legibles', async () => {
         const p = parametros(await exportar(`/api/reportes/ventas.xlsx?${NOVIEMBRE}&fraccion=20`));
         expect(dia(p.get('Filtro: Desde')!.value)).toBe('2026-11-01');
         expect(dia(p.get('Filtro: Hasta')!.value)).toBe('2026-11-30');
         expect(p.get('Filtro: Desde')!.numFmt).toBe('dd/mm/yyyy');
+        expect(p.get('Filtro: Moneda')?.value).toBe('USD');
+        const ars = parametros(await exportar(`/api/reportes/ventas.xlsx?${NOVIEMBRE_ARS}`));
+        expect(ars.get('Filtro: Moneda')?.value).toBe('ARS');
         expect(dia(p.get('Filtro: Período anterior: desde')!.value)).toBe('2026-10-02');
         expect(dia(p.get('Filtro: Período anterior: hasta')!.value)).toBe('2026-10-31');
         expect(p.get('Filtro: Fracción')?.value).toBe(1);
@@ -378,11 +391,11 @@ describe('GET /api/reportes/ventas.xlsx', () => {
     });
 
     test('sin filas: archivo válido solo con encabezados', async () => {
-        const qs = 'desde=2020-01-01&hasta=2020-01-31';
+        const qs = 'desde=2020-01-01&hasta=2020-01-31&moneda=ARS';
         expect((await json(`/api/reportes/ventas?${qs}`)).filas).toEqual([]);
         const ws = hoja(await exportar(`/api/reportes/ventas.xlsx?${qs}`), 'Ventas');
         expect(ws.rowCount).toBe(1);
-        expect(encabezados(ws)).toEqual(COLUMNAS);
+        expect(encabezados(ws)).toEqual(columnas('ARS'));
     });
 });
 
@@ -551,16 +564,21 @@ describe('exportaciones: errores con el contrato JSON y sin archivo', () => {
     });
 
     test.each([
-        ['/api/reportes/inventario.xlsx?estado=Disponible'],
-        ['/api/reportes/inventario.xlsx?fraccion=abc'],
-        ['/api/reportes/ventas.xlsx?desde=2026-11-01'],
-        ['/api/reportes/ventas.xlsx?desde=2025-01-01&hasta=2026-01-02'],
-        ['/api/reportes/cuotas-vencidas.xlsx'],
-        ['/api/reportes/cuotas-vencidas.xlsx?moneda=EUR'],
-    ])('parámetros inválidos → 400 VALIDATION_ERROR JSON en %s', async (url) => {
+        ['/api/reportes/inventario.xlsx?estado=Disponible', 'estado'],
+        ['/api/reportes/inventario.xlsx?fraccion=abc', 'fraccion'],
+        ['/api/reportes/ventas.xlsx?desde=2026-11-01&moneda=USD', 'hasta'],
+        ['/api/reportes/ventas.xlsx?desde=2025-01-01&hasta=2026-01-02&moneda=USD', 'hasta'],
+        [`/api/reportes/ventas.xlsx?${PERIODO}`, 'moneda'],
+        [`/api/reportes/ventas.xlsx?${PERIODO}&moneda=EUR`, 'moneda'],
+        [`/api/reportes/ventas.xlsx?${PERIODO}&moneda=usd`, 'moneda'],
+        ['/api/reportes/cuotas-vencidas.xlsx', 'moneda'],
+        ['/api/reportes/cuotas-vencidas.xlsx?moneda=EUR', 'moneda'],
+    ])('parámetros inválidos → 400 VALIDATION_ERROR JSON, sin consultar la base, en %s', async (url, campo) => {
         const res = await request(app).get(url).set(ADMIN);
         expectErrorJson(res, 400, 'VALIDATION_ERROR');
-        expect(res.body.errors.length).toBeGreaterThan(0);
+        expect(res.body.errors.map((e: { field: string }) => e.field)).toEqual([campo]);
+        expect(db.lote.findMany).not.toHaveBeenCalled();
+        expect(db.fakes.ventas.venta.findMany).not.toHaveBeenCalled();
     });
 
     test('GESTOR también descarga los 3 archivos', async () => {

@@ -212,26 +212,12 @@ export async function getReporteInventario(filtros: QueryReporteInventario): Pro
 
 // ------------------------------------------------------------ Ventas por período (38.3)
 
+/** Montos en la moneda del reporte (`ReporteVentas.moneda`). */
 export interface TarjetaVentas {
-    cantidad: number;
-    montoUSD: string;
-    cantidadAnterior: number;
-    montoUSDAnterior: string;
-}
-
-/** Igual que TarjetaVentas, para una moneda distinta de USD: el monto va en esa moneda. */
-export interface TarjetaOtraMoneda {
     cantidad: number;
     monto: string;
     cantidadAnterior: number;
     montoAnterior: string;
-}
-
-export interface VentasOtraMoneda {
-    moneda: Moneda;
-    iniciadas: TarjetaOtraMoneda;
-    escrituradas: TarjetaOtraMoneda;
-    canceladas: TarjetaOtraMoneda;
 }
 
 export interface VentaFila {
@@ -261,6 +247,8 @@ export interface VentaFila {
 
 export interface ReporteVentas {
     corte: string;
+    /** Moneda pedida: todas las ventas del reporte están pactadas en ella (Venta.moneda). */
+    moneda: Moneda;
     periodo: Periodo;
     periodoAnterior: Periodo;
     tarjetas: {
@@ -268,7 +256,6 @@ export interface ReporteVentas {
         escrituradas: TarjetaVentas;
         canceladas: TarjetaVentas;
     };
-    otrasMonedas: VentasOtraMoneda[];
     filas: VentaFila[];
 }
 
@@ -321,13 +308,20 @@ export const ORDER_BY_VENTAS_REPORTE = [
 ] satisfies Prisma.VentaOrderByWithRelationInput[];
 
 /**
- * Ventas no eliminadas con alguna de sus 3 fechas en `rango`. Escrituradas y canceladas solo cuentan
- * si la venta está en ese estado: ESCRITURADO y CANCELADA no tienen transiciones de salida, así que
- * una fecha cargada en otro estado no es un hecho ocurrido.
+ * Ventas no eliminadas, pactadas en `moneda`, con alguna de sus 3 fechas en `rango`. `moneda` es
+ * obligatoria: con `undefined`, Prisma ignora el filtro y mezclaría ARS y USD.
+ *
+ * Escrituradas y canceladas solo cuentan si la venta está en ese estado: ESCRITURADO y CANCELADA no
+ * tienen transiciones de salida, así que una fecha cargada en otro estado no es un hecho ocurrido.
  */
-export function whereVentasReporte(rango: { gte: Date; lt: Date }, fraccionId?: number): Prisma.VentaWhereInput {
+export function whereVentasReporte(
+    rango: { gte: Date; lt: Date },
+    moneda: Moneda,
+    fraccionId?: number,
+): Prisma.VentaWhereInput {
     return {
         estadoOperativo: EstadoOperativo.OPERATIVO,
+        moneda,
         ...(fraccionId !== undefined && { lote: { fraccionId } }),
         OR: [
             { fechaVenta: rango },
@@ -363,35 +357,31 @@ const acumuladoVacio = (): Acumulado => ({
     montoAnterior: new Prisma.Decimal(0),
 });
 
-type AcumuladoMoneda = Record<NombreTarjeta, Acumulado>;
-
-const acumuladoMonedaVacio = (): AcumuladoMoneda => ({
-    iniciadas: acumuladoVacio(),
-    escrituradas: acumuladoVacio(),
-    canceladas: acumuladoVacio(),
-});
-
-const ORDEN_MONEDA = Object.values(Moneda);
-
 export async function getReporteVentas(filtros: QueryReporteVentas): Promise<ReporteVentas> {
     const corte = fechaCorte();
     const periodo: Periodo = { desde: filtros.desde, hasta: filtros.hasta };
     const anterior = periodoAnterior(periodo);
 
     // Una sola consulta cubre los dos períodos (contiguos); la clasificación se hace acá porque
-    // cada venta cuenta en hasta 3 tarjetas por fechas distintas, cada una en la moneda de la venta.
+    // cada venta cuenta en hasta 3 tarjetas por fechas distintas.
     const ventas = await prisma.venta.findMany({
-        where: whereVentasReporte(rangoNegocio({ desde: anterior.desde, hasta: periodo.hasta }), filtros.fraccion),
+        where: whereVentasReporte(
+            rangoNegocio({ desde: anterior.desde, hasta: periodo.hasta }),
+            filtros.moneda,
+            filtros.fraccion,
+        ),
         select: SELECT_VENTAS_REPORTE,
         orderBy: ORDER_BY_VENTAS_REPORTE,
     });
 
-    const porMoneda = new Map<Moneda, AcumuladoMoneda>();
+    const acumulado: Record<NombreTarjeta, Acumulado> = {
+        iniciadas: acumuladoVacio(),
+        escrituradas: acumuladoVacio(),
+        canceladas: acumuladoVacio(),
+    };
     const filas: VentaFila[] = [];
 
     for (const v of ventas) {
-        const moneda = v.moneda;
-        const acumulado = porMoneda.get(moneda) ?? acumuladoMonedaVacio();
         let entraEnPeriodo = false;
 
         for (const m of METRICAS) {
@@ -406,7 +396,6 @@ export async function getReporteVentas(filtros: QueryReporteVentas): Promise<Rep
                 a.montoAnterior = a.montoAnterior.plus(v.monto);
             }
         }
-        porMoneda.set(moneda, acumulado);
 
         // Filas: las ventas que suman en alguna tarjeta del período elegido.
         if (entraEnPeriodo) {
@@ -421,53 +410,30 @@ export async function getReporteVentas(filtros: QueryReporteVentas): Promise<Rep
                 fechaAlta: diaNegocio(v.fechaVenta),
                 fechaEscritura: v.fechaEscrituraReal && diaNegocio(v.fechaEscrituraReal),
                 fechaCancelacion: v.fechaCancelacion && diaNegocio(v.fechaCancelacion),
-                moneda,
+                moneda: v.moneda,
                 monto: v.monto.toFixed(2),
                 enlace: enlaceVenta(v.id),
             });
         }
     }
 
-    const usd = porMoneda.get(Moneda.USD) ?? acumuladoMonedaVacio();
-    const tarjetaUSD = (a: Acumulado): TarjetaVentas => ({
-        cantidad: a.cantidad,
-        montoUSD: a.monto.toFixed(2),
-        cantidadAnterior: a.cantidadAnterior,
-        montoUSDAnterior: a.montoAnterior.toFixed(2),
-    });
-    const tarjetaOtra = (a: Acumulado): TarjetaOtraMoneda => ({
+    const tarjeta = (a: Acumulado): TarjetaVentas => ({
         cantidad: a.cantidad,
         monto: a.monto.toFixed(2),
         cantidadAnterior: a.cantidadAnterior,
         montoAnterior: a.montoAnterior.toFixed(2),
     });
-    const tieneMovimiento = (a: AcumuladoMoneda) =>
-        Object.values(a).some((t) => t.cantidad > 0 || t.cantidadAnterior > 0);
-
-    // Otras monedas: cada una aparte, sin convertir ni sumar a USD; solo las que tienen ventas.
-    const otrasMonedas: VentasOtraMoneda[] = ORDEN_MONEDA
-        .filter((moneda) => moneda !== Moneda.USD)
-        .flatMap((moneda) => {
-            const a = porMoneda.get(moneda);
-            if (!a || !tieneMovimiento(a)) return [];
-            return [{
-                moneda,
-                iniciadas: tarjetaOtra(a.iniciadas),
-                escrituradas: tarjetaOtra(a.escrituradas),
-                canceladas: tarjetaOtra(a.canceladas),
-            }];
-        });
 
     return {
         corte,
+        moneda: filtros.moneda,
         periodo,
         periodoAnterior: anterior,
         tarjetas: {
-            iniciadas: tarjetaUSD(usd.iniciadas),
-            escrituradas: tarjetaUSD(usd.escrituradas),
-            canceladas: tarjetaUSD(usd.canceladas),
+            iniciadas: tarjeta(acumulado.iniciadas),
+            escrituradas: tarjeta(acumulado.escrituradas),
+            canceladas: tarjeta(acumulado.canceladas),
         },
-        otrasMonedas,
         filas,
     };
 }
