@@ -186,7 +186,7 @@ Los consumidores fijan **versiones explícitas** (`database-url-app:1`, nunca `l
 
 | Consumidor | Dónde se fija la versión | Cómo se mueve |
 |---|---|---|
-| API `federala-prod-api` | `run.tf` (`version = "1"`) | Terraform. El `apply` crea una revisión nueva con la imagen vigente (la imagen está en `ignore_changes`). **Esa revisión no recibe tráfico**: el CD fija el tráfico por revisión. Verificar esa revisión, incluida su conexión a PostgreSQL, **antes** de promover el tráfico con `gcloud run services update-traffic federala-prod-api --region=southamerica-east1 --to-revisions=<revisión nueva>=100` |
+| API `federala-prod-api` | `run.tf` (`version = "1"`) | Terraform. El `apply` crea una revisión nueva con la imagen vigente (la imagen está en `ignore_changes`). Es un cambio de plantilla: requiere quitar antes `template[0].revision` de `ignore_changes` ([Nombre de revisión de la API](#nombre-de-revisión-de-la-api)). **Esa revisión no recibe tráfico**: el CD fija el tráfico por revisión. Verificar esa revisión, incluida su conexión a PostgreSQL, **antes** de promover el tráfico con `gcloud run services update-traffic federala-prod-api --region=southamerica-east1 --to-revisions=<revisión nueva>=100` |
 | Jobs `federala-prod-expirations` y `federala-prod-migrate` | `run.tf` | Terraform. Toma efecto en la próxima ejecución |
 | Job temporal de `infra/postgres` | `--update-secrets=…:<N>` | En el comando de cada ejecución |
 
@@ -196,7 +196,7 @@ Los consumidores fijan **versiones explícitas** (`database-url-app:1`, nunca `l
 
 1. **Preparar:** sin migraciones en curso y con el Scheduler pausado. Generar la contraseña nueva como en [infra/postgres/README.md](../../../postgres/README.md#1-generar-credenciales) y cargar la URL completa como versión nueva (`add_version`). Nadie la usa todavía.
 2. **Cambiar la contraseña** del rol con el modo `set-passwords` del Job temporal, apuntando a la versión nueva (`--update-secrets=…:<N+1>`) y con el acceso temporal a los secretos del procedimiento original. Desde ese momento, las conexiones nuevas con la versión anterior fallan.
-3. **Mover los consumidores** de inmediato: cambiar la versión en `run.tf`, `plan` (solo cambios de versión de secreto) y `apply`. El `apply` crea una revisión nueva de la API **sin tráfico**.
+3. **Mover los consumidores** de inmediato: cambiar la versión en `run.tf` y quitar `template[0].revision` de `ignore_changes` ([motivo](#nombre-de-revisión-de-la-api)), `plan` (solo cambios de versión de secreto y el nombre de revisión de la API a `null`) y `apply`. Dejar ese cambio preparado y revisado antes del paso 2. El `apply` crea una revisión nueva de la API **sin tráfico**.
 4. **Verificar la revisión nueva antes de promover el tráfico:** smoke contra esa revisión (`/health`, contrato de sesión y consulta a PostgreSQL). Solo si esa verificación pasa, pasar el tráfico al 100 % con `gcloud run services update-traffic`.
 5. **Verificar el servicio ya promovido:** `check-logins` del Job temporal con la versión nueva, el smoke del CD contra la API (incluye la consulta a PostgreSQL) y, para `federala_migrate`, la próxima ejecución de `migrate`. Retirar el acceso temporal del Job.
 6. **Retirar la versión anterior:** deshabilitarla cuando ninguna revisión con tráfico ni Job la referencie; destruirla después del período de observación. Las revisiones viejas de la API que la referencian dejan de poder arrancar: el rollback a esas revisiones ya no es posible.
@@ -283,9 +283,61 @@ Los tres digests viven en `locals.tf` (`migrate_image`, `api_image`, `frontend_o
 | `federala-prod-migrate` | `migrate_image` es un digest `migrate@sha256` | 1 vCPU, 1 GiB, 1 tarea, 0 reintentos, 900 s, Direct VPC egress `private-ranges-only`, identidad `federala-prod-migrate`. Sin comando: usa el CMD de la imagen (`prisma migrate deploy`). `DATABASE_URL` y `DIRECT_URL` desde `database-url-migrate:1` |
 | `federala-prod-api` | `api_image` es un digest `api@sha256` y `frontend_origin` es un origen `https` sin ruta | Gen2, 1 vCPU, 1 GiB, mínimo 0, máximo 2, concurrencia 10, timeout 60 s, startup CPU boost, CPU solo durante el request, identidad `federala-prod-web`, mismo egress. Ingress público. Invoker IAM deshabilitado, como staging: la aplicación autentica con la sesión (`__session`) guardada en PostgreSQL. `DATABASE_URL` desde `database-url-app:1`, `STORAGE_PROVIDER=gcs`, `GCS_BUCKET` del bucket de documentos, `NODE_ENV=production`, `GOOGLE_CLOUD_PROJECT` |
 | `federala-prod-expirations` | Junto con la API | 1 vCPU, 512 MiB, 1 tarea, 0 reintentos, 600 s, mismo egress, identidad `federala-prod-expirations`, la misma imagen `api`, comando `node dist/jobs/runExpirations.js`, `DATABASE_URL` desde `database-url-app:1` |
-| `federala-prod-expirations-daily` | Junto con la API | `0 9 * * *`, `America/Argentina/Buenos_Aires`, **pausado**. `retry_count = 0`. Activarlo es cambiar `paused` a `false` en `run.tf` y aplicar |
+| `federala-prod-expirations-daily` | Junto con la API | `0 9 * * *`, `America/Argentina/Buenos_Aires`, **pausado**. Cero reintentos, por los valores predeterminados de GCP ([política](#reintentos-del-scheduler)). Activarlo es cambiar `paused` a `false` en `run.tf` y aplicar, después de la comprobación obligatoria de esa sección |
 
-Terraform crea cada recurso con el digest escrito en `locals.tf` y después ignora la imagen. En la API también ignora el tráfico. GitHub Actions puede publicar digests nuevos sin que el próximo `apply` los revierta, siempre que el workflow solo actualice la imagen y el tráfico, como hace el CD de staging (`--update-env-vars`, sin reemplazar variables ni secretos). Borrar el digest de `locals.tf` no destruye el recurso: `prevent_destroy` y `deletion_protection` lo impiden.
+Terraform crea cada recurso con el digest escrito en `locals.tf` y después ignora la imagen. En la API también ignora el tráfico y el nombre de revisión. GitHub Actions puede publicar digests nuevos sin que el próximo `apply` los revierta, siempre que el workflow solo actualice la imagen y el tráfico, como hace el CD de staging (`--update-env-vars`, sin reemplazar variables ni secretos). Borrar el digest de `locals.tf` no destruye el recurso: `prevent_destroy` y `deletion_protection` lo impiden.
+
+### Convergencia con el CD y con GCP (T11.5.C)
+
+Un plan productivo posterior a T11.5.A propuso 2 recursos a crear (los del uptime check) y **2 a modificar** ajenos a ese objetivo. T11.5.C.1 y T11.5.C.2 los analizaron en modo de solo lectura (evidencia del responsable):
+
+| Recurso | Diferencia | Origen |
+|---|---|---|
+| `google_cloud_run_v2_service.api[0]` | `template[0].revision`: `federala-prod-api-00002-pun` → `null`. Misma imagen y 100 % del tráfico en esa revisión | El CD despliega con `gcloud run deploy --tag=candidate`, y con `--tag` gcloud fija el nombre de la revisión en la plantilla |
+| `google_cloud_scheduler_job.expirations[0]` | `retry_config`: `[]` → un bloque con `retry_count = 0`. Mismo horario; sigue pausado | GCP no devuelve la configuración de reintentos y el provider no envía un `retry_count` en cero |
+
+El resto de las diferencias inspeccionadas eran representaciones de valores vacíos y metadatos. Cloud SQL mostró `settings.version` de 15 a 21, sin modificaciones propuestas. Esto no autoriza a ignorar derivas futuras: cada una se analiza por separado.
+
+T11.5.C.3 corrige las dos en `run.tf`. El cambio está **solo en código**: no se aplicó ni se verificó con un plan real.
+
+| Responsable | Qué administra en la API |
+|---|---|
+| Terraform | Identidad, variables, secretos, red, ingress, recursos, escalado, concurrencia, timeouts, IAM y protecciones |
+| GitHub Actions | Imagen, tráfico y nombre de revisión. También `client` y `client_version`, que escribe gcloud |
+
+#### Nombre de revisión de la API
+
+`template[0].revision` está en `ignore_changes`: sin eso, cada deploy del CD haría que el siguiente `apply` creara una revisión solo para borrar el nombre. Se ignora ese atributo y no `template` completo, para seguir detectando cambios de configuración.
+
+**Limitación.** `ignore_changes` conserva el nombre actual también cuando cambia otra parte de la plantilla. El provider 8.12.0 envía la plantilla con ese nombre, y Cloud Run rechaza una configuración distinta con el nombre de una revisión existente: `409 Revision named ... with different configuration already exists` ([issue #13410](https://github.com/hashicorp/terraform-provider-google/issues/13410)). El plan no lo anticipa: el error aparece en el `apply`.
+
+Todo cambio de la plantilla (variables, versiones de secretos, recursos, escalado por revisión, red, timeouts) necesita un plan específico:
+
+1. En el mismo cambio, quitar `template[0].revision` de `ignore_changes`. No declarar un nombre fijo.
+2. Revisar que el plan muestre solo el cambio buscado y `revision` a `null`. Así Cloud Run genera un nombre nuevo.
+3. Aplicar sin un deploy del CD en curso. La revisión nueva no recibe tráfico: verificarla antes de promoverla, como en [Rotación de secretos](#rotación-de-secretos).
+4. Volver a agregar `template[0].revision` a `ignore_changes` y confirmar con otro plan que no haya diferencias en la API.
+
+Este procedimiento surge del código del provider y de los reportes del issue. No se probó en este proyecto y no garantiza que se eviten todos los conflictos 409.
+
+#### Reintentos del Scheduler
+
+**Política: cero reintentos.** Si un disparo falla, el siguiente intento es el del próximo horario programado. En GCP, `retryCount` y `maxRetryDuration` valen 0 por defecto, y con ambos en 0 [no hay reintentos](https://cloud.google.com/scheduler/docs/configuring/retry-jobs). Por eso `run.tf` no declara `retry_config`.
+
+**Limitación.** Terraform ya no declara la política. Según el código del provider, un plan debería mostrar un `retry_config` cargado por fuera, porque el bloque no es `Computed`; no se probó. Pero el `apply` podría no corregirlo: sin el bloque, el provider no incluye `retryConfig` en la petición. No hay `ignore_changes` sobre `retry_config`.
+
+**Comprobación obligatoria antes de activar el Scheduler** (solo lectura). Repetirla después del `apply` que lo active:
+
+```bash
+gcloud scheduler jobs describe federala-prod-expirations-daily \
+  --project=cclf-produccion --location=southamerica-east1 \
+  --format='yaml(state,schedule,timeZone,retryConfig)'
+```
+
+- `retryConfig.retryCount`: ausente o `0`.
+- `retryConfig.maxRetryDuration`: ausente o `0s`.
+
+Con cualquier otro valor, no activar: hay que corregirlo primero con autorización del responsable.
 
 ### Orden
 
@@ -623,14 +675,14 @@ terraform fmt -check
 terraform plan -out=prod.tfplan
 ```
 
-**Plan esperado (T11.5.A), respecto de esos 68 recursos:** **2 a crear, 0 a modificar y 0 a destruir**:
+**Plan esperado (T11.5.A y T11.5.C.3), respecto de esos 68 recursos:** **2 a crear, 0 a modificar y 0 a destruir**:
 
 - `google_monitoring_uptime_check_config.api[0]`
 - `google_monitoring_alert_policy.uptime[0]`
 
 Tras un `apply` satisfactorio se esperan **70 recursos**, **10 políticas permanentes** de Monitoring y **1 uptime check**. Es una expectativa por revisión estática y por el último estado informado, sin ningún `plan` ejecutado en esta tarea. Si el plan real propone algo más, se detiene y se revisa la diferencia antes de aplicar.
 
-**Diferencia posible en la API.** El CD despliega con `gcloud run deploy`, que puede fijar el nombre de la revisión en la plantilla del servicio. `run.tf` no declara ese campo (`template[0].revision`) ni lo ignora. Si no hubo un `apply` después del último `deploy` (25/12/2026), el plan puede mostrar 1 modificación en `google_cloud_run_v2_service.api[0]` que quita ese nombre. Aplicarla crearía una revisión nueva sin tráfico. También en ese caso hay que detenerse y revisar que sea el único cambio antes de decidir.
+**Diferencias corregidas en código (T11.5.C.3).** El plan anterior a esta corrección proponía además modificar `google_cloud_run_v2_service.api[0]` y `google_cloud_scheduler_job.expirations[0]` ([detalle](#convergencia-con-el-cd-y-con-gcp-t115c)). Que ya no aparezcan es una hipótesis: la confirma el responsable con un plan nuevo, no con uno guardado de antes. Si alguna reaparece, no aplicar.
 
 **Si el `apply` termina parcialmente.** Los recursos ya creados quedan registrados en el estado y los demás no. Nunca hay que reaplicar el plan guardado. Antes de reintentar:
 
@@ -702,7 +754,7 @@ La facturación no la administra este stack ni ningún otro: no hay recursos `go
   - el límite por origen no actúa en Cloud Run: detrás de Firebase Hosting no hay una IP de cliente validada;
   - siguen activos el límite por cuenta (10 fallos en 15 minutos) y el general (60 fallos por minuto);
   - los contadores están en la memoria de cada instancia: se pierden al reiniciar y no se suman entre instancias ni revisiones.
-- **Scheduler.** Sigue pausado; activarlo (`paused = false`) requiere autorización. Mientras lo esté, no vencen reservas, promociones ni prioridades, y no se limpian las sesiones viejas (la validez de las sesiones no depende de esa limpieza). La alerta de intento fallido queda pendiente de validación operativa cuando se autorice esa activación.
+- **Scheduler.** Sigue pausado; activarlo (`paused = false`) requiere autorización y la [comprobación previa de reintentos](#reintentos-del-scheduler). Mientras lo esté, no vencen reservas, promociones ni prioridades, y no se limpian las sesiones viejas (la validez de las sesiones no depende de esa limpieza). La alerta de intento fallido queda pendiente de validación operativa cuando se autorice esa activación.
 - **Uptime check (T11.5.A).** Declarado en código. Faltan el `plan`, el `apply` y la validación operativa (series, chequeo en verde y política presente). No está operativo.
 
 ## Riesgos y limitaciones
