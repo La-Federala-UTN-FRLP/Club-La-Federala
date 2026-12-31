@@ -6268,6 +6268,15 @@ No se proporcionaron IDs de incidente; no se inventaron.
 
 **Ajustes de la revisión de la PR #466 (26/12/2026), asistidos por Claude Code (Opus 5.6):** estado de los recursos ya aplicados, límites y tiempos del uptime check, costo de las políticas y controles previos al `plan`. Solo documentación, sin acceso a GCP.
 
+**Cierre de T11 (31/12/2026), documentado con asistencia de Claude Code (Opus 5.6).** Evidencias operativas aportadas por el responsable de infraestructura, no verificadas por la IA:
+
+- **T11.5.D:** `apply` con `2 added, 0 changed, 0 destroyed`. Creó `google_monitoring_uptime_check_config.api[0]` (`federala-prod-api-health-RADyFZI3AKM`) y `google_monitoring_alert_policy.uptime[0]` (`9576411766255191732`). El estado pasó de 68 a 70 recursos. Después: `/health` satisfactorio, misma revisión de la API y Scheduler pausado.
+- **T11.5.E:** configuración del chequeo y de la política, vínculo entre ambos y canal verificados. Inventario: 10 políticas permanentes habilitadas, 1 uptime check y ninguna política temporal. Tres series de `check_passed` (`usa-virginia`, `eur-belgium`, `sa-brazil-sao_paulo`) con 6 muestras cada una y último resultado satisfactorio en las tres. No se acredita el resultado de las 18 muestras.
+- **Pendientes que se cierran:** `plan`, `apply` y validación operativa del uptime.
+- **Siguen abiertos:** la validación de la alerta del Scheduler, que está pausado, y el disparo de las políticas permanentes, no ensayado. No se provocó una caída de la API, errores 5xx ni fallos de Cloud SQL.
+
+La decisión técnica no cambia. El detalle está en el README del stack, *Cloud Monitoring (T11)*.
+
 ### AI-084 — Ventas con la financiación en revisión en el reporte de cuotas vencidas (#436)
 
 **Fecha:** 2026-12-26
@@ -6412,3 +6421,11 @@ El responsable aportó las evidencias de T11.5.C.1 y T11.5.C.2, el alcance y las
 - `infra/terraform/environments/prod/README.md` (*Convergencia con el CD y con GCP*, *Rotación de secretos* y *Procedimiento del próximo apply*)
 - `.github/scripts/cd/deploy-api-candidate.sh` y `promote-api.sh` (sin cambios)
 - AI-076, AI-083
+
+**Verificación posterior (31/12/2026), documentada con asistencia de Claude Code (Opus 5.6).** Evidencias aportadas por el responsable de infraestructura, no verificadas por la IA:
+
+- El plan generado después del merge del PR #469 propuso 2 a crear, 0 a modificar y 0 a destruir: se confirmó la hipótesis de esta entrada.
+- **T11.5.C.7:** 7 derivas administrativas anteriores y 7 actuales, idénticas; ninguna adicional por revisar.
+- El `apply` de ese plan (T11.5.D, AI-083) no modificó la API ni el Scheduler.
+
+La corrección queda demostrada para ese plan, no para cualquier plan futuro. Siguen sin probarse el procedimiento para cambiar la plantilla de la API y la detección de un `retry_config` cargado por fuera. La comprobación de reintentos antes de activar el Scheduler sigue siendo obligatoria. Todavía no se generó un plan posterior al `apply`.
